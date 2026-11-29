@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from math import asin, cos, isfinite, radians, sin, sqrt
 import re
-from typing import TYPE_CHECKING, Literal, Optional, Union
+from typing import TYPE_CHECKING, Literal, Optional, TypedDict, Union
 from urllib.parse import quote
 
 from core.config import settings
@@ -25,14 +25,18 @@ DEFAULT_RADIUS_KM = 5
 # These are total radii, not increments. Keep each mode's sequence increasing.
 # Example: (10, 15, 20) widens by 5 km at each step after the first search.
 RADIUS_STEPS_KM = {"fly": (10, 20, 40), "drive": (25, 40)}
-# Stop widening after this many unique hotels have a quote within the stay budget.
+# Stop pricing after this many unique hotels have a quote within the stay budget.
 MIN_AFFORDABLE_HOTELS = 5
-# Maximum candidate hotels to list when making a single pass.
+# Maximum candidate hotels search_hotels_near lists by default.
 HOTEL_LIST_LIMIT = 50
-# List extra candidates for widening so later passes can reach hotels not yet quoted.
-WIDENING_HOTEL_LIST_LIMIT = 150
+# Hotels to list per radius in search_hotels_with_prices. LiteAPI has no sort option,
+# so a small list is an arbitrary sample in a dense city; a large one lets the local
+# distance sort find the closest hotels. Still one list call per radius.
+SEARCH_LIST_LIMIT = 1_000
 # Maximum hotels to quote in one rates request. Check LiteAPI's cap before raising it.
 PRICE_CANDIDATE_LIMIT = 50
+# Maximum rates requests per search, so an over-budget search can't price every hotel.
+MAX_RATE_REQUESTS = 4
 
 # Provider limits and unit conversion, separate from the product settings above.
 METERS_PER_KM = 1_000
@@ -393,20 +397,31 @@ def get_review_summary(hotel_id: str, limit: int = 20) -> dict:
             "headlines": headlines, "pros": common("pros"), "cons": common("cons")}
 
 
+class HotelSearchResult(TypedDict):
+    """What search_hotels_with_prices found, so callers can tell "over budget" from "nothing nearby"."""
+    hotels: list[dict]        # quoted within max_total, cheapest first
+    priced: int               # hotels that came back with a quote, in or over budget
+    cheapest: Optional[dict]  # the cheapest quoted hotel even if over budget; None if nothing was quoted
+    radius_km: Optional[float]  # the widest radius listed; None if no list call was made
+
+
 def search_hotels_with_prices(
     city: Union[str, "Place", dict], checkin: date, checkout: date, adults: int, rooms: int = 1,
     radius_m: Optional[int] = None, max_total: Optional[float] = None,
     *, mode: Optional[Literal["fly", "drive"]] = None,
-) -> list[dict]:
-    """Return priced US hotel candidates, sorted by total USD.
+) -> HotelSearchResult:
+    """Price the closest US hotels first until enough fit max_total; see HotelSearchResult.
 
     city is the trip's resolved place (TripConstraints.destination_place, as a Place or
     the dict saved in the graph state): its coordinates are searched directly, so the hotels are around the same city that
     fare trends and flights use, with no extra LiteAPI calls. A city name still
     works for testing by hand; it is looked up with get_city_location (1-6 calls).
-    Pass mode to widen through its radius sequence if too few hotels fit.
-    An explicit radius_m always means one pass; omitting both uses the default
-    radius. Each pass makes one list call and at most one minimum-rates call.
+
+    Each radius makes one list call (up to SEARCH_LIST_LIMIT hotels), sorted by distance.
+    Its unquoted hotels are priced closest first, PRICE_CANDIDATE_LIMIT per rates request,
+    until MIN_AFFORDABLE_HOTELS fit. Only when a radius runs out of hotels does the search
+    list the next one (mode's RADIUS_STEPS_KM). An explicit radius_m means one radius;
+    omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all.
     max_total applies to the entire stay and every room, not per person/night.
     """
     _stay_payload(checkin, checkout, adults, rooms)
@@ -420,31 +435,42 @@ def search_hotels_with_prices(
     budget = _money(max_total) if max_total is not None else None
     if max_total is not None and budget is None:
         raise ValueError("max_total must be a finite nonnegative USD amount")
+    result: HotelSearchResult = {"hotels": [], "priced": 0, "cheapest": None, "radius_km": None}
     if isinstance(city, str):
         location = get_city_location(city)
         if location is None:
-            return []
+            return result
         latitude, longitude = location["latitude"], location["longitude"]
     elif isinstance(city, dict):  # a place as saved in the graph state
         latitude, longitude = city.get("latitude"), city.get("longitude")
     else:  # a Place; search_hotels_near rejects anything without valid coordinates
         latitude, longitude = getattr(city, "latitude", None), getattr(city, "longitude", None)
-    affordable = []
-    considered = set()
-    list_options = {"limit": WIDENING_HOTEL_LIST_LIMIT} if len(radii) > 1 else {}
+
+    quoted = {}  # hotel_id -> listing + rate
+    considered = set()  # hotels already sent for quotes; wider circles list them again
+    rate_requests = 0
+
+    def affordable() -> list[dict]:
+        return [hotel for hotel in quoted.values()
+                if budget is None or Decimal(str(hotel["total_price"])) <= budget]
+
     for search_radius in radii:
-        nearby = search_hotels_near(latitude, longitude, radius_m=search_radius, **list_options)
-        # Skip hotels already sent for quotes: wider circles include the inner ones.
-        # Price the closest new candidates first; nearby results are in distance order.
-        new_hotels = {hotel["hotel_id"]: hotel for hotel in nearby if hotel["hotel_id"] not in considered}
-        by_id = dict(list(new_hotels.items())[:PRICE_CANDIDATE_LIMIT])
-        if not by_id:
-            continue
-        considered.update(by_id)
-        for rate in get_cheapest_rates(list(by_id), checkin, checkout, adults, rooms):
-            hotel_id = rate["hotel_id"]
-            if hotel_id in by_id and (budget is None or Decimal(str(rate["total_price"])) <= budget):
-                affordable.append({**by_id[hotel_id], **rate})
-        if len(affordable) >= MIN_AFFORDABLE_HOTELS:
+        if len(affordable()) >= MIN_AFFORDABLE_HOTELS or rate_requests >= MAX_RATE_REQUESTS:
             break
-    return sorted(affordable, key=lambda hotel: hotel["total_price"])
+        nearby = search_hotels_near(latitude, longitude, radius_m=search_radius, limit=SEARCH_LIST_LIMIT)
+        result["radius_km"] = search_radius / METERS_PER_KM
+        # nearby is in distance order, so each batch is the closest hotels not yet quoted.
+        waiting = [hotel for hotel in nearby if hotel["hotel_id"] not in considered]
+        while waiting and len(affordable()) < MIN_AFFORDABLE_HOTELS and rate_requests < MAX_RATE_REQUESTS:
+            batch = {hotel["hotel_id"]: hotel for hotel in waiting[:PRICE_CANDIDATE_LIMIT]}
+            waiting = waiting[PRICE_CANDIDATE_LIMIT:]
+            considered.update(batch)
+            rate_requests += 1
+            for rate in get_cheapest_rates(list(batch), checkin, checkout, adults, rooms):
+                if rate["hotel_id"] in batch:
+                    quoted[rate["hotel_id"]] = {**batch[rate["hotel_id"]], **rate}
+
+    by_price = sorted(quoted.values(), key=lambda hotel: hotel["total_price"])
+    result.update(hotels=sorted(affordable(), key=lambda hotel: hotel["total_price"]), priced=len(by_price),
+                  cheapest=by_price[0] if by_price else None)
+    return result

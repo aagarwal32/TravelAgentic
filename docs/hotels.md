@@ -42,8 +42,15 @@ hotels = search_hotels_with_prices(
     "Denver", date(2026, 11, 18), date(2026, 11, 21),
     adults=2, rooms=1, radius_m=5000, max_total=600,
 )
-print(hotels[:3])
+print(hotels["hotels"][:3])   # within budget, cheapest first
+print(hotels["priced"], hotels["cheapest"], hotels["radius_km"])
 ```
+
+The result is a dict: `hotels` (quoted within `max_total`, cheapest first),
+`priced` (how many hotels came back with a quote, in or over budget), `cheapest`
+(the cheapest quoted hotel even when it is over budget) and `radius_km` (the widest
+radius listed). This tells "over budget" (`hotels` empty, `cheapest` set) apart from
+"nothing nearby" (`priced` 0).
 
 A search finds hotels near the city (`/data/hotels`), then prices them
 (`/hotels/min-rates`). The service accepts the trip's resolved place
@@ -81,16 +88,26 @@ so list them in increasing order.
 |---|---|
 | `DEFAULT_RADIUS_KM` | One-pass distance when neither a mode nor a radius is given (5 km). |
 | `RADIUS_STEPS_KM` | Total radii for flying (10, 20, 40 km) and driving (25, 40 km). |
-| `MIN_AFFORDABLE_HOTELS` | Stop widening when this many unique hotels have a quote within budget (5). |
-| `HOTEL_LIST_LIMIT`, `WIDENING_HOTEL_LIST_LIMIT` | Maximum listings per pass for one-pass (50) and widening (150) searches. Larger limits can give later passes more candidates. |
-| `PRICE_CANDIDATE_LIMIT` | Maximum unquoted candidates to send in a single rates request (50). Check the provider's request cap before increasing it. |
+| `MIN_AFFORDABLE_HOTELS` | Stop pricing when this many unique hotels have a quote within budget (5). |
+| `SEARCH_LIST_LIMIT` | Hotels listed per radius by `search_hotels_with_prices` (1000), still one call. |
+| `HOTEL_LIST_LIMIT` | Default list size for `search_hotels_near` on its own (50). |
+| `PRICE_CANDIDATE_LIMIT` | Hotels sent in a single rates request (50). Check the provider's request cap before increasing it. |
+| `MAX_RATE_REQUESTS` | Rates requests allowed per search (4, so at most 200 hotels priced). |
 
 To try widening, pass `mode="fly"` or `mode="drive"` to
 `search_hotels_with_prices` without a `radius_m` override. An override such as
-`radius_m=15000` forces a single pass. Each pass uses one list call and at most
-one rates call. Wider passes skip hotels already sent for quotes and keep the
-affordable quotes from earlier passes. The planning node still needs to be
-connected to live hotel search.
+`radius_m=15000` forces a single radius.
+
+Each radius makes one list call and sorts the hotels by distance. The search then
+prices the closest hotels not yet quoted, 50 per rates request, until 5 fit the
+budget. It lists the next radius only when the current one runs out of hotels, and
+stops after `MAX_RATE_REQUESTS` rates requests. So in a city with many hotels the
+search usually stays in the first circle, and the closest affordable hotels win.
+
+LiteAPI's hotel list has no sort option, and a capped list is an arbitrary sample
+(a 40 km list can even hold fewer hotels than a 20 km one). That is why each list
+asks for up to 1000 hotels and the distance sort happens locally. The planning node
+still needs to be connected to live hotel search.
 
 ## What the results mean
 
@@ -99,13 +116,13 @@ connected to live hotel search.
   whole stay.
 - **Quotes** carry a `sandbox` flag and a UTC `fetched_at` time, and can change
   between requests.
-- **Empty results:** an empty search returns `[]`, a city that isn't found returns
+- **Empty results:** a search with nothing in budget returns `"hotels": []`, a city that isn't found returns
   `None`, missing details return `{}`, and an empty review summary has an unknown
   average and zero sampled reviews.
 - **Distances** are straight-line kilometres. LiteAPI's minimum search radius is
   1000 m, so Python applies the requested radius itself, including smaller ones.
-- **Not every hotel:** LiteAPI candidates are capped per pass, so the search
-  isn't a complete list of a city's hotels.
+- **Not every hotel:** each list is capped at `SEARCH_LIST_LIMIT` and at most 200
+  hotels are priced, so the search isn't a complete list of a city's hotels.
 - **Room offers:** `get_room_offers` keeps multi-room offers grouped and returns USD
   stay totals. Refundability is marked unknown when cancellation information is
   missing, and a refundable rate can still have deadlines or penalties.
