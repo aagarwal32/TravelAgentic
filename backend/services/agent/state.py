@@ -220,9 +220,14 @@ class RouteOption(TypedDict):
     avg_fare: Optional[float]
     savings_each_way: Optional[float]   # vs the home route; None if either has no data
     # True: the alternative (>= 20% cheaper), suggested and charted. False: a near miss
-    # (within 150 km, 10-20% cheaper or >= $75 saved per trip), only searched; the reply
-    # mentions it when live prices beat the home airports. At most one of each per side.
+    # (within 150 km, 10-20% cheaper or >= $75 saved per trip) or the hub, only searched;
+    # the reply mentions them when live prices beat the home airports.
     suggested: bool
+    # "alternative" (suggested), "near_miss", or "hub": the busiest market within 250 km,
+    # always searched whatever its average fare (avg_fare may be None). At most one of
+    # each per side. Alternatives and near misses need fresh fare history
+    # (fare_trends_service.has_fresh_history).
+    kind: Literal["alternative", "near_miss", "hub"]
 
 
 class ChartSeries(TypedDict):
@@ -307,7 +312,7 @@ class FlightSearchLog(TypedDict):
     destination: str
     depart_date: str
     return_date: Optional[str]       # None for one-way
-    kind: Literal["home", "alternative", "near_miss"]   # which airports the route uses
+    kind: Literal["home", "alternative", "near_miss", "hub"]   # which airports the route uses
     offers: int                      # usable offers it returned (0 when it failed)
     cheapest_total: Optional[float]
     error: Optional[str]             # the failure, without secrets; None when it worked

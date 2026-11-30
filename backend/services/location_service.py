@@ -387,13 +387,17 @@ def market_airport_codes(db: Session, place: Place, verified_airport_markets: Ma
 def search_airport_codes(db: Session, place: Place,
                          verified_airport_markets: Mapping[str, int],
                          alternative_market_id: int | None = None,
-                         near_miss_market_id: int | None = None) -> list[str]:
+                         near_miss_market_id: int | None = None,
+                         hub_market_id: int | None = None) -> list[str]:
     """The airports flight search tries for one side: home first, then the others.
 
     Home market: its main (largest) airport, plus the place's own airport (the first of
     Place.flight_airports, else Place.airports, in that market) when it differs:
-    Providence searches BOS and PVD, not MHT. The alternative and near-miss markets
-    add only their main airport. With no home market, the verified airports associated
+    Providence searches BOS and PVD, not MHT. The own airport must pass the same
+    MIN_AIRPORT_PASSENGERS floor (Los Angeles: HHR, 0/day, is never searched). The
+    alternative, near-miss and hub markets add only their main airport. When the home
+    market has no searchable airport (Portsmouth, NH: PSM isn't verified), the hub's
+    main airport comes first, so flight search starts there. With no home market, the verified airports associated
     with the place form the home group, closest first. Stale, unknown and unmapped
     Place.airports entries are never copied.
     """
@@ -405,11 +409,13 @@ def search_airport_codes(db: Session, place: Place,
             key=lambda airport: (distance_km(place.latitude, place.longitude,
                                              airport.latitude, airport.longitude), airport.iata))]
     else:
-        members = {airport.iata for airport in airports if airport.dot_market_id == place.dot_market_id}
         ranked = _ranked_market_airports(airports, place.dot_market_id, place)
+        busy = {airport.iata for airport in ranked}
         own_list = place.flight_airports if place.flight_airports is not None else place.airports
-        own = next((code for code in own_list if code in members), None)
+        own = next((code for code in own_list if code in busy), None)
         home = [airport.iata for airport in ranked[:1]] + ([own] if own else [])
+    order = ((hub_market_id, alternative_market_id, near_miss_market_id) if not home
+             else (alternative_market_id, near_miss_market_id, hub_market_id))
     others = [_ranked_market_airports(airports, market_id, place)[:1]
-              for market_id in (alternative_market_id, near_miss_market_id) if market_id is not None]
+              for market_id in order if market_id is not None]
     return list(dict.fromkeys(home + [airport.iata for group in others for airport in group]))

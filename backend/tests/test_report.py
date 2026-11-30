@@ -35,6 +35,16 @@ class ReportTests(unittest.TestCase):
         text = "\n".join(format_hotel_options({**base, "area": {**used, "status": "not_found", "name": None}}))
         self.assertIn("Couldn't find Santa Monica Pier, Santa Monica, CA", text)
 
+    def test_trend_options_are_labeled_by_kind(self):
+        text = "\n".join(FORMATTERS["flight_trends"]({"status": "ok", "options": [
+            {"route": "Peoria, IL → Denver, CO", "airports": ["PIA"], "distance_km": 140, "avg_fare": 158.42,
+             "savings_each_way": 165.67, "suggested": True, "kind": "alternative"},
+            {"route": "Chicago, IL → Denver, CO", "airports": ["ORD", "MDW"], "distance_km": 190, "avg_fare": None,
+             "savings_each_way": None, "suggested": False, "kind": "hub"}]}))
+        self.assertIn("Alternative: Peoria, IL → Denver, CO via PIA, 140 km away, $158.42 each way, saves $165.67", text)
+        self.assertIn("Nearby hub (searched only): Chicago, IL → Denver, CO via ORD/MDW, 190 km away, "
+                      "no recent fare history", text)
+
     def test_long_chart_labels_are_not_cut_off(self):
         label = "Chicago, IL → Los Angeles, CA"
         text = "\n".join(FORMATTERS["flight_trends"]({"status": "ok", "chart": {

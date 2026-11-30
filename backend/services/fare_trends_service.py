@@ -45,6 +45,12 @@ CLOSER_MAX_DISTANCE_RATIO = 0.80
 NEAR_MISS_MAX_DISTANCE_KM = 150
 NEAR_MISS_MIN_SAVINGS_RATIO = 0.10
 NEAR_MISS_MIN_TRIP_SAVINGS = 75.0   # USD for the whole party, both directions
+# An alternative or near miss needs regular, recent fare history: at least FRESH_MIN_ROWS
+# quarters with fares among the newest FRESH_QUARTERS loaded, including the trip's quarter.
+# New Haven -> Detroit had 3 quarters (2025 Q2-Q4) and no Jan-Mar: a seasonal or ended
+# route that Duffel had no flights for.
+FRESH_QUARTERS = 8
+FRESH_MIN_ROWS = 4
 
 
 class MarketSizeSnapshot(NamedTuple):
@@ -112,6 +118,28 @@ def _usable_fares(origin_market_id: int | None, dest_market_id: int | None):
         AirfareQuarter.fare > 0,
         AirfareQuarter.fare < float("inf"),
     )
+
+
+def recent_quarters(db: Session, count: int = FRESH_QUARTERS) -> tuple[tuple[int, int], ...]:
+    """The newest `count` (year, quarter) pairs loaded in Table 6, newest first."""
+    return tuple(tuple(row) for row in db.execute(
+        select(AirfareQuarter.year, AirfareQuarter.quarter).distinct()
+        .order_by(AirfareQuarter.year.desc(), AirfareQuarter.quarter.desc())
+        .limit(count)))
+
+
+def has_fresh_history(db: Session, origin_market_id: int | None, dest_market_id: int | None,
+                      trip_quarters: Iterable[int] | None, recent: tuple[tuple[int, int], ...]) -> bool:
+    """Whether a route has fares in at least FRESH_MIN_ROWS of the `recent` quarters,
+    one of them in the trip's quarters (any of them, for a window; all quarters if None)."""
+    if origin_market_id is None or dest_market_id is None or not recent:
+        return False
+    found = {tuple(row) for row in db.execute(
+        select(AirfareQuarter.year, AirfareQuarter.quarter).distinct()
+        .where(_usable_fares(origin_market_id, dest_market_id))
+        .where(tuple_(AirfareQuarter.year, AirfareQuarter.quarter).in_(recent)))}
+    wanted = set(trip_quarters or ())
+    return len(found) >= FRESH_MIN_ROWS and (not wanted or any(quarter in wanted for _, quarter in found))
 
 
 def get_route_fare_for_markets(db: Session, origin_market_id: int | None,

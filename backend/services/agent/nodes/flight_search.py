@@ -13,25 +13,41 @@ MAX_SEARCHES_PER_TRIP = 10
 NEAR_TIE_RATIO = 1.05   # a probe date within 5% of the cheapest is also worth a look
 
 
+KINDS = ("home", "alternative", "near_miss", "hub")
+
+
 def _sides(airports: dict, kinds: dict) -> dict:
-    """{"origin": {"home": [...], "alternative": [...], "near_miss": [...]}, ...}, trends order."""
+    """{"origin": {"home": [...], "alternative": [...], "near_miss": [...], "hub": [...]}, ...}.
+
+    "home" is the group searched first. When a side has no home airport (Portsmouth, NH),
+    the hub takes its place, else its first airport. Those airports keep their own kind
+    in the search log (_route_kind); only their search order changes.
+    """
     grouped = {}
     for side, codes in airports.items():
-        groups = {"home": [], "alternative": [], "near_miss": []}
+        groups = {kind: [] for kind in KINDS}
         for code in codes:
             groups[kinds[side].get(code, "home")].append(code)
         if not groups["home"]:
-            # Trends always lists the home airports first; never search without one
-            groups["home"] = codes[:1]
+            if groups["hub"]:
+                groups["home"], groups["hub"] = groups["hub"], []
+            else:
+                groups["home"] = codes[:1]
         grouped[side] = groups
     return grouped
 
 
+def _route_kind(pair: tuple[str, str], kinds: dict) -> str:
+    """A route's kind from its two airports: near_miss, then alternative, then hub, else home."""
+    found = {kinds["origin"].get(pair[0], "home"), kinds["destination"].get(pair[1], "home")}
+    return next((kind for kind in ("near_miss", "alternative", "hub") if kind in found), "home")
+
+
 def _priority_routes(airports: dict, kinds: dict) -> list[tuple[tuple[str, str], str]]:
-    """Airport pairs in search order, each with its kind (home, alternative, near_miss).
+    """Airport pairs in search order, each with its kind (home, alternative, near_miss, hub).
 
     1. Home to home: the main airports first, then each place's own airport.
-    2. An alternative against the other side's main airport.
+    2. An alternative or the hub against the other side's main airport.
     3. Alternative to alternative.
     4. A near miss against the other side's main airport only.
     """
@@ -39,24 +55,17 @@ def _priority_routes(airports: dict, kinds: dict) -> list[tuple[tuple[str, str],
     o, d = sides["origin"], sides["destination"]
     main_o, main_d = o["home"][0], d["home"][0]
     ordered = (
-        [((a, b), "home") for a, b in product(o["home"], d["home"])]
-        + [((a, main_d), "alternative") for a in o["alternative"]]
-        + [((main_o, b), "alternative") for b in d["alternative"]]
-        + [((a, b), "alternative") for a, b in product(o["alternative"], d["alternative"])]
-        + [((a, main_d), "near_miss") for a in o["near_miss"]]
-        + [((main_o, b), "near_miss") for b in d["near_miss"]]
+        list(product(o["home"], d["home"]))
+        + [(a, main_d) for a in o["alternative"]] + [(main_o, b) for b in d["alternative"]]
+        + [(a, main_d) for a in o["hub"]] + [(main_o, b) for b in d["hub"]]
+        + list(product(o["alternative"], d["alternative"]))
+        + [(a, main_d) for a in o["near_miss"]] + [(main_o, b) for b in d["near_miss"]]
     )
     routes = {}
-    for pair, kind in ordered:
+    for pair in ordered:
         if pair[0] != pair[1]:
-            routes.setdefault(pair, kind)
+            routes.setdefault(pair, _route_kind(pair, kinds))
     return list(routes.items())
-
-
-def _extra_kind(pair: tuple[str, str], kinds: dict) -> str:
-    """The kind of a pair outside the priority list: its non-home end decides."""
-    found = {kinds["origin"].get(pair[0], "home"), kinds["destination"].get(pair[1], "home")}
-    return "near_miss" if "near_miss" in found else "alternative" if "alternative" in found else "home"
 
 
 def _extras(anchor: date, near_ties: list[date], start: date, end: date, prices: dict,
@@ -130,12 +139,14 @@ def flight_search(state: TripState) -> dict:
         suggested = {}
     # Trends chooses which airports to search; flight search only orders the searches.
     # Its options name the alternative airports for each side.
-    # Suggested options are alternatives; the others are near misses.
+    # Each option has a kind; older results without one: suggested = alternative, else near miss.
     kinds = {"origin": {}, "destination": {}}
     for option in trends.get("options") or []:
         side = {"departure": "origin", "arrival": "destination"}.get(option.get("side"))
         if side:
-            kind = "near_miss" if option.get("suggested") is False else "alternative"
+            kind = option.get("kind")
+            if kind not in ("alternative", "near_miss", "hub"):
+                kind = "near_miss" if option.get("suggested") is False else "alternative"
             for code in option.get("airports") or []:
                 kinds[side].setdefault(str(code).strip().upper(), kind)
     airports = {}
@@ -190,14 +201,14 @@ def flight_search(state: TripState) -> dict:
         return {"flight_offers": result}
     route_kind = dict(routes)
 
-    offers_by_kind = {"home": [], "alternative": [], "near_miss": []}
+    offers_by_kind = {kind: [] for kind in KINDS}
     errors, attempted, prices = [], set(), {}
     blocked = None
 
     def search(depart, pair):
         nonlocal blocked
         origin, destination = pair
-        kind = route_kind.get(pair) or _extra_kind(pair, kinds)
+        kind = route_kind.get(pair) or _route_kind(pair, kinds)
         back = None if c.trip_type == "one_way" else c.return_date or depart + timedelta(days=c.trip_nights)
         attempted.add((depart, pair))
         result["searches_made"] += 1
@@ -259,7 +270,7 @@ def flight_search(state: TripState) -> dict:
     home_best = min((offer["total_amount"] for offer in offers_by_kind["home"]), default=None)
     near_best = min((offer["total_amount"] for offer in offers_by_kind["near_miss"]), default=None)
     near_shown = near_best is not None and (home_best is None or near_best < home_best)
-    offers = offers_by_kind["home"] + offers_by_kind["alternative"] + (
+    offers = offers_by_kind["home"] + offers_by_kind["alternative"] + offers_by_kind["hub"] + (
         offers_by_kind["near_miss"] if near_shown else [])
 
     fetched_at = datetime.now(timezone.utc)

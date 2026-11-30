@@ -63,11 +63,14 @@ def format_flight_trends(trends: dict) -> list[str]:
         fare = f"{_money(home['avg_fare'])} each way on average" if home.get("has_data") else "no fare history"
         lines.append(f"  Route: {home['route']}, {fare}")
     for option in trends.get("options") or []:
-        kind = "alternative" if option.get("suggested") else "near miss (searched only)"
+        kind = option.get("kind") or ("alternative" if option.get("suggested") else "near_miss")
+        label = {"alternative": "Alternative", "near_miss": "Near miss (searched only)",
+                 "hub": "Nearby hub (searched only)"}.get(kind, kind)
         saves = option.get("savings_each_way")
-        lines.append(f"  {kind.capitalize()}: {option['route']} via {'/'.join(option['airports'])}, "
-                     f"{option['distance_km']:.0f} km away, {_money(option.get('avg_fare'))} each way"
-                     + (f", saves {_money(saves)}" if saves else ""))
+        fare = f"{_money(option['avg_fare'])} each way" if option.get("avg_fare") is not None else "no recent fare history"
+        lines.append(f"  {label}: {option['route']} via {'/'.join(option['airports'])}, "
+                     f"{option['distance_km']:.0f} km away, {fare}"
+                     + (f", saves {_money(saves)}" if saves and saves > 0 else ""))
     chart = trends.get("chart")
     if chart:
         lines.append(f"  Average fare by quarter ({chart.get('years', '')}):")

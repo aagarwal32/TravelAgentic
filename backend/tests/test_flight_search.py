@@ -143,6 +143,40 @@ class FlightSearchTests(unittest.TestCase):
         self.assertTrue(all(item.args[2] == date(2099, 3, 10) for item in self.search.call_args_list))
         self.assertEqual(result["reason"], "no usable flight offers found")  # all 9 fit in the cap
 
+    def test_hub_routes_come_after_alternatives_and_before_alternative_pairs(self):
+        trends = {"status": "ok", "search_airports": {"origin": ["CMI", "PIA", "ORD"], "destination": ["DEN"]},
+                  "options": [{"side": "departure", "airports": ["PIA"], "suggested": True, "kind": "alternative"},
+                              {"side": "departure", "airports": ["ORD", "MDW"], "suggested": False, "kind": "hub"}]}
+        result = self.run_node(TRIP, flight_trends=trends)
+        self.assertEqual([(log["origin"], log["destination"], log["kind"]) for log in result["searches"]],
+                         [("CMI", "DEN", "home"), ("PIA", "DEN", "alternative"), ("ORD", "DEN", "hub")])
+        self.assertEqual([item.kwargs["from_alternative_airport"] for item in self.search.call_args_list],
+                         [False, True, True])
+
+    def test_hub_offers_are_always_kept(self):
+        trends = {"status": "ok", "search_airports": {"origin": ["ORD", "MKE"], "destination": ["JFK"]},
+                  "options": [{"side": "departure", "airports": ["MKE"], "suggested": False, "kind": "hub"}]}
+        self.search.side_effect = lambda origin, *args, **kwargs: [
+            self.offer_from(origin, 500.0 if origin == "MKE" else 420.0, f"off_{origin}")]
+        result = self.run_node(TRIP, flight_trends=trends)
+        self.assertEqual(sorted(offer["outbound"]["origin"] for offer in result["shortlist"]), ["MKE", "ORD"])
+
+    def test_without_a_home_airport_the_hub_is_searched_first_and_logged_as_hub(self):
+        # Portsmouth, NH: no searchable home airport, so Boston leads and keeps its real kind
+        trends = {"status": "ok", "search_airports": {"origin": ["BOS", "HVN"], "destination": ["JFK"]},
+                  "options": [{"side": "departure", "airports": ["BOS"], "suggested": False, "kind": "hub"},
+                              {"side": "departure", "airports": ["HVN"], "suggested": True, "kind": "alternative"}]}
+        result = self.run_node(TRIP, flight_trends=trends)
+        self.assertEqual([(log["origin"], log["kind"]) for log in result["searches"]],
+                         [("BOS", "hub"), ("HVN", "alternative")])
+
+    def test_an_alternative_is_never_logged_as_home(self):
+        trends = {"status": "ok", "search_airports": {"origin": ["HVN"], "destination": ["JFK"]},
+                  "options": [{"side": "departure", "airports": ["HVN"], "suggested": True}]}
+        result = self.run_node(TRIP, flight_trends=trends)
+        self.assertEqual([(log["origin"], log["kind"]) for log in result["searches"]], [("HVN", "alternative")])
+        self.assertTrue(self.search.call_args.kwargs["from_alternative_airport"])
+
     def test_cap_cuts_the_lowest_priority_routes_first(self):
         result = self.run_node(WINDOW_TRIP, flight_trends=FULL_TRENDS)
         self.assertEqual(result["searches_made"], MAX_SEARCHES_PER_TRIP)

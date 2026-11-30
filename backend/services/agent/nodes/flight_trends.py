@@ -5,6 +5,7 @@ local airport provenance, and no live API. Route averages compare the trip's
 quarters across all loaded years (annual fallback); charts retain seasonal gaps.
 """
 from datetime import date, timedelta
+from typing import Optional
 
 from sqlalchemy import inspect, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
@@ -17,8 +18,8 @@ from services.agent.state import (CandidateDates, FlightTrends, TripConstraints,
 from services.fare_trends_service import (
     FARE_TYPE, QUARTER_MONTHS, SOURCE, FareCandidate, estimate_flight_cost,
     get_market_passenger_totals, get_price_trend_for_markets,
-    get_quarterly_fares_for_markets, get_route_fare_for_markets,
-    quarters_in_window, select_alternative, select_departure_dates, select_near_miss,
+    get_quarterly_fares_for_markets, get_route_fare_for_markets, has_fresh_history,
+    quarters_in_window, recent_quarters, select_alternative, select_departure_dates, select_near_miss,
 )
 from services.location_service import (NO_LOCATION_DATA, LocationDataMissing, market_airport_codes,
                                        nearby_alternative_markets, place_label, search_airport_codes)
@@ -26,6 +27,10 @@ from services.location_service import (NO_LOCATION_DATA, LocationDataMissing, ma
 # Market links flight search can trust: DOT's own Table 1a and the hand-checked fixes,
 # not a Table 6 name match (which maps Teterboro, TEB, into a market).
 VERIFIED_MARKET_SOURCES = ("table1a", "fixed")
+# The hub: the busiest market within this distance of a place (Chicago for Urbana, 190 km;
+# Boston for Portsmouth, NH, 57 km) is always searched, whatever its average fare, since
+# averages don't show nonstops. It adds a route; it never replaces the alternative.
+HUB_MAX_KM = 250
 RELOAD_LOCATIONS = "rerun python -m scripts.ingest_locations"
 
 
@@ -105,6 +110,20 @@ def _money(value: float | None) -> float | None:
     return None if value is None else round(value, 2)
 
 
+def _hub(nearby: list, passenger_totals: dict, exclude: set) -> Optional[object]:
+    """The busiest nearby market within HUB_MAX_KM, unless it is already searched (exclude).
+
+    nearby_alternative_markets only lists markets at least as busy as home, so when
+    home is the region's busiest market (Chicago, Los Angeles) there is no hub.
+    """
+    close = [market for market in nearby if market.distance_km <= HUB_MAX_KM]
+    if not close:
+        return None
+    busiest = max(close, key=lambda market: (passenger_totals.get(market.market_id, 0),
+                                             -market.distance_km, -market.market_id))
+    return None if busiest.market_id in exclude else busiest
+
+
 def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> FlightTrends:
     origin, destination = c.origin_place, c.destination_place
     origin_id, destination_id = origin.dot_market_id, destination.dot_market_id
@@ -123,25 +142,36 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
     series = [{"label": home_label,
                "values": [_money(home_quarters[q]) for q in QUARTER_MONTHS], "home": True}]
     seasonal_alternatives = []
-    selected, near_misses = {}, {}
+    selected, near_misses, hubs = {}, {}, {}
+    recent = recent_quarters(db)
+
+    def candidate_fare(side: str, market_id: int) -> Optional[float]:
+        """The route's trip-quarter fare, or None when its history is thin or stale."""
+        a = market_id if side == "departure" else origin_id
+        b = destination_id if side == "departure" else market_id
+        if not has_fresh_history(db, a, b, quarters, recent):
+            return None
+        return get_route_fare_for_markets(db, a, b, quarters)
+
     for side, place in (("departure", origin), ("arrival", destination)):
         nearby = nearby_alternative_markets(db, place, sizes.passenger_totals, verified)
-        candidates = [FareCandidate(
-            market.market_id,
-            get_route_fare_for_markets(
-                db, market.market_id if side == "departure" else origin_id,
-                destination_id if side == "departure" else market.market_id, quarters),
-            market.distance_km,
-        ) for market in nearby]
+        candidates = [FareCandidate(market.market_id, candidate_fare(side, market.market_id), market.distance_km)
+                      for market in nearby]
         choice = select_alternative(candidates, home_fare)
         near = select_near_miss(candidates, home_fare, c.travelers, c.trip_type,
                                 choice.market_id if choice is not None else None)
-        selected[side], near_misses[side] = choice, near
-        # The alternative is suggested and charted. A near miss is only searched: the
-        # reply mentions it when live prices beat the home airports.
-        for picked, suggested in ((choice, True), (near, False)):
+        hub = _hub(nearby, sizes.passenger_totals,
+                   {picked.market_id for picked in (choice, near) if picked is not None})
+        selected[side], near_misses[side], hubs[side] = choice, near, hub
+        hub_fare = next((candidate.fare for candidate in candidates
+                         if hub is not None and candidate.market_id == hub.market_id), None)
+        # The alternative is suggested and charted. A near miss and the hub are only
+        # searched: the reply mentions them when live prices beat the home airports.
+        for picked, kind in ((choice, "alternative"), (near, "near_miss"),
+                             (FareCandidate(hub.market_id, hub_fare, hub.distance_km) if hub else None, "hub")):
             if picked is None:
                 continue
+            suggested = kind == "alternative"
             a = picked.market_id if side == "departure" else origin_id
             b = destination_id if side == "departure" else picked.market_id
             trend = get_price_trend_for_markets(db, a, b)
@@ -154,8 +184,9 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
             options.append({"route": route, "side": side, "airports": codes,
                             "distance_km": round(picked.distance_km, 2),
                             "avg_fare": _money(picked.fare),
-                            "savings_each_way": _money(home_fare - picked.fare) if home_fare is not None else None,
-                            "suggested": suggested})
+                            "savings_each_way": (_money(home_fare - picked.fare)
+                                                 if home_fare is not None and picked.fare is not None else None),
+                            "suggested": suggested, "kind": kind})
             if not suggested:
                 continue
             years.update(trend.get("years_covered", []))
@@ -186,7 +217,8 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
             key: search_airport_codes(
                 db, place, verified,
                 selected[side].market_id if selected[side] is not None else None,
-                near_misses[side].market_id if near_misses[side] is not None else None)
+                near_misses[side].market_id if near_misses[side] is not None else None,
+                hubs[side].market_id if hubs[side] is not None else None)
             for key, side, place in (("origin", "departure", origin),
                                      ("destination", "arrival", destination))
         },
