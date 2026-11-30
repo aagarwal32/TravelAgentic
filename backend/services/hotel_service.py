@@ -42,6 +42,15 @@ MAX_RATE_REQUESTS = 4
 HARD_AMENITIES = ("pet friendly", "accessible")
 # Also hard on drive trips, where the car has to be parked somewhere.
 HARD_AMENITIES_WHEN_DRIVING = ("parking",)
+# Searching near a named place (find_area): it must be this close to the destination's
+# center, and at most this many suggestions get a details call (one per suggestion).
+AREA_MAX_KM = 80
+AREA_DETAILS_TRIES = 2
+# Suggestion types that mark a piece of a place (a road, a building, its parking lot, a
+# hotel) rather than the place itself: "Disney World Monorail" is a route. Such
+# suggestions are tried after the others.
+AREA_PART_TYPES = frozenset({"route", "premise", "subpremise", "street_address", "parking",
+                             "parking_lot", "lodging", "hotel", "transit_station", "bus_station"})
 
 # Amenity tag (AMENITY_TAGS in services/agent/state.py) -> the LiteAPI facility IDs that
 # count as it; a hotel has the amenity if its facilityIds include ANY of them.
@@ -235,6 +244,67 @@ def get_city_location(city: str, state: Optional[str] = None) -> Optional[dict]:
         return {"name": _text(data.get("displayName")) or city.strip(), "place_id": str(place_id),
                 "latitude": lat, "longitude": lon}
     return None
+
+
+class AreaResult(TypedDict):
+    status: Literal["found", "not_found", "too_far"]
+    name: Optional[str]                 # LiteAPI's name for the place; None when not found
+    latitude: Optional[float]
+    longitude: Optional[float]
+    km_from_center: Optional[float]     # straight line from the destination's center
+
+
+def _in_state(address: str, state: Optional[str]) -> bool:
+    """Whether a suggestion's address names the state, by code ("CA") or name ("California")."""
+    if not state:
+        return False
+    from services.location_service import STATES  # local import: hotel_service stays light to load
+    name = STATES.get(state.upper())
+    return bool(re.search(rf"\b{re.escape(state.upper())}\b", address)
+                or (name and re.search(rf"\b{re.escape(name)}\b", address, re.IGNORECASE)))
+
+
+def find_area(text: str, latitude: float, longitude: float, state: Optional[str] = None) -> AreaResult:
+    """Find a named place (landmark, campus, neighborhood) near a destination: its name and coordinates.
+
+    text should be the full name with city and state ("Las Vegas Strip, Las Vegas, NV"):
+    short text like "the strip" can put a South Carolina distillery first. One
+    /data/places call lists suggestions; code keeps US addresses, tries the destination's
+    state first and pieces of places (AREA_PART_TYPES) last, else keeps LiteAPI's order.
+    Then up to AREA_DETAILS_TRIES details calls fetch coordinates, and the first place within
+    AREA_MAX_KM of (latitude, longitude) is "found". "too_far" carries the closest
+    place tried. Raises LiteAPIError when a call fails (including HTTP 429).
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("text must be a nonempty string")
+    center_lat, center_lon = _coordinates(latitude, longitude)
+    missing: AreaResult = {"status": "not_found", "name": None, "latitude": None, "longitude": None,
+                           "km_from_center": None}
+    rows = _rows(_request("GET", "/data/places", params={"textQuery": text.strip()}))
+    usable = [(index, row) for index, row in enumerate(rows)
+              if row.get("placeId") and _text(row.get("formattedAddress")).endswith("USA")]
+    usable.sort(key=lambda item: (not _in_state(_text(item[1].get("formattedAddress")), state),
+                                  bool(AREA_PART_TYPES.intersection(item[1].get("types") or [])),
+                                  item[0]))
+    closest: Optional[AreaResult] = None
+    for _, row in usable[:AREA_DETAILS_TRIES]:
+        data = _request("GET", f"/data/places/{quote(str(row['placeId']), safe='')}").get("data")
+        if not isinstance(data, dict) or data.get("countryCode") != "US":
+            continue
+        location = data.get("location") or {}
+        try:
+            lat, lon = _coordinates(location.get("latitude"), location.get("longitude"))
+        except ValueError:
+            continue
+        km = round(_distance_km(center_lat, center_lon, lat, lon), 1)
+        place: AreaResult = {"status": "found" if km <= AREA_MAX_KM else "too_far",
+                             "name": _text(data.get("displayName")) or _text(row.get("displayName")) or None,
+                             "latitude": lat, "longitude": lon, "km_from_center": km}
+        if place["status"] == "found":
+            return place
+        if closest is None or km < closest["km_from_center"]:
+            closest = place
+    return closest or missing
 
 
 def search_hotels_near(

@@ -114,6 +114,68 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual(result["parking_policy"], "Paid parking")
         self.assertEqual(result["pet_policy"], "Pets on request")
 
+    # find_area: suggestion rows and place details shaped like the Nov 2026 sandbox probe.
+    LAS_VEGAS = (36.1750, -115.1372)
+
+    @staticmethod
+    def suggestion(place_id, name, address, *types):
+        return {"placeId": place_id, "displayName": name, "formattedAddress": address, "types": list(types)}
+
+    @staticmethod
+    def details(name, lat, lon, country="US"):
+        return {"data": {"displayName": name, "countryCode": country, "location": {"latitude": lat, "longitude": lon}}}
+
+    def detail_calls(self):
+        return [call.args[1] for call in self.request.call_args_list[1:]]
+
+    def test_find_area_tries_the_destination_state_first(self):
+        # "the strip": a South Carolina distillery came first, the Las Vegas Strip second
+        self.request.side_effect = [
+            {"data": [self.suggestion("sc", "Striped Pig Distillery", "Old School Drive, North Charleston, SC, USA",
+                                      "tourist_attraction"),
+                      self.suggestion("lv", "The Strip", "NV, USA", "colloquial_area", "geocode", "political")]},
+            self.details("The Strip", 36.1147, -115.1728)]
+        area = hotels.find_area("the strip", *self.LAS_VEGAS, state="NV")
+        self.assertEqual((area["status"], area["name"], area["km_from_center"]), ("found", "The Strip", 7.4))
+        self.assertEqual(self.detail_calls(), ["/data/places/lv"])
+        self.assertEqual(self.request.call_args_list[0].kwargs["params"], {"textQuery": "the strip"})
+
+    def test_find_area_skips_foreign_places_and_tries_pieces_of_places_last(self):
+        self.request.side_effect = [
+            {"data": [self.suggestion("rail", "Disney World Monorail", "Bay Lake, FL, USA", "geocode", "route"),
+                      self.suggestion("in", "Silicon Valley, Madhapur", "Hyderabad, Telangana, India", "sublocality"),
+                      self.suggestion("wdw", "Walt Disney World Resort", "FL, USA", "amusement_park")]},
+            self.details("Walt Disney World® Resort", 28.3772, -81.5707)]
+        area = hotels.find_area("Disney World", 28.5383, -81.3792, state="FL")
+        self.assertEqual((area["status"], area["name"]), ("found", "Walt Disney World® Resort"))
+        self.assertEqual(self.detail_calls(), ["/data/places/wdw"])
+
+    def test_find_area_tries_a_second_place_then_reports_the_closest_too_far_one(self):
+        far = [self.suggestion("a", "Times Square", "New York, NY, USA", "plaza"),
+               self.suggestion("b", "Times Square", "Manhattan, NY, USA", "plaza"),
+               self.suggestion("c", "Times Square", "NY, USA", "plaza")]
+        self.request.side_effect = [{"data": far}, self.details("Times Square", 40.758, -73.9855),
+                                    self.details("Times Square", 41.0, -74.0)]
+        area = hotels.find_area("Times Square, New York, NY", *self.LAS_VEGAS, state="NV")
+        self.assertEqual(area["status"], "too_far")
+        self.assertGreater(area["km_from_center"], hotels.AREA_MAX_KM)
+        self.assertEqual(self.detail_calls(), ["/data/places/a", "/data/places/b"])   # AREA_DETAILS_TRIES
+
+        self.request.reset_mock()
+        self.request.side_effect = [{"data": far[:2]}, self.details("Times Square", 40.758, -73.9855),
+                                    self.details("Times Square", 36.2, -115.1)]
+        self.assertEqual(hotels.find_area("Times Square", *self.LAS_VEGAS)["status"], "found")
+
+    def test_find_area_not_found_and_errors(self):
+        self.request.side_effect = [{"data": [self.suggestion("x", "Skolkovo", "Moscow Oblast, Russia", "locality")]}]
+        self.assertEqual(hotels.find_area("Silicon Valley", *self.LAS_VEGAS)["status"], "not_found")
+        self.assertEqual(self.request.call_count, 1)   # no details call for a foreign place
+        self.request.side_effect = hotels.LiteAPIError("LiteAPI GET /data/places returned HTTP 429")
+        with self.assertRaises(hotels.LiteAPIError):
+            hotels.find_area("Santa Monica Pier, Santa Monica, CA", 34.05, -118.24, state="CA")
+        with self.assertRaises(ValueError):
+            hotels.find_area("  ", 34.05, -118.24)
+
     def test_facility_names_are_fetched_once_and_failures_are_not_cached(self):
         self.addCleanup(hotels._facility_names.clear)
         hotels._facility_names.clear()

@@ -140,6 +140,19 @@ Return ONLY a JSON object with the fields the answers state (a "patch").
   including price, location, cleanliness, and features outside the tag list.
   One answer can fill both fields. If the user only asks for supported amenities,
   return hotel_amenities and omit hotel_preferences.
+- hotel_area: ONE specific, named place the user wants to stay near (a landmark,
+  campus, venue, park or neighborhood), written out in full as
+  "<official name>, <city>, <state code>":
+  "near the Santa Monica Pier" -> "Santa Monica Pier, Santa Monica, CA";
+  "close to UCLA" -> "University of California, Los Angeles, Los Angeles, CA";
+  "by Disney World" -> "Walt Disney World Resort, Orlando, FL";
+  "on the strip" (Las Vegas) -> "Las Vegas Strip, Las Vegas, NV".
+  - Only when you are sure which place is meant. Vague places ("near the beach",
+    "downtown", "somewhere quiet", "the pier" when the city has several) are not an
+    area: keep them in hotel_preferences.
+  - Activities alone never set it ("surfing" is not a place to stay near).
+  - If several places are named, use the first and keep the rest in hotel_preferences.
+  - Put the place in hotel_area only, not also in hotel_preferences.
 
 # Dates
 - Resolve relative dates ("next Friday", "Dec 20") with "today". A date without a
@@ -205,6 +218,11 @@ answers: [{"field": "hotel_preferences", "question": "Anything you want in a hot
 answers: [{"field": "hotel_preferences", "question": "Anything you want in a hotel?",
 "text": "parking and wifi"}]
 {"hotel_amenities": ["parking", "wifi"]}
+
+constraints: {"destination": "Los Angeles", ...}
+answers: [{"field": "hotel_preferences", "question": "Anything you want in a hotel?",
+"text": "near santa monica pier and maybe it has a kitchen. bringing my cat, free parking"}]
+{"hotel_area": "Santa Monica Pier, Santa Monica, CA", "hotel_preferences": "maybe has a kitchen", "hotel_amenities": ["pet friendly", "parking"]}
 """
 
 
