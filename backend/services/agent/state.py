@@ -342,6 +342,18 @@ class HotelPick(TypedDict):
     preference_why: NotRequired[str]
 
 
+class HotelArea(TypedDict):
+    # The place the user wants to stay near (TripConstraints.hotel_area) and what came of it.
+    # "used": the search was centered there and every pick's distance_km is from it.
+    # Otherwise the search used the city center: "not_found", "too_far" (over AREA_MAX_KM
+    # from the center), "lookup_failed" (LiteAPI error), or "over_budget" / "no_hotels"
+    # (the area search found nothing that fits the budget / no hotel at all nearby).
+    query: str
+    status: Literal["used", "not_found", "too_far", "lookup_failed", "over_budget", "no_hotels"]
+    name: Optional[str]                  # LiteAPI's name for the place, when found
+    km_from_city_center: Optional[float]
+
+
 class HotelOptions(TypedDict):
     status: ResultStatus
     reason: NotRequired[str]
@@ -359,6 +371,7 @@ class HotelOptions(TypedDict):
     rating_floor_applied: NotRequired[bool]  # hotels rated below the floor were left out
     preferences_used: NotRequired[bool]      # an AI call rated hotels against hotel_preferences
     preferences_error: NotRequired[str]      # why that call failed; the picks then ignore preferences
+    area: NotRequired[HotelArea]             # only when the trip has a hotel_area
 
 
 class TripState(TypedDict):

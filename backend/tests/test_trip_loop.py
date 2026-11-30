@@ -55,6 +55,12 @@ class TripLoopTests(unittest.TestCase):
                                      'unmet_hard': []})
         self.hotels = hotels.start()
         self.addCleanup(hotels.stop)
+        # ...and the LiteAPI place lookup for a hotel_area: not found (city-center search)
+        area = patch('services.agent.nodes.hotel_search.find_area',
+                     return_value={'status': 'not_found', 'name': None, 'latitude': None, 'longitude': None,
+                                   'km_from_center': None})
+        area.start()
+        self.addCleanup(area.stop)
         self.engine = location_engine()
         self.addCleanup(self.engine.dispose)
         sessions = sessionmaker(bind=self.engine)

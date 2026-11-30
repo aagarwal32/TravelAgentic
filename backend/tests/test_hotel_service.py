@@ -447,6 +447,16 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual(self.request.call_count, 3)  # all 3 radii listed, nothing sent for prices
         self.assertEqual((found["priced"], found["radius_km"], found["unmet_hard"]), (0, 40, ["pet friendly"]))
 
+    def test_near_area_widens_over_the_area_radii_and_keeps_the_mode_hard_amenities(self):
+        no_parking = {"data": [{"id": "h1", "latitude": 0.001, "longitude": 0, "facilityIds": [107]}]}
+        self.request.side_effect = [no_parking] * 3
+        found = hotels.search_hotels_with_prices(
+            {"latitude": 0, "longitude": 0}, CHECKIN, CHECKOUT, 2, mode="drive", max_total=600,
+            amenities=["parking"], near_area=True)
+        radii = [call.kwargs["params"]["radius"] for call in self.request.call_args_list]
+        self.assertEqual(radii, [km * 1000 for km in hotels.AREA_RADIUS_STEPS_KM])
+        self.assertEqual(found["unmet_hard"], ["parking"])   # still hard on a drive trip
+
     def test_unknown_amenity_fails_before_api(self):
         with self.assertRaises(ValueError):
             hotels.search_hotels_with_prices({"latitude": 0, "longitude": 0}, CHECKIN, CHECKOUT, 2,

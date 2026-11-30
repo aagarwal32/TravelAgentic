@@ -392,15 +392,18 @@ hotel wishes, given in their own words ("near downtown", "quiet", "has a kitchen
 
 # Input (JSON)
 - preferences: the user's wishes, as text.
+- center: where distance_km is measured from: "the city center", or the named place
+  the user wants to stay near (e.g. "Santa Monica Pier").
 - hotels: id, name, address, price for the whole stay (USD), guest rating (0-10) with
-  its review count, distance_km (straight line from the destination's center), and
+  its review count, distance_km (straight line from center), and
   facilities (the hotel's own list; "not listed" doesn't prove a hotel lacks something).
 
 # Rules
 1. Judge only against the preferences, using only the data given. Never use outside
    knowledge about a hotel or brand, and never invent facts.
-2. Location wishes ("downtown", "central", "walkable") use distance_km: compare the
-   hotels with each other; about 3 km or less is usually central in a city.
+2. Location wishes ("downtown", "central", "walkable", "near the pier") use distance_km
+   when they are about center: compare the hotels with each other; about 3 km or less
+   is usually close. A wish about a different place than center can't be judged.
 3. Facility wishes ("kitchen", "balcony") use the facilities list.
 4. Quality wishes ("clean", "nice", "well reviewed") may use the guest rating, but only
    when it has at least 20 reviews.

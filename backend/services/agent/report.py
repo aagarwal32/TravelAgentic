@@ -139,6 +139,19 @@ def format_hotel_options(hotels: dict) -> list[str]:
         if hotels.get("radius_m"):
             stay += f", within {hotels['radius_m'] / 1000:g} km"
         lines.append(stay)
+    area = hotels.get("area")
+    if area:
+        name = area.get("name") or area["query"]
+        km = area.get("km_from_city_center")
+        away = f", {km:g} km from the city center" if km is not None else ""
+        lines.append({
+            "used": f"  Near {name}{away}: distances below are from there",
+            "not_found": f"  Couldn't find {area['query']}; showing hotels near the city center",
+            "too_far": f"  {name} is too far from the destination{away}; showing hotels near the city center",
+            "lookup_failed": f"  Couldn't look up {area['query']} (LiteAPI error); showing hotels near the city center",
+            "over_budget": f"  Nothing near {name} fits the budget; showing hotels near the city center",
+            "no_hotels": f"  No hotels found near {name}; showing hotels near the city center",
+        }.get(area.get("status"), f"  Area: {name}"))
     if hotels.get("preferences_used"):
         fits = sum(1 for pick in hotels.get("picks") or [] if pick.get("preference_fit"))
         lines.append("  Preferences: rated by AI, " + (f"{fits} of the picks fit (marked below)" if fits

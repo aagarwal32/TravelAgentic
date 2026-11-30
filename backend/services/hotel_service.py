@@ -25,6 +25,8 @@ DEFAULT_RADIUS_KM = 5
 # These are total radii, not increments. Keep each mode's sequence increasing.
 # Example: (10, 15, 20) widens by 5 km at each step after the first search.
 RADIUS_STEPS_KM = {"fly": (10, 20, 40), "drive": (25, 40)}
+# Total radii around a named place (find_area) instead of a city: a landmark is a point.
+AREA_RADIUS_STEPS_KM = (3, 8, 15)
 # Stop pricing after this many unique hotels have a quote within the stay budget.
 MIN_AFFORDABLE_HOTELS = 5
 # Maximum candidate hotels search_hotels_near lists by default.
@@ -560,6 +562,7 @@ def search_hotels_with_prices(
     city: Union[str, "Place", dict], checkin: date, checkout: date, adults: int, rooms: int = 1,
     radius_m: Optional[int] = None, max_total: Optional[float] = None,
     *, mode: Optional[Literal["fly", "drive"]] = None, amenities: Optional[list[str]] = None,
+    near_area: bool = False,
 ) -> HotelSearchResult:
     """Price the best-matching, closest US hotels first until enough fit max_total; see HotelSearchResult.
 
@@ -575,8 +578,9 @@ def search_hotels_with_prices(
     Each radius makes one list call (up to SEARCH_LIST_LIMIT hotels), sorted by distance.
     Its unquoted hotels are priced in that ranked order (most soft amenities, then
     closest), PRICE_CANDIDATE_LIMIT per rates request, until MIN_AFFORDABLE_HOTELS fit. Only when a radius runs out of hotels does the search
-    list the next one (mode's RADIUS_STEPS_KM). An explicit radius_m means one radius;
-    omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all.
+    list the next one (mode's RADIUS_STEPS_KM, or AREA_RADIUS_STEPS_KM when near_area: city
+    is then a named place from find_area, as {"latitude", "longitude"}). An explicit
+    radius_m means one radius; omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all.
     max_total applies to the entire stay and every room, not per person/night.
     """
     _stay_payload(checkin, checkout, adults, rooms)
@@ -585,7 +589,8 @@ def search_hotels_with_prices(
     if radius_m is not None:
         radii = (_positive_int(radius_m, "radius_m"),)
     else:
-        steps_km = (DEFAULT_RADIUS_KM,) if mode is None else RADIUS_STEPS_KM[mode]
+        steps_km = (AREA_RADIUS_STEPS_KM if near_area else (DEFAULT_RADIUS_KM,) if mode is None
+                    else RADIUS_STEPS_KM[mode])
         radii = tuple(km * METERS_PER_KM for km in steps_km)
     budget = _money(max_total) if max_total is not None else None
     if max_total is not None and budget is None:

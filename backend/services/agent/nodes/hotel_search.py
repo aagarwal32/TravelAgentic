@@ -4,7 +4,10 @@ Works out the search inputs (the fallback rules are in each helper):
 - the stay dates, from the chosen flights, else flight trends, else the trip itself
 - the number of rooms
 - the hotel budget: the trip budget minus the cheapest flight, if flights found one
-Then one search_hotels_with_prices call (hard amenities filter, soft ones rank). When the
+When the trip names a place to stay near (hotel_area), find_area looks it up and the search
+is centered there, falling back to the city center when the place isn't found, is too far,
+or has nothing within the budget nearby (see _locate_area).
+Then search_hotels_with_prices (hard amenities filter, soft ones rank). When the
 user typed hotel_preferences ("near downtown"), one AI call rates the in-budget hotels
 against them (rate_preferences); a fitting hotel ranks higher. The picks themselves, and
 every price, stay in code; see pick_hotels.
@@ -14,12 +17,12 @@ from datetime import date, datetime, timedelta, timezone
 from math import ceil
 from typing import Optional
 
-from services.agent.state import (FlightOffers, FlightTrends, HotelOptions, HotelPick, TripConstraints,
-                                  TripState, empty_result)
+from services.agent.state import (FlightOffers, FlightTrends, HotelArea, HotelOptions, HotelPick,
+                                  TripConstraints, TripState, empty_result)
 from services.agent.llm import generate
 from services.agent.nodes.extract import parse_json_object
 from services.agent.prompts import HOTEL_PREFERENCES_PROMPT
-from services.hotel_service import AMENITY_FACILITIES, facility_names, search_hotels_with_prices
+from services.hotel_service import AMENITY_FACILITIES, facility_names, find_area, search_hotels_with_prices
 from services.liteapi_client import LiteAPIError
 
 # Room planning default: change this if the itinerary should share rooms differently.
@@ -145,9 +148,30 @@ def _pick(hotel: dict, role: str) -> HotelPick:
     return pick
 
 
-def rate_preferences(model: str, preferences: str, hotels: list[dict]) -> dict[str, dict]:
+def _locate_area(c: TripConstraints) -> tuple[HotelArea, Optional[dict]]:
+    """(what happened to hotel_area, the search center {"latitude", "longitude"} or None).
+
+    None means the search uses the city center: the place wasn't found, is too far, or
+    the lookup failed (LiteAPI error, including the daily limit or HTTP 429).
+    """
+    area: HotelArea = {"query": c.hotel_area, "status": "lookup_failed", "name": None, "km_from_city_center": None}
+    place = c.destination_place
+    try:
+        found = find_area(c.hotel_area, place.latitude, place.longitude, place.state)
+    except LiteAPIError:
+        return area, None
+    area.update(name=found["name"], km_from_city_center=found["km_from_center"],
+                status="used" if found["status"] == "found" else found["status"])
+    if area["status"] != "used":
+        return area, None
+    return area, {"latitude": found["latitude"], "longitude": found["longitude"]}
+
+
+def rate_preferences(model: str, preferences: str, hotels: list[dict],
+                     center: str = "the city center") -> dict[str, dict]:
     """One AI call: {hotel_id: {"preference_fit": "good"|"partial", "preference_why": ...}}
     for the hotels that fit the user's free-text hotel wishes; the others are left out.
+    center names where the hotels' distance_km is measured from (the hotel_area when used).
 
     The AI sees the MAX_PREFERENCE_HOTELS cheapest hotels with their facility names (one
     cached LiteAPI call; without it, it still judges location and rating). Replies are
@@ -164,7 +188,7 @@ def rate_preferences(model: str, preferences: str, hotels: list[dict]) -> dict[s
              "reviews": hotel.get("review_count") or 0, "distance_km": round(hotel["distance_km"], 1),
              "facilities": [names[fid] for fid in hotel.get("facility_ids") or [] if fid in names][:MAX_FACILITIES_SHOWN]}
             for hotel in shown]
-    raw = generate(model, HOTEL_PREFERENCES_PROMPT, json.dumps({"preferences": preferences, "hotels": rows}))
+    raw = generate(model, HOTEL_PREFERENCES_PROMPT, json.dumps({"preferences": preferences, "center": center, "hotels": rows}))
     fits = parse_json_object(raw).get("fits")
     known = {row["id"] for row in rows}
     rated = {}
@@ -239,10 +263,21 @@ def hotel_search(state: TripState) -> dict:
     if result["hotel_budget"] <= 0:
         result.update(over_budget=True, reason="no budget left for hotels after the cheapest flight")
         return {"hotel_options": result}
+    area, spot = _locate_area(c) if c.hotel_area else (None, None)
+    if area is not None:
+        result["area"] = area
+    search_args = (checkin, checkout, travelers, result["rooms"])
+    search_options = {"max_total": result["hotel_budget"], "mode": c.mode, "amenities": amenities}
     try:
-        found = search_hotels_with_prices(
-            c.destination_place, checkin, checkout, travelers, result["rooms"],
-            max_total=result["hotel_budget"], mode=c.mode, amenities=amenities)
+        found = None
+        if spot is not None:
+            found = search_hotels_with_prices(spot, *search_args, **search_options, near_area=True)
+            if not found["hotels"]:
+                # Nothing near the place fits: say so and show hotels around the city instead
+                area["status"] = "over_budget" if found["cheapest"] else "no_hotels"
+                found = None
+        if found is None:
+            found = search_hotels_with_prices(c.destination_place, *search_args, **search_options)
     except LiteAPIError as exc:  # includes the daily call limit; never crash the graph
         result["reason"] = f"hotel search failed: {exc}"
         return {"hotel_options": result}
@@ -256,7 +291,8 @@ def hotel_search(state: TripState) -> dict:
     model = state.get("model")
     if c.hotel_preferences and hotels and model:
         try:
-            fits = rate_preferences(model, c.hotel_preferences, hotels)
+            center = area["name"] if area and area["status"] == "used" and area["name"] else "the city center"
+            fits = rate_preferences(model, c.hotel_preferences, hotels, center)
             hotels = [{**hotel, **fits.get(hotel["hotel_id"], {})} for hotel in hotels]
             result["preferences_used"] = True
         except RuntimeError as exc:  # the AI call failed: pick on price, rating and amenities alone
