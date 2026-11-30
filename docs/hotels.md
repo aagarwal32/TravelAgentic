@@ -48,9 +48,10 @@ print(hotels["priced"], hotels["cheapest"], hotels["radius_km"])
 
 The result is a dict: `hotels` (quoted within `max_total`, cheapest first),
 `priced` (how many hotels came back with a quote, in or over budget), `cheapest`
-(the cheapest quoted hotel even when it is over budget) and `radius_km` (the widest
-radius listed). This tells "over budget" (`hotels` empty, `cheapest` set) apart from
-"nothing nearby" (`priced` 0).
+(the cheapest quoted hotel even when it is over budget), `radius_km` (the widest
+radius listed) and `unmet_hard` (hard amenities no hotel had, see below). This tells
+"over budget" (`hotels` empty, `cheapest` set) apart from "nothing nearby" (`priced` 0)
+and from "no hotel with the required amenities" (`unmet_hard` set).
 
 A search finds hotels near the city (`/data/hotels`), then prices them
 (`/hotels/min-rates`). The service accepts the trip's resolved place
@@ -103,6 +104,15 @@ prices the closest hotels not yet quoted, 50 per rates request, until 5 fit the
 budget. It lists the next radius only when the current one runs out of hotels, and
 stops after `MAX_RATE_REQUESTS` rates requests. So in a city with many hotels the
 search usually stays in the first circle, and the closest affordable hotels win.
+
+Pass `amenities` (words from `AMENITY_TAGS`, e.g. `["parking", "pool"]`) to match
+the user's wishes. Hard amenities (`HARD_AMENITIES`: pet friendly and accessible,
+plus parking on drive trips) remove every hotel that doesn't list them, and are
+never relaxed. If no listed hotel has them all, even at the widest radius, the result's
+`unmet_hard` names them. Other amenities only rank: hotels listing more of them are
+priced first, closest first among equals. Each priced hotel carries
+`matched_amenities` and `missing_amenities`. Matching uses the facility IDs that the
+list call already returned, so amenities add no API calls.
 
 LiteAPI's hotel list has no sort option, and a capped list is an arbitrary sample
 (a 40 km list can even hold fewer hotels than a 20 km one). That is why each list

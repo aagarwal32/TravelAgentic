@@ -37,6 +37,11 @@ SEARCH_LIST_LIMIT = 1_000
 PRICE_CANDIDATE_LIMIT = 50
 # Maximum rates requests per search, so an over-budget search can't price every hotel.
 MAX_RATE_REQUESTS = 4
+# Amenities that are never relaxed: a hotel without them is removed before pricing.
+# Every other requested amenity only ranks hotels (more matches are priced first).
+HARD_AMENITIES = ("pet friendly", "accessible")
+# Also hard on drive trips, where the car has to be parked somewhere.
+HARD_AMENITIES_WHEN_DRIVING = ("parking",)
 
 # Amenity tag (AMENITY_TAGS in services/agent/state.py) -> the LiteAPI facility IDs that
 # count as it; a hotel has the amenity if its facilityIds include ANY of them.
@@ -449,23 +454,34 @@ class HotelSearchResult(TypedDict):
     priced: int               # hotels that came back with a quote, in or over budget
     cheapest: Optional[dict]  # the cheapest quoted hotel even if over budget; None if nothing was quoted
     radius_km: Optional[float]  # the widest radius listed; None if no list call was made
+    unmet_hard: list[str]     # hard amenities no listed hotel had all of; [] when some hotel did
+
+
+def hard_amenities(amenities: list[str], mode: Optional[str] = None) -> list[str]:
+    """The requested amenities that remove hotels instead of ranking them (see HARD_AMENITIES)."""
+    hard = HARD_AMENITIES + (HARD_AMENITIES_WHEN_DRIVING if mode == "drive" else ())
+    return [tag for tag in amenities if tag in hard]
 
 
 def search_hotels_with_prices(
     city: Union[str, "Place", dict], checkin: date, checkout: date, adults: int, rooms: int = 1,
     radius_m: Optional[int] = None, max_total: Optional[float] = None,
-    *, mode: Optional[Literal["fly", "drive"]] = None,
+    *, mode: Optional[Literal["fly", "drive"]] = None, amenities: Optional[list[str]] = None,
 ) -> HotelSearchResult:
-    """Price the closest US hotels first until enough fit max_total; see HotelSearchResult.
+    """Price the best-matching, closest US hotels first until enough fit max_total; see HotelSearchResult.
 
     city is the trip's resolved place (TripConstraints.destination_place, as a Place or
     the dict saved in the graph state): its coordinates are searched directly, so the hotels are around the same city that
     fare trends and flights use, with no extra LiteAPI calls. A city name still
     works for testing by hand; it is looked up with get_city_location (1-6 calls).
 
+    amenities are AMENITY_TAGS words. Hard ones (hard_amenities) remove hotels that don't
+    list them; the rest rank hotels, so ones listing more of them are priced first. Each
+    priced hotel gets matched_amenities and missing_amenities ("missing" = not listed).
+
     Each radius makes one list call (up to SEARCH_LIST_LIMIT hotels), sorted by distance.
-    Its unquoted hotels are priced closest first, PRICE_CANDIDATE_LIMIT per rates request,
-    until MIN_AFFORDABLE_HOTELS fit. Only when a radius runs out of hotels does the search
+    Its unquoted hotels are priced in that ranked order (most soft amenities, then
+    closest), PRICE_CANDIDATE_LIMIT per rates request, until MIN_AFFORDABLE_HOTELS fit. Only when a radius runs out of hotels does the search
     list the next one (mode's RADIUS_STEPS_KM). An explicit radius_m means one radius;
     omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all.
     max_total applies to the entire stay and every room, not per person/night.
@@ -481,7 +497,13 @@ def search_hotels_with_prices(
     budget = _money(max_total) if max_total is not None else None
     if max_total is not None and budget is None:
         raise ValueError("max_total must be a finite nonnegative USD amount")
-    result: HotelSearchResult = {"hotels": [], "priced": 0, "cheapest": None, "radius_km": None}
+    amenities = list(dict.fromkeys(amenities or []))
+    unknown = [tag for tag in amenities if tag not in AMENITY_FACILITIES]
+    if unknown:
+        raise ValueError(f"no facility IDs for amenity tags {unknown}")
+    hard = hard_amenities(amenities, mode)
+    result: HotelSearchResult = {"hotels": [], "priced": 0, "cheapest": None, "radius_km": None,
+                                 "unmet_hard": []}
     if isinstance(city, str):
         location = get_city_location(city)
         if location is None:
@@ -495,6 +517,7 @@ def search_hotels_with_prices(
     quoted = {}  # hotel_id -> listing + rate
     considered = set()  # hotels already sent for quotes; wider circles list them again
     rate_requests = 0
+    found_hard = False  # some listed hotel had every hard amenity
 
     def affordable() -> list[dict]:
         return [hotel for hotel in quoted.values()
@@ -505,8 +528,17 @@ def search_hotels_with_prices(
             break
         nearby = search_hotels_near(latitude, longitude, radius_m=search_radius, limit=SEARCH_LIST_LIMIT)
         result["radius_km"] = search_radius / METERS_PER_KM
-        # nearby is in distance order, so each batch is the closest hotels not yet quoted.
-        waiting = [hotel for hotel in nearby if hotel["hotel_id"] not in considered]
+        waiting = []
+        for hotel in nearby:
+            matched, missing = amenity_match(hotel, amenities)
+            if any(tag in missing for tag in hard):
+                continue
+            found_hard = True
+            if hotel["hotel_id"] not in considered:
+                waiting.append({**hotel, "matched_amenities": matched, "missing_amenities": missing})
+        # Most matched amenities first; nearby is in distance order and the sort is stable,
+        # so hotels with the same matches stay closest first.
+        waiting.sort(key=lambda hotel: -len(hotel["matched_amenities"]))
         while waiting and len(affordable()) < MIN_AFFORDABLE_HOTELS and rate_requests < MAX_RATE_REQUESTS:
             batch = {hotel["hotel_id"]: hotel for hotel in waiting[:PRICE_CANDIDATE_LIMIT]}
             waiting = waiting[PRICE_CANDIDATE_LIMIT:]
@@ -518,5 +550,6 @@ def search_hotels_with_prices(
 
     by_price = sorted(quoted.values(), key=lambda hotel: hotel["total_price"])
     result.update(hotels=sorted(affordable(), key=lambda hotel: hotel["total_price"]), priced=len(by_price),
-                  cheapest=by_price[0] if by_price else None)
+                  cheapest=by_price[0] if by_price else None,
+                  unmet_hard=hard if hard and result["radius_km"] is not None and not found_hard else [])
     return result
