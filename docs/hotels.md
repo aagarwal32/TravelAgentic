@@ -126,9 +126,16 @@ still needs to be connected to live hotel search.
 - **Room offers:** `get_room_offers` keeps multi-room offers grouped and returns USD
   stay totals. Refundability is marked unknown when cancellation information is
   missing, and a refundable rate can still have deadlines or penalties.
-- **Amenities:** `find_facility_ids` matches exact facility names, ignoring case and
-  punctuation, plus a few aliases such as WiFi, pool, and gym. Each name resolves to
-  one facility, so "pool" never accidentally requires a pool bar.
+- **Amenities:** `AMENITY_FACILITIES` maps each intake tag (`AMENITY_TAGS`) to the
+  LiteAPI facility IDs that count as it, for example `wifi` covers "Free WiFi", "WiFi
+  available" and "Paid WiFi". The IDs were hand-picked from `/data/facilities` and
+  checked against about 1,800 sandbox hotels. Every listed hotel keeps its
+  `facility_ids`, and `amenity_match(hotel, tags)` returns `(matched, missing)` with no
+  extra API calls. LiteAPI's lists are incomplete, so "missing" means "not listed".
+  Some tags are rare in the data (airport shuttle, breakfast, spa, hot tub: under 5%
+  of hotels list them), so they suit ranking better than filtering. A test fails if
+  `AMENITY_TAGS` gains a tag without table entries. The older `find_facility_ids`
+  matches facility names live and isn't used by the search.
 - **Reviews:** averages and common phrases describe only the reviews requested, and
   no reviewer identities are returned. `total_reviews` is LiteAPI's full count.
 

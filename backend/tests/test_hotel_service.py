@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 with patch.dict(os.environ, {"SECRET_KEY": "test-only", "DATABASE_URL": "sqlite://", "LITEAPI_API_KEY": "test-only"}):
     from services import hotel_service as hotels
-    from services.agent.state import Place
+    from services.agent.state import AMENITY_TAGS, Place
 
 FIXTURES = Path(__file__).parent / "fixtures" / "liteapi"
 CHECKIN, CHECKOUT = date(2026, 11, 18), date(2026, 11, 21)
@@ -69,6 +69,7 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual(params["strictFacilitiesFiltering"], "true")
         self.assertEqual(params["minRating"], 8)
         self.assertNotIn("facilityIds", result[0])
+        self.assertIn(107, result[0]["facility_ids"])  # kept for amenity matching
 
     def test_subkilometre_radius_excludes_outer_candidates_before_rounding(self):
         self.request.return_value = {"data": [
@@ -112,6 +113,30 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual(result["amenities"], [])
         self.assertEqual(result["parking_policy"], "Paid parking")
         self.assertEqual(result["pet_policy"], "Pets on request")
+
+    def test_every_amenity_tag_has_facility_ids(self):
+        # Drift guard: a tag intake can save but the search can't match would be silently ignored.
+        self.assertEqual(sorted(hotels.AMENITY_FACILITIES), sorted(AMENITY_TAGS))
+        for tag, ids in hotels.AMENITY_FACILITIES.items():
+            with self.subTest(tag=tag):
+                self.assertTrue(ids)
+                self.assertEqual(len(ids), len(set(ids)))
+
+    def test_amenity_match_counts_any_listed_facility(self):
+        hotel = {"facility_ids": [107, 4, 999]}  # Free WiFi, Pets allowed, something unrelated
+        self.assertEqual(hotels.amenity_match(hotel, ["wifi", "pool", "pet friendly"]),
+                         (["wifi", "pet friendly"], ["pool"]))
+        self.assertEqual(hotels.amenity_match({"facility_ids": [47]}, ["wifi"]), (["wifi"], []))
+        self.assertEqual(hotels.amenity_match({}, ["parking"]), ([], ["parking"]))  # no list = not listed
+        self.assertEqual(hotels.amenity_match(hotel, []), ([], []))
+
+    def test_amenity_match_rejects_unknown_tags(self):
+        with self.assertRaises(ValueError):
+            hotels.amenity_match({"facility_ids": [141]}, ["kitchen"])
+
+    def test_pool_bar_or_street_parking_alone_do_not_count(self):
+        self.assertEqual(hotels.amenity_match({"facility_ids": [199, 180]}, ["pool", "parking"]),
+                         ([], ["pool", "parking"]))
 
     def test_facilities_match_case_punctuation_and_aliases(self):
         self.request.return_value = fixture("facilities")

@@ -9,7 +9,7 @@ TRIP_NIGHTS_MIN, TRIP_NIGHTS_MAX = 1, 30
 # Provides amenity tags; list subject to change
 AMENITY_TAGS = [
     "wifi", "air conditioning", "24-hour front desk", "laundry",
-    "parking", "airport shuttle", "ev charging", "breakfast", "kitchen",
+    "parking", "airport shuttle", "ev charging", "breakfast",
     "restaurant", "bar", "pool", "gym", "hot tub", "spa", "pet friendly",
     "accessible", "non-smoking", "family rooms", "luggage storage",
 ]

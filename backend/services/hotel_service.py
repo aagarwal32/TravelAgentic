@@ -38,6 +38,37 @@ PRICE_CANDIDATE_LIMIT = 50
 # Maximum rates requests per search, so an over-budget search can't price every hotel.
 MAX_RATE_REQUESTS = 4
 
+# Amenity tag (AMENITY_TAGS in services/agent/state.py) -> the LiteAPI facility IDs that
+# count as it; a hotel has the amenity if its facilityIds include ANY of them.
+# Hand-picked from /data/facilities (sandbox, Nov 2026) and checked against 1,791 hotels in
+# Greenville, Chicago and Denver. "at least N%" is the most common single ID's share of those
+# hotels (the probe didn't count hotels with any of the IDs, so the real share is higher).
+# Left out on purpose: off-site or nearby options ("Offsite parking", "Access to nearby
+# pool"), "Street parking", "No parking available", generic or non-airport shuttles,
+# COVID-era entries ("Breakfast takeaway containers") and wired-only internet.
+AMENITY_FACILITIES: dict[str, tuple[int, ...]] = {
+    "wifi": (107, 47, 164, 775),  # Free WiFi, WiFi available, Paid WiFi, Free WiFi (limited); at least 64%
+    "air conditioning": (109,),  # at least 60%
+    "24-hour front desk": (8,),  # at least 21%
+    "laundry": (22, 920, 23),  # Laundry, Coin laundry on site, Dry cleaning; at least 16%
+    "parking": (2, 46, 52, 161, 181, 184, 590, 628, 674, 675, 676, 857, 859, 880),  # on-site, free or paid; at least 49%
+    "airport shuttle": (17, 139, 140, 209, 210, 493, 689, 690, 691, 692, 1023),  # rare, at least 0.8%
+    "ev charging": (182, 765, 2014),  # at least 6%
+    "breakfast": (24, 43, 519, 529, 729, 730, 731, 732, 733, 756, 780, 923, 924, 925, 926,
+                  987, 1054, 12112),  # free or paid; rare in this data, at least 3%
+    "restaurant": (3, 115, 116, 944),  # at least 10%
+    "bar": (7, 199),  # Bar, Pool bar; at least 11%
+    "pool": (301, 103, 104, 120, 122, 192, 193, 194, 195, 196, 781, 830, 832, 835, 837, 941),  # at least 10%
+    "gym": (11, 492, 757, 6848, 1725, 723, 942),  # at least 19%
+    "hot tub": (63, 758, 1092, 9231, 12111),  # Hot tub/Jacuzzi, spa tubs; at least 4%
+    "spa": (54, 236, 244, 557, 1102, 940),  # spa/wellness center, full-service spa; at least 2%
+    "pet friendly": (4, 217, 218, 956, 957, 958, 2293, 2455),  # Pets allowed, pet bowls/basket, dog area; at least 32%
+    "accessible": (185, 25, 588, 591),  # Wheelchair accessible, Facilities for disabled guests, accessible rooms; at least 28%
+    "non-smoking": (108, 16, 564),  # Non-smoking throughout/rooms, Smoke-free property; at least 59%
+    "family rooms": (28,),  # at least 26%
+    "luggage storage": (91,),  # at least 24%
+}
+
 # Provider limits and unit conversion, separate from the product settings above.
 METERS_PER_KM = 1_000
 LITEAPI_MIN_SEARCH_RADIUS_M = 1_000  # Smaller requested radii are enforced locally.
@@ -241,7 +272,8 @@ def search_hotels_near(
         hotels.append({"hotel_id": hotel["id"], "name": hotel.get("name"),
                        "address": hotel.get("address"), "stars": hotel.get("stars"),
                        "rating": hotel.get("rating"), "review_count": hotel.get("reviewCount"),
-                       "distance_km": distance, "photo": hotel.get("main_photo")})
+                       "distance_km": distance, "photo": hotel.get("main_photo"),
+                       "facility_ids": [fid for fid in hotel.get("facilityIds") or [] if isinstance(fid, int)]})
     hotels.sort(key=lambda hotel: hotel["distance_km"])
     return [{**hotel, "distance_km": round(hotel["distance_km"], 3)} for hotel in hotels[:limit]]
 
@@ -307,6 +339,20 @@ def find_facility_ids(names: list[str]) -> list[int]:
                     result.append(identifier)
                 break
     return result
+
+
+def amenity_match(hotel: dict, tags: list[str]) -> tuple[list[str], list[str]]:
+    """Split amenity tags into (matched, missing) for a hotel from search_hotels_near.
+
+    A tag matches when the hotel's facility_ids include any of its AMENITY_FACILITIES IDs.
+    LiteAPI's facility lists are incomplete, so "missing" means "not listed", not "absent".
+    """
+    unknown = [tag for tag in tags if tag not in AMENITY_FACILITIES]
+    if unknown:
+        raise ValueError(f"no facility IDs for amenity tags {unknown}")
+    have = set(hotel.get("facility_ids") or [])
+    matched = [tag for tag in tags if have.intersection(AMENITY_FACILITIES[tag])]
+    return matched, [tag for tag in tags if tag not in matched]
 
 
 def get_cheapest_rates(

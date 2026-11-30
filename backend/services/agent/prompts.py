@@ -130,7 +130,7 @@ Return ONLY a JSON object with the fields the answers state (a "patch").
   ["beach", "nightlife"]. When answering the activities question, return the full list.
 - hotel_amenities: requested hotel features, as tags from this list only:
   wifi, air conditioning, 24-hour front desk, laundry, parking, airport shuttle,
-  ev charging, breakfast, kitchen, restaurant, bar, pool, gym, hot tub, spa,
+  ev charging, breakfast, restaurant, bar, pool, gym, hot tub, spa,
   pet friendly, accessible, non-smoking, family rooms, luggage storage.
   Map "free parking" to "parking", "wi-fi" to "wifi", and "can I bring my dog"
   to "pet friendly". Only include features the user wants: "no pool needed"
