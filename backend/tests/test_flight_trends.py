@@ -471,11 +471,15 @@ class FlightTrendsTests(unittest.TestCase):
         trends = self.run_node(constraints)
         downstream_state = state(constraints, flight_trends=trends)
         before = copy.deepcopy(downstream_state)
-        flights_update = flight_search(downstream_state)
+        with patch("services.agent.nodes.flight_search._search_offers", return_value=[]):  # no Duffel calls
+            flights_update = flight_search(downstream_state)
         assert_contract(self, flights_update["flight_offers"], FlightOffers)
         self.assertEqual(flights_update["flight_offers"]["status"], "empty")
         downstream_state.update(flights_update)
-        hotel_result = hotel_search(downstream_state)["hotel_options"]
+        nothing = {"hotels": [], "priced": 0, "cheapest": None, "radius_km": 10.0, "unmet_hard": []}
+        with patch("services.agent.nodes.hotel_search.search_hotels_with_prices", return_value=nothing) as hotels:
+            hotel_result = hotel_search(downstream_state)["hotel_options"]
+        self.assertEqual(hotels.call_args.kwargs["max_total"], 1000)
         assert_contract(self, hotel_result, HotelOptions)
         self.assertEqual((hotel_result["checkin"], hotel_result["checkout"]),
                          ("2099-04-01", "2099-04-05"))

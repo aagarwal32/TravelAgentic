@@ -1,8 +1,23 @@
 import unittest
+from datetime import date
+from unittest.mock import patch
 
 from planning_fixtures import TRIP, WINDOW_TRIP, assert_contract, state
-from services.agent.nodes.hotel_search import hotel_search, room_count
+from services.agent.nodes.hotel_search import hotel_search, pick_hotels, room_count
 from services.agent.state import HotelOptions
+from services.liteapi_client import LiteAPIError
+
+NOTHING = {"hotels": [], "priced": 0, "cheapest": None, "radius_km": 10.0, "unmet_hard": []}
+
+
+def hotel(hotel_id, total, rating=None, reviews=100, km=1.0, matched=None, missing=None):
+    """A priced hotel as search_hotels_with_prices returns it (only the fields the node reads)."""
+    found = {"hotel_id": hotel_id, "name": hotel_id.title(), "total_price": total, "per_night": round(total / 4, 2),
+             "rating": rating, "review_count": reviews, "distance_km": km,
+             "sandbox": True, "fetched_at": "2099-01-01T00:00:00+00:00"}
+    if matched is not None:
+        found.update(matched_amenities=matched, missing_amenities=missing or [])
+    return found
 
 
 def offer(total, arrive_at, inbound_depart_at=None):
@@ -23,6 +38,11 @@ class HotelSearchTests(unittest.TestCase):
     The real search (search_hotels_with_prices, then the picks) adds its tests here,
     with LiteAPI mocked.
     """
+
+    def setUp(self):
+        searching = patch("services.agent.nodes.hotel_search.search_hotels_with_prices", return_value=NOTHING)
+        self.search = searching.start()
+        self.addCleanup(searching.stop)
 
     def run_node(self, constraints, **results):
         result = hotel_search(state(constraints, **results))["hotel_options"]
@@ -92,6 +112,8 @@ class HotelSearchTests(unittest.TestCase):
     def test_budget_never_goes_below_zero(self):
         result = self.run_node(TRIP, flight_offers=flights(offer(1200.0, "2099-03-10T09:00", "2099-03-14T09:00")))
         self.assertEqual(result["hotel_budget"], 0.0)
+        self.assertTrue(result["over_budget"])
+        self.search.assert_not_called()  # nothing can fit a $0 budget, so no LiteAPI calls
 
     def test_driving_trip_searches_hotels(self):
         self.assertEqual(self.run_node({**TRIP, "mode": "drive"})["status"], "empty")
@@ -108,6 +130,88 @@ class HotelSearchTests(unittest.TestCase):
         result = self.run_node({**TRIP, "destination_place": None})
         self.assertEqual((result["status"], result["reason"]), ("skipped", "destination not resolved to a place"))
 
+
+    # --- The search call and its outcomes ---
+
+    def test_search_gets_the_trip_inputs_and_ok_fills_the_contract(self):
+        self.search.return_value = {**NOTHING, "hotels": [hotel("a", 300.0, 8.0, matched=["pool"])], "priced": 4}
+        trip = {**TRIP, "mode": "drive", "hotel_amenities": ["parking", "pool"]}
+        result = self.run_node(trip)
+        args, kwargs = self.search.call_args
+        self.assertEqual(args[0].city, "Testville")
+        self.assertEqual(args[1:], (date(2099, 3, 10), date(2099, 3, 14), 3, 2))
+        self.assertEqual(kwargs, {"max_total": 900.0, "mode": "drive", "amenities": ["parking", "pool"]})
+        self.assertEqual(result["status"], "ok")
+        self.assertLessEqual(set(HotelOptions.__annotations__) - {"reason"}, result.keys())  # all keys when ok
+        self.assertNotIn("reason", result)
+        self.assertEqual((result["radius_m"], result["sandbox"]), (10_000, True))
+        self.assertEqual(result["picks"][0]["matched_amenities"], ["pool"])
+
+    def test_over_budget_names_the_cheapest_price(self):
+        self.search.return_value = {**NOTHING, "priced": 30, "cheapest": hotel("x", 1234.5)}
+        result = self.run_node(TRIP)
+        self.assertEqual((result["status"], result["over_budget"]), ("empty", True))
+        self.assertIn("$1,234.50", result["reason"])
+        self.assertEqual(result["picks"], [])
+
+    def test_unmet_hard_amenity_is_reported(self):
+        self.search.return_value = {**NOTHING, "radius_km": 40.0, "unmet_hard": ["pet friendly"]}
+        result = self.run_node({**TRIP, "hotel_amenities": ["pet friendly"]})
+        self.assertEqual((result["status"], result["unmet_hard"]), ("empty", ["pet friendly"]))
+        self.assertEqual(result["reason"], "no hotel lists pet friendly within 40 km")
+        self.assertFalse(result["over_budget"])
+
+    def test_nothing_priced_and_api_errors_are_empty_not_crashes(self):
+        self.assertIn("no hotels with prices found within 10 km", self.run_node(TRIP)["reason"])
+        self.search.side_effect = LiteAPIError("LiteAPI daily call limit reached")
+        result = self.run_node(TRIP)
+        self.assertEqual(result["status"], "empty")
+        self.assertIn("daily call limit", result["reason"])
+
+    # --- The picks ---
+
+    def roles(self, picks):
+        return [(pick["role"], pick["hotel_id"]) for pick in picks]
+
+    def test_roles_cheapest_first_and_upscale_spread_across_prices(self):
+        hotels = [hotel("motel", 200, 6.0), hotel("value", 240, 7.5), hotel("meh", 260, 6.0),
+                  hotel("up1", 300, 8.0), hotel("up1b", 310, 7.9), hotel("up2", 400, 8.5),
+                  hotel("up2b", 420, 8.0), hotel("up3", 550, 9.0), hotel("up3b", 560, 8.6)]
+        picks, floor = pick_hotels(hotels)
+        self.assertEqual(self.roles(picks), [("cheapest", "motel"), ("better_value", "value"),
+                                             ("upscale", "up1"), ("upscale", "up2"), ("upscale", "up3")])
+        self.assertFalse(floor)
+
+    def test_cheapest_prefers_a_hotel_rated_5_or_more(self):
+        picks, _ = pick_hotels([hotel("dive", 100, 3.9), hotel("ok", 120, 6.0)])
+        self.assertEqual(picks[0]["hotel_id"], "ok")
+        # ...but with no rated hotel, the cheapest one still gets picked
+        picks, _ = pick_hotels([hotel("dive", 100, 3.9), hotel("dive2", 110, 4.2)])
+        self.assertEqual(self.roles(picks)[0], ("cheapest", "dive"))
+
+    def test_ratings_with_few_reviews_are_not_trusted(self):
+        # "lucky" is rated 9.5 by 4 guests: it counts as unrated, so not a better value
+        picks, _ = pick_hotels([hotel("base", 200, 7.0), hotel("lucky", 210, 9.5, reviews=4)])
+        self.assertEqual(self.roles(picks), [("cheapest", "base")])
+
+    def test_better_value_stays_close_to_the_cheapest_price(self):
+        picks, _ = pick_hotels([hotel("base", 200, 6.0), hotel("pricey", 260, 9.0)])
+        self.assertEqual(self.roles(picks), [("cheapest", "base"), ("upscale", "pricey")])  # 30% more
+
+    def test_soft_amenities_count_toward_better_value(self):
+        picks, _ = pick_hotels([hotel("base", 200, 7.0, matched=[]),
+                                hotel("pool+gym", 220, 7.0, matched=["pool", "gym"])])
+        self.assertEqual(self.roles(picks)[1], ("better_value", "pool+gym"))
+
+    def test_rating_floor_applies_only_to_large_pools(self):
+        many = [hotel(f"low{i}", 100 + i, 4.0) for i in range(30)] + [hotel(f"ok{i}", 200 + i, 7.0) for i in range(20)]
+        picks, floor = pick_hotels(many)
+        self.assertTrue(floor)
+        self.assertTrue(all(pick["rating"] >= 5 for pick in picks))
+        self.assertEqual(pick_hotels(many[:49])[1], False)
+
+    def test_no_hotels_no_picks(self):
+        self.assertEqual(pick_hotels([]), ([], False))
 
 if __name__ == "__main__":
     unittest.main()

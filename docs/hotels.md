@@ -58,8 +58,34 @@ A search finds hotels near the city (`/data/hotels`), then prices them
 (`TripConstraints.destination_place`, see [agent.md](agent.md#places-origin-and-destination))
 instead of a name, and its coordinates are used directly. A city name, as above, still
 works for testing by hand: its center is looked up first with `get_city_location`
-(1-6 more LiteAPI calls). The graph includes a `hotel_search` stub that calculates
-search inputs; connecting it to the real LiteAPI search is still separate work.
+(1-6 more LiteAPI calls). The agent's `hotel_search` node calls this search; see
+[The hotel_search node](#the-hotel_search-node).
+
+## The hotel_search node
+
+`services/agent/nodes/hotel_search.py` works out the stay dates, rooms and hotel
+budget (below), makes one `search_hotels_with_prices` call with the trip's
+`hotel_amenities` and travel mode, and picks up to 5 hotels in code, with no AI call:
+
+| Role | How it's chosen |
+|---|---|
+| `cheapest` (1) | The cheapest hotel rated 5+, or the cheapest at all if none is |
+| `better_value` (0-1) | At most 25% pricier than the cheapest pick and at least 1 point better |
+| `upscale` (0-3) | Pricier hotels that beat the cheapest pick, split into price bands with the best of each |
+
+"Better" compares the guest rating plus 0.5 per soft amenity the hotel lists. A
+rating counts only with 20+ reviews, and stars are ignored because LiteAPI's stars
+often disagree with guests. With 50+ hotels, those rated below 5 are left out
+(`rating_floor_applied`). The tuning constants are at the top of the node.
+
+When there are no picks, the result is `"empty"` with a reason:
+- `over_budget: true` and the cheapest price found, when hotels exist but none fits
+  (or when flights leave no hotel budget, which skips the search)
+- `unmet_hard` when no hotel lists a required amenity, even at the widest radius
+- the LiteAPI error (including the daily limit), which never crashes the graph
+
+`hotel_preferences` (free text such as "near downtown") isn't used yet: one AI call
+to match it to the picks is the next step.
 
 ## Agent stay dates
 
@@ -116,8 +142,7 @@ list call already returned, so amenities add no API calls.
 
 LiteAPI's hotel list has no sort option, and a capped list is an arbitrary sample
 (a 40 km list can even hold fewer hotels than a 20 km one). That is why each list
-asks for up to 1000 hotels and the distance sort happens locally. The planning node
-still needs to be connected to live hotel search.
+asks for up to 1000 hotels and the distance sort happens locally.
 
 ## What the results mean
 

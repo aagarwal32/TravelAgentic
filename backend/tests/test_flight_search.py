@@ -454,7 +454,9 @@ class FlightSearchTests(unittest.TestCase):
             result = self.run_node(TRIP)
         request.assert_called_once()
         self.assertEqual(result["status"], "ok")
-        hotels = hotel_search(state(TRIP, flight_offers=result))["hotel_options"]
+        nothing = {"hotels": [], "priced": 0, "cheapest": None, "radius_km": 10.0, "unmet_hard": []}
+        with patch("services.agent.nodes.hotel_search.search_hotels_with_prices", return_value=nothing):
+            hotels = hotel_search(state(TRIP, flight_offers=result))["hotel_options"]
         self.assertEqual((hotels["checkin"], hotels["checkout"]), ("2099-03-10", "2099-03-14"))
         self.assertEqual(hotels["hotel_budget"], 480.0)
         self.assertEqual(hotels["rooms"], 2)

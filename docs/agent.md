@@ -153,8 +153,9 @@ cards, press Enter to skip. Like the real frontend, picker cards only take a val
 that fits them (`round` and `$500` work; `dec 15` on the return-date card is asked
 again), and only text cards and the departure card send typed text to the AI. When every required detail is known, the demo prints the
 saved trip details, then one line per planning node with its status. Flight trends
-reads local historical data; the flight and hotel search nodes still return stub
-results, so the demo does not search live offers or book anything. Each typed
+reads local historical data; flight search calls Duffel and hotel search calls
+LiteAPI, so the demo makes real searches (counted toward the daily limits) but never
+books anything. Each typed
 answer costs one AI call; picker answers cost none.
 
 ## Graph image
