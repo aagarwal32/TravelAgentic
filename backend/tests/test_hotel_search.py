@@ -1,9 +1,10 @@
+import json
 import unittest
 from datetime import date
 from unittest.mock import patch
 
 from planning_fixtures import TRIP, WINDOW_TRIP, assert_contract, state
-from services.agent.nodes.hotel_search import hotel_search, pick_hotels, room_count
+from services.agent.nodes.hotel_search import hotel_search, pick_hotels, rate_preferences, room_count
 from services.agent.state import HotelOptions
 from services.liteapi_client import LiteAPIError
 
@@ -142,7 +143,7 @@ class HotelSearchTests(unittest.TestCase):
         self.assertEqual(args[1:], (date(2099, 3, 10), date(2099, 3, 14), 3, 2))
         self.assertEqual(kwargs, {"max_total": 900.0, "mode": "drive", "amenities": ["parking", "pool"]})
         self.assertEqual(result["status"], "ok")
-        self.assertLessEqual(set(HotelOptions.__annotations__) - {"reason"}, result.keys())  # all keys when ok
+        self.assertLessEqual(set(HotelOptions.__annotations__) - {"reason", "preferences_error"}, result.keys())  # all keys when ok
         self.assertNotIn("reason", result)
         self.assertEqual((result["radius_m"], result["sandbox"]), (10_000, True))
         self.assertEqual(result["picks"][0]["matched_amenities"], ["pool"])
@@ -212,6 +213,74 @@ class HotelSearchTests(unittest.TestCase):
 
     def test_no_hotels_no_picks(self):
         self.assertEqual(pick_hotels([]), ([], False))
+
+
+class HotelPreferenceTests(unittest.TestCase):
+    """The preference step: one mocked AI call rates hotels against hotel_preferences."""
+
+    def setUp(self):
+        for target, value in (("facility_names", {107: "Free WiFi", 900: "Kitchenette"}),
+                              ("search_hotels_with_prices", NOTHING)):
+            patcher = patch(f"services.agent.nodes.hotel_search.{target}", return_value=value)
+            setattr(self, target, patcher.start())
+            self.addCleanup(patcher.stop)
+        generating = patch("services.agent.nodes.hotel_search.generate")
+        self.generate = generating.start()
+        self.addCleanup(generating.stop)
+
+    def reply(self, *fits):
+        self.generate.return_value = json.dumps({"fits": [dict(zip(("hotel_id", "fit", "why"), f)) for f in fits]})
+
+    def found(self, *hotels):
+        self.search_hotels_with_prices.return_value = {**NOTHING, "hotels": list(hotels), "priced": len(hotels)}
+
+    def run_node(self, constraints, model="claude-test"):
+        result = hotel_search({**state(constraints), **({"model": model} if model else {})})["hotel_options"]
+        assert_contract(self, result, HotelOptions)
+        return result
+
+    def test_the_ai_sees_the_wishes_and_facility_names_and_bad_replies_are_dropped(self):
+        hotels = [{**hotel("near", 200, 7.0), "facility_ids": [107, 900, 5]}, hotel("far", 210, 7.0, km=12.0)]
+        self.reply(("near", "good", "1 km from the center"), ("ghost", "good", "x"), ("far", "great", "x"))
+        rated = rate_preferences("claude-test", "near downtown, kitchen", hotels)
+        self.assertEqual(rated, {"near": {"preference_fit": "good", "preference_why": "1 km from the center"}})
+        model, _, context = self.generate.call_args.args
+        sent = json.loads(context)
+        self.assertEqual((model, sent["preferences"]), ("claude-test", "near downtown, kitchen"))
+        self.assertEqual(sent["hotels"][0]["facilities"], ["Free WiFi", "Kitchenette"])
+        self.assertNotIn("facility_ids", sent["hotels"][0])
+
+    def test_a_fitting_hotel_becomes_the_better_value_pick(self):
+        self.found(hotel("base", 200, 7.0, km=9.0), hotel("downtown", 220, 7.0, km=0.8))
+        self.reply(("downtown", "good", "0.8 km from the center"))
+        result = self.run_node({**TRIP, "hotel_preferences": "near downtown"})
+        self.assertTrue(result["preferences_used"])
+        self.assertEqual([(p["role"], p["hotel_id"]) for p in result["picks"]],
+                         [("cheapest", "base"), ("better_value", "downtown")])
+        self.assertEqual((result["picks"][1]["preference_fit"], result["picks"][1]["preference_why"]),
+                         ("good", "0.8 km from the center"))
+        self.assertNotIn("preference_fit", result["picks"][0])
+
+    def test_no_ai_call_without_preferences_hotels_or_model(self):
+        self.found(hotel("base", 200, 7.0))
+        self.assertFalse(self.run_node(TRIP)["preferences_used"])
+        self.run_node({**TRIP, "hotel_preferences": "quiet"}, model=None)
+        self.found()
+        self.run_node({**TRIP, "hotel_preferences": "quiet"})
+        self.generate.assert_not_called()
+
+    def test_a_failed_ai_call_keeps_the_code_picks(self):
+        self.found(hotel("base", 200, 7.0))
+        self.generate.side_effect = RuntimeError("Rate limited by the Anthropic API. Try again shortly.")
+        result = self.run_node({**TRIP, "hotel_preferences": "near downtown"})
+        self.assertEqual((result["status"], result["preferences_used"]), ("ok", False))
+        self.assertIn("Rate limited", result["preferences_error"])
+
+    def test_facility_names_failing_still_rates_location(self):
+        self.facility_names.side_effect = LiteAPIError("daily limit reached")
+        self.reply()
+        self.assertEqual(rate_preferences("m", "central", [{**hotel("a", 100), "facility_ids": [107]}]), {})
+        self.assertEqual(json.loads(self.generate.call_args.args[2])["hotels"][0]["facilities"], [])
 
 if __name__ == "__main__":
     unittest.main()

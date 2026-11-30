@@ -360,6 +360,29 @@ def amenity_match(hotel: dict, tags: list[str]) -> tuple[list[str], list[str]]:
     return matched, [tag for tag in tags if tag not in matched]
 
 
+_facility_names: dict[int, str] = {}
+
+
+def facility_names() -> dict[int, str]:
+    """LiteAPI's facility names by ID ({107: "Free WiFi", ...}), so a hotel's facility_ids can
+    be read as words. One /data/facilities call per process; the list rarely changes.
+
+    Raises LiteAPIError when the call fails (a failure isn't cached, so the next call retries).
+    """
+    if not _facility_names:
+        names = {}
+        for row in _rows(_request("GET", "/data/facilities")):
+            try:
+                identifier = int(row.get("facility_id", row.get("facilityId")))
+            except (TypeError, ValueError):
+                continue
+            name = row.get("facility", row.get("name"))
+            if identifier > 0 and isinstance(name, str) and name.strip():
+                names[identifier] = name.strip()
+        _facility_names.update(names)
+    return dict(_facility_names)
+
+
 def get_cheapest_rates(
     hotel_ids: list[str], checkin: date, checkout: date, adults: int, rooms: int = 1,
 ) -> list[dict]:

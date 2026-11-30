@@ -4,16 +4,22 @@ Works out the search inputs (the fallback rules are in each helper):
 - the stay dates, from the chosen flights, else flight trends, else the trip itself
 - the number of rooms
 - the hotel budget: the trip budget minus the cheapest flight, if flights found one
-Then one search_hotels_with_prices call (hard amenities filter, soft ones rank) and
-code-only picks; see pick_hotels. No AI call yet: matching hotel_preferences is next.
+Then one search_hotels_with_prices call (hard amenities filter, soft ones rank). When the
+user typed hotel_preferences ("near downtown"), one AI call rates the in-budget hotels
+against them (rate_preferences); a fitting hotel ranks higher. The picks themselves, and
+every price, stay in code; see pick_hotels.
 """
+import json
 from datetime import date, datetime, timedelta, timezone
 from math import ceil
 from typing import Optional
 
 from services.agent.state import (FlightOffers, FlightTrends, HotelOptions, HotelPick, TripConstraints,
                                   TripState, empty_result)
-from services.hotel_service import AMENITY_FACILITIES, search_hotels_with_prices
+from services.agent.llm import generate
+from services.agent.nodes.extract import parse_json_object
+from services.agent.prompts import HOTEL_PREFERENCES_PROMPT
+from services.hotel_service import AMENITY_FACILITIES, facility_names, search_hotels_with_prices
 from services.liteapi_client import LiteAPIError
 
 # Room planning default: change this if the itinerary should share rooms differently.
@@ -32,6 +38,15 @@ AMENITY_POINTS = 0.5
 BETTER_VALUE_MAX_PRICE_RATIO = 1.25
 BETTER_VALUE_MIN_GAIN = 1.0
 UPSCALE_PICKS = 3
+
+# Preference step tuning (see rate_preferences).
+# Rating points a hotel gains when the AI says it fits hotel_preferences.
+PREFERENCE_POINTS = {"good": 2.0, "partial": 1.0}
+# The AI rates at most this many in-budget hotels, cheapest first, to keep the call small.
+MAX_PREFERENCE_HOTELS = 60
+# Facility names sent per hotel, and the longest "why" kept from the reply.
+MAX_FACILITIES_SHOWN = 40
+WHY_MAX_CHARS = 120
 
 
 def _flight_stay(offers: FlightOffers) -> Optional[tuple[date, Optional[date]]]:
@@ -108,12 +123,15 @@ def _rating(hotel: dict) -> Optional[float]:
 
 
 def _quality(hotel: dict) -> float:
-    """How good a hotel looks: its trusted rating (unrated counts as the floor) plus soft amenities.
+    """How good a hotel looks: its trusted rating (unrated counts as the floor), plus soft
+    amenities, plus PREFERENCE_POINTS when the AI said it fits hotel_preferences.
 
     Stars are left out: LiteAPI's stars disagree with guests too often (a 4-star WoodSpring).
     """
     rating = _rating(hotel)
-    return (RATING_FLOOR if rating is None else rating) + AMENITY_POINTS * len(hotel.get("matched_amenities") or [])
+    return ((RATING_FLOOR if rating is None else rating)
+            + AMENITY_POINTS * len(hotel.get("matched_amenities") or [])
+            + PREFERENCE_POINTS.get(hotel.get("preference_fit"), 0.0))
 
 
 def _pick(hotel: dict, role: str) -> HotelPick:
@@ -122,7 +140,40 @@ def _pick(hotel: dict, role: str) -> HotelPick:
                        "rating": hotel.get("rating"), "distance_km": hotel["distance_km"]}
     if "matched_amenities" in hotel:
         pick.update(matched_amenities=hotel["matched_amenities"], missing_amenities=hotel["missing_amenities"])
+    if hotel.get("preference_fit"):
+        pick.update(preference_fit=hotel["preference_fit"], preference_why=hotel.get("preference_why", ""))
     return pick
+
+
+def rate_preferences(model: str, preferences: str, hotels: list[dict]) -> dict[str, dict]:
+    """One AI call: {hotel_id: {"preference_fit": "good"|"partial", "preference_why": ...}}
+    for the hotels that fit the user's free-text hotel wishes; the others are left out.
+
+    The AI sees the MAX_PREFERENCE_HOTELS cheapest hotels with their facility names (one
+    cached LiteAPI call; without it, it still judges location and rating). Replies are
+    checked here: unknown hotel IDs and fit values are dropped. Raises RuntimeError
+    (from generate) when the call fails.
+    """
+    try:
+        names = facility_names()
+    except LiteAPIError:
+        names = {}
+    shown = sorted(hotels, key=lambda hotel: hotel["total_price"])[:MAX_PREFERENCE_HOTELS]
+    rows = [{"id": hotel["hotel_id"], "name": hotel.get("name"), "address": hotel.get("address"),
+             "price": hotel["total_price"], "rating": hotel.get("rating"),
+             "reviews": hotel.get("review_count") or 0, "distance_km": round(hotel["distance_km"], 1),
+             "facilities": [names[fid] for fid in hotel.get("facility_ids") or [] if fid in names][:MAX_FACILITIES_SHOWN]}
+            for hotel in shown]
+    raw = generate(model, HOTEL_PREFERENCES_PROMPT, json.dumps({"preferences": preferences, "hotels": rows}))
+    fits = parse_json_object(raw).get("fits")
+    known = {row["id"] for row in rows}
+    rated = {}
+    for item in fits if isinstance(fits, list) else []:
+        if (isinstance(item, dict) and item.get("hotel_id") in known
+                and item.get("fit") in PREFERENCE_POINTS and item["hotel_id"] not in rated):
+            why = str(item.get("why") or "").strip()[:WHY_MAX_CHARS]
+            rated[item["hotel_id"]] = {"preference_fit": item["fit"], "preference_why": why}
+    return rated
 
 
 def pick_hotels(hotels: list[dict]) -> tuple[list[HotelPick], bool]:
@@ -201,7 +252,16 @@ def hotel_search(state: TripState) -> dict:
     if quoted:
         result["sandbox"] = quoted[0].get("sandbox", False)
         result["fetched_at"] = quoted[0].get("fetched_at", result["fetched_at"])
-    picks, result["rating_floor_applied"] = pick_hotels(found["hotels"])
+    hotels = found["hotels"]
+    model = state.get("model")
+    if c.hotel_preferences and hotels and model:
+        try:
+            fits = rate_preferences(model, c.hotel_preferences, hotels)
+            hotels = [{**hotel, **fits.get(hotel["hotel_id"], {})} for hotel in hotels]
+            result["preferences_used"] = True
+        except RuntimeError as exc:  # the AI call failed: pick on price, rating and amenities alone
+            result["preferences_error"] = str(exc)
+    picks, result["rating_floor_applied"] = pick_hotels(hotels)
     if picks:
         result.update(status="ok", picks=picks)
         del result["reason"]

@@ -65,7 +65,7 @@ works for testing by hand: its center is looked up first with `get_city_location
 
 `services/agent/nodes/hotel_search.py` works out the stay dates, rooms and hotel
 budget (below), makes one `search_hotels_with_prices` call with the trip's
-`hotel_amenities` and travel mode, and picks up to 5 hotels in code, with no AI call:
+`hotel_amenities` and travel mode, and picks up to 5 hotels in code:
 
 | Role | How it's chosen |
 |---|---|
@@ -84,8 +84,23 @@ When there are no picks, the result is `"empty"` with a reason:
 - `unmet_hard` when no hotel lists a required amenity, even at the widest radius
 - the LiteAPI error (including the daily limit), which never crashes the graph
 
-`hotel_preferences` (free text such as "near downtown") isn't used yet: one AI call
-to match it to the picks is the next step.
+### Hotel preferences (one AI call)
+
+When the trip has `hotel_preferences` (free text such as "near downtown" or "has a
+kitchen", the wishes the amenity table can't match), `rate_preferences` sends the 60
+cheapest in-budget hotels to the AI: name, address, price, rating and reviews,
+distance from the center, and the hotel's facility names (from one cached
+`/data/facilities` call per process). The prompt is `HOTEL_PREFERENCES_PROMPT` in
+`services/agent/prompts.py`. The AI marks each hotel that fits as `good` or
+`partial`, with a short reason, and leaves the rest out.
+
+The AI only rates; code still makes the picks and owns every price. A `good` fit adds
+2 points to the hotel's score and a `partial` fit 1 (`PREFERENCE_POINTS`), so fitting
+hotels win `better_value` and `upscale`. The `cheapest` pick stays the cheapest
+hotel, fit or not. Picks that fit carry `preference_fit` and `preference_why`, and
+the result sets `preferences_used`. If the AI call fails, the picks ignore
+preferences and `preferences_error` says why. Wishes about price ("cheap") are left
+to the code, and wishes the data can't answer ("quiet") don't count either way.
 
 ## Agent stay dates
 

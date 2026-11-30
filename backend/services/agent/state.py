@@ -325,6 +325,10 @@ class HotelPick(TypedDict):
     distance_km: float               # from the destination's center
     matched_amenities: NotRequired[list[str]]
     missing_amenities: NotRequired[list[str]]
+    # Set only when the AI matched hotel_preferences: "good" or "partial", and a short why.
+    # A hotel that doesn't fit (or wasn't judged) has neither key.
+    preference_fit: NotRequired[Literal["good", "partial"]]
+    preference_why: NotRequired[str]
 
 
 class HotelOptions(TypedDict):
@@ -342,7 +346,8 @@ class HotelOptions(TypedDict):
     unknown_amenities: NotRequired[list[str]]
     unmet_hard: NotRequired[list[str]]
     rating_floor_applied: NotRequired[bool]  # hotels rated below the floor were left out
-    preferences_used: NotRequired[bool]      # an AI call matched hotel_preferences to the picks
+    preferences_used: NotRequired[bool]      # an AI call rated hotels against hotel_preferences
+    preferences_error: NotRequired[str]      # why that call failed; the picks then ignore preferences
 
 
 class TripState(TypedDict):

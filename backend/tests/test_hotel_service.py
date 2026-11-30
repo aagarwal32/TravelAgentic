@@ -114,6 +114,19 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual(result["parking_policy"], "Paid parking")
         self.assertEqual(result["pet_policy"], "Pets on request")
 
+    def test_facility_names_are_fetched_once_and_failures_are_not_cached(self):
+        self.addCleanup(hotels._facility_names.clear)
+        hotels._facility_names.clear()
+        self.request.side_effect = hotels.LiteAPIError("daily limit reached")
+        with self.assertRaises(hotels.LiteAPIError):
+            hotels.facility_names()
+        self.request.side_effect = None
+        self.request.return_value = {"data": [{"facility_id": 107, "facility": "Free WiFi"},
+                                              {"facility_id": "x", "facility": "bad id"}, {"facility_id": 9}]}
+        self.assertEqual(hotels.facility_names(), {107: "Free WiFi"})
+        self.assertEqual(hotels.facility_names(), {107: "Free WiFi"})
+        self.assertEqual(self.request.call_count, 2)   # the failure, then one successful call
+
     def test_every_amenity_tag_has_facility_ids(self):
         # Drift guard: a tag intake can save but the search can't match would be silently ignored.
         self.assertEqual(sorted(hotels.AMENITY_FACILITIES), sorted(AMENITY_TAGS))

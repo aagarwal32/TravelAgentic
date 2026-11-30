@@ -9,6 +9,7 @@ from langgraph.graph import START, END, StateGraph
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
 from services.agent.state import OPTIONAL, TripConstraints, TripState
+from services.agent.report import FORMATTERS, format_trip
 from services.agent.nodes.extract import extract
 from services.agent.nodes.clarify import build_card, clarify, to_pending
 from services.agent.nodes.flight_search import flight_search
@@ -163,6 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description="Card-based trip intake using the Claude API")
     parser.add_argument("--model", help="Claude model id; defaults to LLM_MODEL in backend/.env")
     parser.add_argument("--graph-only", action="store_true", help="Render the graph without calling the model")
+    parser.add_argument("--json", action="store_true", help="Also print the full planning results as JSON")
     args = parser.parse_args()
     graph = build_graph()
     image_path = Path(__file__).with_name("trip_intake_graph.png")
@@ -201,15 +203,15 @@ def main():
                 resume = {"answers": answers}
             result = graph.invoke(Command(resume=resume), config)
         print("\n" + result["messages"][-1].content)
-        print(json.dumps(result["constraints"], indent=2))
-        print("\nPlanning:")
+        print("\n".join(format_trip(result["constraints"])))
         for node, key in PLANNING_RESULTS.items():
             if key not in result:  # e.g. the flight nodes on a driving trip
-                print(f"  {node}: not run")
+                print(f"\n== {node}: not run")
                 continue
-            details = {k: v for k, v in result[key].items() if k not in ("status", "reason")}
-            reason = f" ({result[key]['reason']})" if result[key].get("reason") else ""
-            print(f"  {node}: {result[key]['status']}{reason}" + (f" {json.dumps(details)}" if details else ""))
+            print("\n".join(FORMATTERS[key](result[key])))
+        if args.json:
+            print("\nFull results (what the frontend reads):")
+            print(json.dumps({key: result[key] for key in PLANNING_RESULTS.values() if key in result}, indent=2))
     except (EOFError, KeyboardInterrupt):
         print("\nIntake ended.")
     except LocationDataMissing as error:  # cities are looked up in our own tables
