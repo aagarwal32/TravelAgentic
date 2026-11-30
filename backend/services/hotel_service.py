@@ -25,6 +25,8 @@ DEFAULT_RADIUS_KM = 5
 # These are total radii, not increments. Keep each mode's sequence increasing.
 # Example: (10, 15, 20) widens by 5 km at each step after the first search.
 RADIUS_STEPS_KM = {"fly": (10, 20, 40), "drive": (25, 40)}
+# Total radii around a named place (find_area) instead of a city: a landmark is a point.
+AREA_RADIUS_STEPS_KM = (3, 8, 15)
 # Stop pricing after this many unique hotels have a quote within the stay budget.
 MIN_AFFORDABLE_HOTELS = 5
 # Maximum candidate hotels search_hotels_near lists by default.
@@ -42,6 +44,15 @@ MAX_RATE_REQUESTS = 4
 HARD_AMENITIES = ("pet friendly", "accessible")
 # Also hard on drive trips, where the car has to be parked somewhere.
 HARD_AMENITIES_WHEN_DRIVING = ("parking",)
+# Searching near a named place (find_area): it must be this close to the destination's
+# center, and at most this many suggestions get a details call (one per suggestion).
+AREA_MAX_KM = 80
+AREA_DETAILS_TRIES = 2
+# Suggestion types that mark a piece of a place (a road, a building, its parking lot, a
+# hotel) rather than the place itself: "Disney World Monorail" is a route. Such
+# suggestions are tried after the others.
+AREA_PART_TYPES = frozenset({"route", "premise", "subpremise", "street_address", "parking",
+                             "parking_lot", "lodging", "hotel", "transit_station", "bus_station"})
 
 # Amenity tag (AMENITY_TAGS in services/agent/state.py) -> the LiteAPI facility IDs that
 # count as it; a hotel has the amenity if its facilityIds include ANY of them.
@@ -235,6 +246,67 @@ def get_city_location(city: str, state: Optional[str] = None) -> Optional[dict]:
         return {"name": _text(data.get("displayName")) or city.strip(), "place_id": str(place_id),
                 "latitude": lat, "longitude": lon}
     return None
+
+
+class AreaResult(TypedDict):
+    status: Literal["found", "not_found", "too_far"]
+    name: Optional[str]                 # LiteAPI's name for the place; None when not found
+    latitude: Optional[float]
+    longitude: Optional[float]
+    km_from_center: Optional[float]     # straight line from the destination's center
+
+
+def _in_state(address: str, state: Optional[str]) -> bool:
+    """Whether a suggestion's address names the state, by code ("CA") or name ("California")."""
+    if not state:
+        return False
+    from services.location_service import STATES  # local import: hotel_service stays light to load
+    name = STATES.get(state.upper())
+    return bool(re.search(rf"\b{re.escape(state.upper())}\b", address)
+                or (name and re.search(rf"\b{re.escape(name)}\b", address, re.IGNORECASE)))
+
+
+def find_area(text: str, latitude: float, longitude: float, state: Optional[str] = None) -> AreaResult:
+    """Find a named place (landmark, campus, neighborhood) near a destination: its name and coordinates.
+
+    text should be the full name with city and state ("Las Vegas Strip, Las Vegas, NV"):
+    short text like "the strip" can put a South Carolina distillery first. One
+    /data/places call lists suggestions; code keeps US addresses, tries the destination's
+    state first and pieces of places (AREA_PART_TYPES) last, else keeps LiteAPI's order.
+    Then up to AREA_DETAILS_TRIES details calls fetch coordinates, and the first place within
+    AREA_MAX_KM of (latitude, longitude) is "found". "too_far" carries the closest
+    place tried. Raises LiteAPIError when a call fails (including HTTP 429).
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("text must be a nonempty string")
+    center_lat, center_lon = _coordinates(latitude, longitude)
+    missing: AreaResult = {"status": "not_found", "name": None, "latitude": None, "longitude": None,
+                           "km_from_center": None}
+    rows = _rows(_request("GET", "/data/places", params={"textQuery": text.strip()}))
+    usable = [(index, row) for index, row in enumerate(rows)
+              if row.get("placeId") and _text(row.get("formattedAddress")).endswith("USA")]
+    usable.sort(key=lambda item: (not _in_state(_text(item[1].get("formattedAddress")), state),
+                                  bool(AREA_PART_TYPES.intersection(item[1].get("types") or [])),
+                                  item[0]))
+    closest: Optional[AreaResult] = None
+    for _, row in usable[:AREA_DETAILS_TRIES]:
+        data = _request("GET", f"/data/places/{quote(str(row['placeId']), safe='')}").get("data")
+        if not isinstance(data, dict) or data.get("countryCode") != "US":
+            continue
+        location = data.get("location") or {}
+        try:
+            lat, lon = _coordinates(location.get("latitude"), location.get("longitude"))
+        except ValueError:
+            continue
+        km = round(_distance_km(center_lat, center_lon, lat, lon), 1)
+        place: AreaResult = {"status": "found" if km <= AREA_MAX_KM else "too_far",
+                             "name": _text(data.get("displayName")) or _text(row.get("displayName")) or None,
+                             "latitude": lat, "longitude": lon, "km_from_center": km}
+        if place["status"] == "found":
+            return place
+        if closest is None or km < closest["km_from_center"]:
+            closest = place
+    return closest or missing
 
 
 def search_hotels_near(
@@ -490,6 +562,7 @@ def search_hotels_with_prices(
     city: Union[str, "Place", dict], checkin: date, checkout: date, adults: int, rooms: int = 1,
     radius_m: Optional[int] = None, max_total: Optional[float] = None,
     *, mode: Optional[Literal["fly", "drive"]] = None, amenities: Optional[list[str]] = None,
+    near_area: bool = False,
 ) -> HotelSearchResult:
     """Price the best-matching, closest US hotels first until enough fit max_total; see HotelSearchResult.
 
@@ -505,8 +578,9 @@ def search_hotels_with_prices(
     Each radius makes one list call (up to SEARCH_LIST_LIMIT hotels), sorted by distance.
     Its unquoted hotels are priced in that ranked order (most soft amenities, then
     closest), PRICE_CANDIDATE_LIMIT per rates request, until MIN_AFFORDABLE_HOTELS fit. Only when a radius runs out of hotels does the search
-    list the next one (mode's RADIUS_STEPS_KM). An explicit radius_m means one radius;
-    omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all.
+    list the next one (mode's RADIUS_STEPS_KM, or AREA_RADIUS_STEPS_KM when near_area: city
+    is then a named place from find_area, as {"latitude", "longitude"}). An explicit
+    radius_m means one radius; omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all.
     max_total applies to the entire stay and every room, not per person/night.
     """
     _stay_payload(checkin, checkout, adults, rooms)
@@ -515,7 +589,8 @@ def search_hotels_with_prices(
     if radius_m is not None:
         radii = (_positive_int(radius_m, "radius_m"),)
     else:
-        steps_km = (DEFAULT_RADIUS_KM,) if mode is None else RADIUS_STEPS_KM[mode]
+        steps_km = (AREA_RADIUS_STEPS_KM if near_area else (DEFAULT_RADIUS_KM,) if mode is None
+                    else RADIUS_STEPS_KM[mode])
         radii = tuple(km * METERS_PER_KM for km in steps_km)
     budget = _money(max_total) if max_total is not None else None
     if max_total is not None and budget is None:

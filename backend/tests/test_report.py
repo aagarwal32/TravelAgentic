@@ -24,6 +24,17 @@ class ReportTests(unittest.TestCase):
                          "doesn't list pool", "good fit: 0.8 km away"):
             self.assertIn(expected, text)
 
+    def test_hotel_area_line_says_where_distances_are_from(self):
+        base = {"status": "ok", "picks": []}
+        used = {"query": "Santa Monica Pier, Santa Monica, CA", "status": "used", "name": "Santa Monica Pier",
+                "km_from_city_center": 24.0}
+        self.assertIn("Near Santa Monica Pier, 24 km from the city center: distances below are from there",
+                      "\n".join(format_hotel_options({**base, "area": used})))
+        text = "\n".join(format_hotel_options({**base, "area": {**used, "status": "over_budget"}}))
+        self.assertIn("Nothing near Santa Monica Pier fits the budget; showing hotels near the city center", text)
+        text = "\n".join(format_hotel_options({**base, "area": {**used, "status": "not_found", "name": None}}))
+        self.assertIn("Couldn't find Santa Monica Pier, Santa Monica, CA", text)
+
     def test_long_chart_labels_are_not_cut_off(self):
         label = "Chicago, IL → Los Angeles, CA"
         text = "\n".join(FORMATTERS["flight_trends"]({"status": "ok", "chart": {

@@ -143,7 +143,7 @@ class HotelSearchTests(unittest.TestCase):
         self.assertEqual(args[1:], (date(2099, 3, 10), date(2099, 3, 14), 3, 2))
         self.assertEqual(kwargs, {"max_total": 900.0, "mode": "drive", "amenities": ["parking", "pool"]})
         self.assertEqual(result["status"], "ok")
-        self.assertLessEqual(set(HotelOptions.__annotations__) - {"reason", "preferences_error"}, result.keys())  # all keys when ok
+        self.assertLessEqual(set(HotelOptions.__annotations__) - {"reason", "preferences_error", "area"}, result.keys())  # all keys when ok
         self.assertNotIn("reason", result)
         self.assertEqual((result["radius_m"], result["sandbox"]), (10_000, True))
         self.assertEqual(result["picks"][0]["matched_amenities"], ["pool"])
@@ -281,6 +281,80 @@ class HotelPreferenceTests(unittest.TestCase):
         self.reply()
         self.assertEqual(rate_preferences("m", "central", [{**hotel("a", 100), "facility_ids": [107]}]), {})
         self.assertEqual(json.loads(self.generate.call_args.args[2])["hotels"][0]["facilities"], [])
+
+class HotelAreaTests(unittest.TestCase):
+    """hotel_area: search around the named place, else the city center with the reason recorded."""
+
+    PIER = {"status": "found", "name": "Santa Monica Pier", "latitude": 34.0094, "longitude": -118.4973,
+            "km_from_center": 24.0}
+
+    def setUp(self):
+        patchers = {"find_area": patch("services.agent.nodes.hotel_search.find_area", return_value=self.PIER),
+                    "search": patch("services.agent.nodes.hotel_search.search_hotels_with_prices")}
+        for name, patcher in patchers.items():
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+
+    def run_node(self, constraints):
+        result = hotel_search(state(constraints))["hotel_options"]
+        assert_contract(self, result, HotelOptions)
+        return result
+
+    def centers(self):
+        return [(call.args[0], call.kwargs.get("near_area", False)) for call in self.search.call_args_list]
+
+    def test_the_search_is_centered_on_the_place_found(self):
+        self.search.return_value = {**NOTHING, "hotels": [hotel("beach", 400.0, 8.0, km=0.6)], "radius_km": 3.0}
+        result = self.run_node({**TRIP, "hotel_area": "Santa Monica Pier, Santa Monica, CA"})
+        self.find_area.assert_called_once_with("Santa Monica Pier, Santa Monica, CA", 40.0, -88.0, "IL")
+        self.assertEqual(self.centers(), [({"latitude": 34.0094, "longitude": -118.4973}, True)])
+        self.assertEqual(result["area"], {"query": "Santa Monica Pier, Santa Monica, CA", "status": "used",
+                                          "name": "Santa Monica Pier", "km_from_city_center": 24.0})
+        self.assertEqual((result["status"], result["radius_m"]), ("ok", 3000))
+
+    def test_the_preference_ai_hears_where_distances_are_from(self):
+        self.search.return_value = {**NOTHING, "hotels": [hotel("beach", 400.0, 8.0, km=0.6)]}
+        with patch("services.agent.nodes.hotel_search.rate_preferences", return_value={}) as rate:
+            hotel_search({**state({**TRIP, "hotel_area": "Santa Monica Pier, Santa Monica, CA",
+                                   "hotel_preferences": "walk to the pier"}), "model": "m"})
+            self.assertEqual(rate.call_args.args[3], "Santa Monica Pier")
+            self.find_area.return_value = {**self.PIER, "status": "not_found", "name": None}
+            hotel_search({**state({**TRIP, "hotel_area": "Santa Monica Pier, Santa Monica, CA",
+                                   "hotel_preferences": "walk to the pier"}), "model": "m"})
+            self.assertEqual(rate.call_args.args[3], "the city center")
+
+    def test_nothing_near_the_place_falls_back_to_the_city_center(self):
+        city = {**NOTHING, "hotels": [hotel("downtown", 300.0, 7.0)]}
+        for near, status in (({**NOTHING, "priced": 9, "cheapest": hotel("ritz", 2000.0)}, "over_budget"),
+                             (NOTHING, "no_hotels")):
+            with self.subTest(status):
+                self.search.reset_mock()
+                self.search.side_effect = [near, city]
+                result = self.run_node({**TRIP, "hotel_area": "Santa Monica Pier, Santa Monica, CA"})
+                self.assertEqual([near_area for _, near_area in self.centers()], [True, False])
+                self.assertEqual(self.centers()[1][0].city, "Testville")
+                self.assertEqual((result["area"]["status"], result["picks"][0]["hotel_id"]), (status, "downtown"))
+
+    def test_a_place_not_found_too_far_or_failing_uses_the_city_center(self):
+        self.search.return_value = {**NOTHING, "hotels": [hotel("downtown", 300.0, 7.0)]}
+        outcomes = {"not_found": {**self.PIER, "status": "not_found", "name": None, "km_from_center": None},
+                    "too_far": {**self.PIER, "status": "too_far", "km_from_center": 3600.0},
+                    "lookup_failed": LiteAPIError("LiteAPI GET /data/places returned HTTP 429")}
+        for status, outcome in outcomes.items():
+            with self.subTest(status):
+                self.search.reset_mock()
+                self.find_area.side_effect = outcome if isinstance(outcome, Exception) else None
+                self.find_area.return_value = outcome
+                result = self.run_node({**TRIP, "hotel_area": "Times Square, New York, NY"})
+                self.assertEqual(result["area"]["status"], status)
+                self.assertEqual([near_area for _, near_area in self.centers()], [False])
+                self.assertEqual(result["status"], "ok")
+
+    def test_no_lookup_without_an_area(self):
+        self.search.return_value = NOTHING
+        self.assertNotIn("area", self.run_node(TRIP))
+        self.find_area.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

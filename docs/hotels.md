@@ -2,9 +2,9 @@
 
 Hotel data and prices come from [LiteAPI](https://www.liteapi.travel/). The
 functions live in `backend/services/hotel_service.py`, and every request goes through
-the guarded client in `backend/services/liteapi_client.py`. They are plain Python
-functions; connecting them to the LangGraph agent is separate work, and the app
-never books anything.
+the guarded client in `backend/services/liteapi_client.py`. The agent's
+`hotel_search` node calls them (see [The hotel_search node](#the-hotel_search-node)),
+and the app never books anything.
 
 ## Setup
 
@@ -64,8 +64,9 @@ works for testing by hand: its center is looked up first with `get_city_location
 ## The hotel_search node
 
 `services/agent/nodes/hotel_search.py` works out the stay dates, rooms and hotel
-budget (below), makes one `search_hotels_with_prices` call with the trip's
-`hotel_amenities` and travel mode, and picks up to 5 hotels in code:
+budget (below), searches with the trip's `hotel_amenities` and travel mode (around the
+city center, or around the `hotel_area` when there is one; see
+[Searching near a place](#searching-near-a-place)), and picks up to 5 hotels in code:
 
 | Role | How it's chosen |
 |---|---|
@@ -92,7 +93,9 @@ cheapest in-budget hotels to the AI: name, address, price, rating and reviews,
 distance from the center, and the hotel's facility names (from one cached
 `/data/facilities` call per process). The prompt is `HOTEL_PREFERENCES_PROMPT` in
 `services/agent/prompts.py`. The AI marks each hotel that fits as `good` or
-`partial`, with a short reason, and leaves the rest out.
+`partial`, with a short reason, and leaves the rest out. The AI is also told where
+distances are measured from (`center`): the area's name when the search was centered on
+it, else "the city center".
 
 The AI only rates; code still makes the picks and owns every price. A `good` fit adds
 2 points to the hotel's score and a `partial` fit 1 (`PREFERENCE_POINTS`), so fitting
@@ -101,6 +104,45 @@ hotel, fit or not. Picks that fit carry `preference_fit` and `preference_why`, a
 the result sets `preferences_used`. If the AI call fails, the picks ignore
 preferences and `preferences_error` says why. Wishes about price ("cheap") are left
 to the code, and wishes the data can't answer ("quiet") don't count either way.
+
+### Searching near a place
+
+A city name can cover a huge area: Santa Monica Pier is 24 km from downtown Los
+Angeles, and Walt Disney World is 26 km from downtown Orlando. So when the user wants
+to stay near a specific place, intake saves it as `hotel_area`, written out in full
+("Santa Monica Pier, Santa Monica, CA"; see [agent.md](agent.md#hotel-preferences-and-amenities)),
+and the node centers the search there.
+
+`find_area` in `hotel_service.py` looks the place up with LiteAPI's `/data/places`
+(the same suggestions LiteAPI's own search box shows), in 2 calls, 3 at most:
+
+1. One call lists suggestions. Code keeps only US addresses, tries the destination's
+   state first, and tries pieces of places last (`AREA_PART_TYPES`: roads, buildings,
+   parking lots, hotels, so "Disney World Monorail" loses to the resort). Otherwise
+   LiteAPI's order is kept.
+2. A details call gets the coordinates of the first suggestion, plus a second one only
+   if the first is over `AREA_MAX_KM` (80 km) from the destination's center.
+
+The full name matters: in testing, "the strip" put a South Carolina distillery first,
+while "Las Vegas Strip, Las Vegas, NV" found the Strip 7.4 km from downtown. The state
+ordering and the 80 km check catch most short-text mistakes, but not all.
+
+The search then widens over `AREA_RADIUS_STEPS_KM` (3, 8, 15 km) instead of the city
+steps, since a landmark is a point. Hard amenities still follow the travel mode, and
+every pick's `distance_km` is from the place. The result's `area` says what happened:
+
+| `area.status` | What the search did |
+|---|---|
+| `used` | Searched around the place |
+| `not_found` | No US suggestion; searched the city center |
+| `too_far` | The place is over 80 km away (Disney World on a Miami trip); searched the city center |
+| `lookup_failed` | A LiteAPI error (including HTTP 429 or the daily limit); searched the city center |
+| `over_budget` | Hotels near the place, but none fits the budget; searched the city center |
+| `no_hotels` | No hotel near the place (with the hard amenities); searched the city center |
+
+Only the last two run a second search. `area` also has the query, LiteAPI's name for
+the place and its distance from the city center. It is missing on trips without a
+`hotel_area`.
 
 ## Agent stay dates
 
@@ -130,6 +172,9 @@ so list them in increasing order.
 |---|---|
 | `DEFAULT_RADIUS_KM` | One-pass distance when neither a mode nor a radius is given (5 km). |
 | `RADIUS_STEPS_KM` | Total radii for flying (10, 20, 40 km) and driving (25, 40 km). |
+| `AREA_RADIUS_STEPS_KM` | Total radii around a `hotel_area` (3, 8, 15 km). |
+| `AREA_MAX_KM` | How far a `hotel_area` may be from the destination's center (80 km). |
+| `AREA_DETAILS_TRIES` | Suggestions checked for coordinates per area lookup (2). |
 | `MIN_AFFORDABLE_HOTELS` | Stop pricing when this many unique hotels have a quote within budget (5). |
 | `SEARCH_LIST_LIMIT` | Hotels listed per radius by `search_hotels_with_prices` (1000), still one call. |
 | `HOTEL_LIST_LIMIT` | Default list size for `search_hotels_near` on its own (50). |

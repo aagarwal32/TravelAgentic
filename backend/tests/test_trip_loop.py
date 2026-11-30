@@ -55,6 +55,12 @@ class TripLoopTests(unittest.TestCase):
                                      'unmet_hard': []})
         self.hotels = hotels.start()
         self.addCleanup(hotels.stop)
+        # ...and the LiteAPI place lookup for a hotel_area: not found (city-center search)
+        area = patch('services.agent.nodes.hotel_search.find_area',
+                     return_value={'status': 'not_found', 'name': None, 'latitude': None, 'longitude': None,
+                                   'km_from_center': None})
+        area.start()
+        self.addCleanup(area.stop)
         self.engine = location_engine()
         self.addCleanup(self.engine.dispose)
         sessions = sessionmaker(bind=self.engine)
@@ -318,6 +324,26 @@ class TripLoopTests(unittest.TestCase):
         self.assertEqual(self.constraints()['hotel_amenities'], ['parking', 'wifi'])
         self.assertIsNone(self.constraints()['hotel_preferences'])
         self.assertNotIn('hotel_preferences', self.graph.get_state(self.config).values['skipped'])
+
+    def test_hotel_area_is_trimmed_and_blank_means_none(self):
+        self.assertEqual(TripConstraints(hotel_area='  Santa Monica Pier, Santa Monica, CA ').hotel_area,
+                         'Santa Monica Pier, Santa Monica, CA')
+        for blank in ('', '   ', None):
+            with self.subTest(blank=blank):
+                self.assertIsNone(TripConstraints(hotel_area=blank).hotel_area)
+
+    def test_area_only_answer_is_saved_and_not_marked_skipped(self):
+        self.start(COMPLETE)
+        area = 'University of California, Los Angeles, Los Angeles, CA'
+        self.assertIsNone(self.answer({'answers': {'hotel_preferences': {'text': 'close to UCLA'}}},
+                                      ai_patch={'hotel_area': area}))
+        self.assertEqual(self.constraints()['hotel_area'], area)
+        self.assertIsNone(self.constraints()['hotel_preferences'])
+        self.assertNotIn('hotel_preferences', self.graph.get_state(self.config).values['skipped'])
+
+    def test_area_in_first_request_already_answers_hotel_card(self):
+        stack = self.start({**COMPLETE, 'hotel_area': 'Walt Disney World Resort, Orlando, FL'})
+        self.assertNotIn('hotel_preferences', [card['field'] for card in stack['cards']])
 
     def test_unsupported_hotel_wish_can_still_be_saved_as_text(self):
         self.start(COMPLETE)

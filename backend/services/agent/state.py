@@ -60,6 +60,9 @@ class TripConstraints(BaseModel):
     activities: Optional[list[str]] = None
     hotel_preferences: Optional[str] = None
     hotel_amenities: Optional[list[str]] = None
+    # A specific place to stay near, written out in full by the AI ("Santa Monica Pier,
+    # Santa Monica, CA"). hotel_search looks it up and centers the hotel search there.
+    hotel_area: Optional[str] = None
 
     @field_validator("hotel_amenities", mode="before")
     @classmethod
@@ -72,6 +75,14 @@ class TripConstraints(BaseModel):
             raise ValueError("hotel_amenities must be a list")
         tags = (item.strip().lower() for item in value if isinstance(item, str))
         return list(dict.fromkeys(tag for tag in tags if tag in AMENITY_TAGS)) or None
+
+    @field_validator("hotel_area", mode="before")
+    @classmethod
+    def optional_text(cls, value):
+        # Blank text means "no area", never an error: the search just uses the city center.
+        if isinstance(value, str):
+            value = value.strip() or None
+        return value
 
     @field_validator("origin", "destination", "hotel_preferences")
     @classmethod
@@ -331,6 +342,18 @@ class HotelPick(TypedDict):
     preference_why: NotRequired[str]
 
 
+class HotelArea(TypedDict):
+    # The place the user wants to stay near (TripConstraints.hotel_area) and what came of it.
+    # "used": the search was centered there and every pick's distance_km is from it.
+    # Otherwise the search used the city center: "not_found", "too_far" (over AREA_MAX_KM
+    # from the center), "lookup_failed" (LiteAPI error), or "over_budget" / "no_hotels"
+    # (the area search found nothing that fits the budget / no hotel at all nearby).
+    query: str
+    status: Literal["used", "not_found", "too_far", "lookup_failed", "over_budget", "no_hotels"]
+    name: Optional[str]                  # LiteAPI's name for the place, when found
+    km_from_city_center: Optional[float]
+
+
 class HotelOptions(TypedDict):
     status: ResultStatus
     reason: NotRequired[str]
@@ -348,6 +371,7 @@ class HotelOptions(TypedDict):
     rating_floor_applied: NotRequired[bool]  # hotels rated below the floor were left out
     preferences_used: NotRequired[bool]      # an AI call rated hotels against hotel_preferences
     preferences_error: NotRequired[str]      # why that call failed; the picks then ignore preferences
+    area: NotRequired[HotelArea]             # only when the trip has a hotel_area
 
 
 class TripState(TypedDict):
