@@ -41,13 +41,21 @@ first request ─► extract ─┬─ required detail missing → clarify      
 
 ## Hotel preferences and amenities
 
-The existing hotel card can fill two fields in one extraction call. For example,
-"free parking, wifi, my dog is coming, near downtown" saves:
+The existing hotel card can fill three fields in one extraction call. For example,
+"near the Santa Monica Pier, free parking, wifi, my dog is coming, quiet" saves:
 
 ```json
 {"hotel_amenities": ["parking", "wifi", "pet friendly"],
- "hotel_preferences": "near downtown"}
+ "hotel_preferences": "quiet",
+ "hotel_area": "Santa Monica Pier, Santa Monica, CA"}
 ```
+
+`hotel_area` is one specific, named place to stay near (a landmark, campus, venue,
+park or neighborhood), written by the AI as "official name, city, state code". Vague
+places ("near the beach", "downtown") stay in `hotel_preferences`, and activities
+alone never set it. Blank text saves `null`. An answer with only an area, or an area
+in the first trip message, completes the hotel card. The hotel search looks the place
+up and centers on it; see [hotels.md](hotels.md#searching-near-a-place).
 
 Intake accepts only the tags in `AMENITY_TAGS`, lowercases them and removes
 duplicates. If no valid tags remain, `hotel_amenities` is `null`. Other wishes,
