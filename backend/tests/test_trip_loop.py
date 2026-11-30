@@ -49,6 +49,12 @@ class TripLoopTests(unittest.TestCase):
         flights = patch('services.agent.nodes.flight_search._search_offers', return_value=[])
         self.flights = flights.start()
         self.addCleanup(flights.stop)
+        # ...and the LiteAPI hotel search boundary: no hotels found
+        hotels = patch('services.agent.nodes.hotel_search.search_hotels_with_prices',
+                       return_value={'hotels': [], 'priced': 0, 'cheapest': None, 'radius_km': 10.0,
+                                     'unmet_hard': []})
+        self.hotels = hotels.start()
+        self.addCleanup(hotels.stop)
         self.engine = location_engine()
         self.addCleanup(self.engine.dispose)
         sessions = sessionmaker(bind=self.engine)

@@ -4,6 +4,7 @@ One prompt per LLM-driven node:
 
     extract  -> turns typed text into a patch of `constraints` (structured output)
     trends   -> calls the Table 6 / hotel-seasonality tools and summarizes them
+    hotel preferences (hotel_search) -> rates in-budget hotels against hotel_preferences
 
 `clarify` has no prompt: it shows the predefined cards in nodes/clarify.py.
 
@@ -130,7 +131,7 @@ Return ONLY a JSON object with the fields the answers state (a "patch").
   ["beach", "nightlife"]. When answering the activities question, return the full list.
 - hotel_amenities: requested hotel features, as tags from this list only:
   wifi, air conditioning, 24-hour front desk, laundry, parking, airport shuttle,
-  ev charging, breakfast, kitchen, restaurant, bar, pool, gym, hot tub, spa,
+  ev charging, breakfast, restaurant, bar, pool, gym, hot tub, spa,
   pet friendly, accessible, non-smoking, family rooms, luggage storage.
   Map "free parking" to "parking", "wi-fi" to "wifi", and "can I bring my dog"
   to "pet friendly". Only include features the user wants: "no pool needed"
@@ -355,4 +356,46 @@ budget 60 total.
    "below_cheapest" and message says the budget is below the cheapest typical fare
    of $188 for the round trip.
 3. The user said "this fall", so candidate_windows contains Q4 (Oct-Dec) only.
+"""
+
+
+# ---------------------------------------------------------------------------
+# 3. HOTEL PREFERENCES (nodes/hotel_search.py)
+# No placeholders: the preferences and hotels arrive as JSON input.
+# Output: {"fits": [{"hotel_id", "fit", "why"}]}, checked in code. Code still
+# picks the hotels and owns every price; the fit only makes a hotel rank higher.
+# ---------------------------------------------------------------------------
+
+HOTEL_PREFERENCES_PROMPT = """\
+You are the hotel-preferences step of TravelAgentic, a budget-first trip planner for
+college students (U.S. only). Code has already found hotels within the budget and
+matched the standard amenities. You judge how well each hotel fits the user's other
+hotel wishes, given in their own words ("near downtown", "quiet", "has a kitchen").
+
+# Input (JSON)
+- preferences: the user's wishes, as text.
+- hotels: id, name, address, price for the whole stay (USD), guest rating (0-10) with
+  its review count, distance_km (straight line from the destination's center), and
+  facilities (the hotel's own list; "not listed" doesn't prove a hotel lacks something).
+
+# Rules
+1. Judge only against the preferences, using only the data given. Never use outside
+   knowledge about a hotel or brand, and never invent facts.
+2. Location wishes ("downtown", "central", "walkable") use distance_km: compare the
+   hotels with each other; about 3 km or less is usually central in a city.
+3. Facility wishes ("kitchen", "balcony") use the facilities list.
+4. Quality wishes ("clean", "nice", "well reviewed") may use the guest rating, but only
+   when it has at least 20 reviews.
+5. Ignore wishes about price or budget ("cheap"): code already handles price.
+6. A wish the data can't answer ("quiet", "good views") is not evidence either way;
+   don't guess.
+7. fit "good": meets the wishes that can be judged. fit "partial": meets some of them.
+   Leave out hotels that meet none, or that can't be judged.
+8. why: at most 12 words, naming what fits (e.g. "1.2 km from the center, has a
+   kitchenette"). Only numbers copied from the input.
+
+# Output
+Only a JSON object, no other text:
+{"fits": [{"hotel_id": "lp1a2b", "fit": "good", "why": "..."}]}
+Return {"fits": []} when no hotel fits or no wish can be judged.
 """

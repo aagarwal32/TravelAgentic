@@ -54,8 +54,9 @@ duplicates. If no valid tags remain, `hotel_amenities` is `null`. Other wishes,
 including features without a matching tag, stay in `hotel_preferences`.
 There is no separate amenities card, and an amenities-only answer completes the
 hotel card. Tags describe general features: for example, the `parking` tag
-does not guarantee that parking is free. The live search and provider mapping
-are separate from intake.
+does not guarantee that parking is free. The hotel search filters and ranks on
+the tags, and one AI call rates hotels against `hotel_preferences`; see
+[hotels.md](hotels.md#hotel-preferences-one-ai-call).
 
 ## AI model
 
@@ -145,6 +146,7 @@ From `backend/`, with the virtual environment active:
 ```bash
 python -m services.agent.graph                         # uses LLM_MODEL
 python -m services.agent.graph --model claude-sonnet-5-5
+python -m services.agent.graph --json                  # also print the full results
 ```
 
 Type a trip request, then answer each card. For buttons, type the option ("fly",
@@ -152,10 +154,15 @@ Type a trip request, then answer each card. For buttons, type the option ("fly",
 cards, press Enter to skip. Like the real frontend, picker cards only take a value
 that fits them (`round` and `$500` work; `dec 15` on the return-date card is asked
 again), and only text cards and the departure card send typed text to the AI. When every required detail is known, the demo prints the
-saved trip details, then one line per planning node with its status. Flight trends
-reads local historical data; the flight and hotel search nodes still return stub
-results, so the demo does not search live offers or book anything. Each typed
-answer costs one AI call; picker answers cost none.
+saved trip details, then a short readable section per planning node: fare trends by
+quarter and the dates to try, each flight search and the cheapest 8 shortlisted
+offers, and the hotel picks with their amenities and preference fit
+(`services/agent/report.py`). Add `--json` to also print the full results the
+frontend reads. Flight trends reads local historical data; flight search calls Duffel and hotel search calls
+LiteAPI, so the demo makes real searches (counted toward the daily limits) but never
+books anything. Each typed
+answer costs one AI call; picker answers cost none. Hotel preferences add one more
+AI call when they're set.
 
 ## Graph image
 
