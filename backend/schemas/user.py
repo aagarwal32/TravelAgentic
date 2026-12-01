@@ -10,6 +10,11 @@ class UserRegisterRequest(BaseModel):
     last_name: Optional[str] = Field(default=None, max_length=25)
 
 
+class GoogleSignInRequest(BaseModel):
+    credential: str = Field(min_length=1, max_length=16384)
+    password: Optional[str] = Field(default=None, max_length=128)
+
+
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

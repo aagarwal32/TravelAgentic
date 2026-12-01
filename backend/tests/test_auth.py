@@ -1,6 +1,16 @@
 """Auth route tests against an in-memory database; database.db is never touched."""
 
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +43,7 @@ class AuthTests(unittest.TestCase):
         Base.metadata.create_all(engine)
         self.addCleanup(engine.dispose)
         Session = sessionmaker(bind=engine)
+        self.session = Session
 
         def test_db():
             db = Session()
@@ -140,6 +151,143 @@ class AuthTests(unittest.TestCase):
         spec = self.client.get("/openapi.json").json()
         flow = spec["components"]["securitySchemes"]["OAuth2PasswordBearer"]["flows"]["password"]
         self.assertEqual(flow["tokenUrl"], LOGIN)
+
+    def test_browser_session_requires_origin_and_sets_https_cookie(self):
+        self.register()
+        data = {"username": USER["email"], "password": USER["password"]}
+        self.client.base_url = "https://testserver"
+        for origin in (None, "null", "https://other.example"):
+            headers = {"Origin": origin} if origin else {}
+            result = self.client.post("/api/auth/session", data=data, headers=headers)
+            self.assertEqual(result.status_code, 403)
+            self.assertNotIn("set-cookie", result.headers)
+        result = self.client.post("/api/auth/session", data=data, headers={"Origin": "https://testserver"})
+        self.assertEqual(result.json()["username"], USER["username"])
+        self.assertNotIn("access_token", result.json())
+        for flag in ["HttpOnly", "Secure", "SameSite=lax", "Max-Age=1800", "Path=/api/auth"]:
+            self.assertIn(flag, result.headers["set-cookie"])
+        self.assertEqual(self.client.get(ME).json(), result.json())
+        self.assertEqual(self.client.get(ME, headers={"Authorization": "Bearer invalid"}).status_code, 401)
+        with patch("jwt.api_jwt.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.now(timezone.utc) + timedelta(hours=1)
+            self.assertEqual(self.client.get(ME).status_code, 401)
+
+    def test_standalone_routes_and_google_unavailable(self):
+        for path, heading in (("/login", "Sign in"), ("/signup", "Create account")):
+            page = self.client.get(path)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(f">{heading}</h1>", page.text)
+            self.assertIn('role="alert"', page.text)
+        with patch.object(settings, "GOOGLE_CLIENT_ID", None):
+            result = self.client.post("/api/auth/google", json={"credential": "test"},
+                                      headers={"Origin": "http://testserver"})
+            self.assertEqual(result.status_code, 503)
+
+
+class GoogleAuthTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.public_key = cls.key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode()
+
+    def setUp(self):
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        self.session = sessionmaker(bind=engine)
+
+        def test_db():
+            with self.session() as db:
+                yield db
+
+        app.dependency_overrides[get_db] = test_db
+        self.addCleanup(app.dependency_overrides.clear)
+        self.client = TestClient(app, headers={"Origin": "http://testserver"})
+        self.enterContext(patch.object(settings, "GOOGLE_CLIENT_ID", "test-web-client"))
+        # Only key retrieval is stubbed. google-auth checks the actual signature and claims.
+        self.enterContext(patch("google.oauth2.id_token._fetch_certs", return_value={"test": self.public_key}))
+
+    def credential(self, **changes):
+        now = int(time.time())
+        claims = {"sub": "google-user", "email": USER["email"], "email_verified": True,
+                  "aud": "test-web-client", "iss": "https://accounts.google.com",
+                  "iat": now - 10, "exp": now + 300, **changes}
+        return jwt.encode(claims, self.key, algorithm="RS256", headers={"kid": "test"})
+
+    def google(self, credential, **extra):
+        return self.client.post("/api/auth/google", json={"credential": credential, **extra})
+
+    def test_google_creates_one_account_and_recognizes_sub_after_email_change(self):
+        first = self.google(self.credential())
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(self.client.get(ME).json(), first.json())
+        self.assertEqual(self.google(self.credential()).json(), first.json())
+        self.assertEqual(self.google(self.credential(email="other@example.org")).json(), first.json())
+        with self.session() as db:
+            user = db.query(models.User).one()
+            self.assertIsNone(user.hashed_password)
+            self.assertLessEqual(len(user.username), 25)
+        wrong = self.client.post(LOGIN, data={"username": first.json()["username"], "password": "password"})
+        self.assertEqual(wrong.status_code, 401)
+
+    def test_link_requires_password_and_preserves_chats(self):
+        user = self.client.post(REGISTER, json=USER).json()
+        with self.session.begin() as db:
+            db.add(models.Chat(user_id=user["id"], title="Earlier trip"))
+        credential = self.credential()
+        result = self.google(credential)
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(result.json()["detail"]["code"], "password_required")
+        self.assertEqual(self.google(credential, password="incorrect").status_code, 401)
+        self.assertEqual(self.google(self.credential(aud="other"), password=USER["password"]).status_code, 401)
+        with self.session() as db:
+            self.assertIsNone(db.query(models.User).one().google_sub)
+        self.assertEqual(self.google(credential, password=USER["password"]).json(), user)
+        self.assertEqual(self.google(credential).json(), user)
+        self.assertEqual(self.google(self.credential(sub="different"), password=USER["password"]).status_code, 409)
+        self.assertEqual(self.client.post(LOGIN, data={"username": USER["username"], "password": USER["password"]}).status_code, 200)
+        with self.session() as db:
+            self.assertEqual(db.query(models.User).one().chats[0].title, "Earlier trip")
+
+    def test_simultaneous_google_signins_converge(self):
+        from services.google_signin import GoogleIdentity, resolve_google_user
+
+        with TemporaryDirectory() as directory:
+            engine = create_engine("sqlite:///" + str(Path(directory) / "accounts.db"))
+            sessions = sessionmaker(bind=engine)
+            try:
+                Base.metadata.create_all(engine)
+                start = Barrier(4)
+                identity = GoogleIdentity("same-subject", "parallel@example.org")
+
+                def sign_in(_):
+                    with sessions() as db:
+                        start.wait(timeout=5)
+                        return resolve_google_user(db, identity, None).id
+
+                with ThreadPoolExecutor(max_workers=4) as workers:
+                    self.assertEqual(len(set(workers.map(sign_in, range(4)))), 1)
+                with sessions() as db:
+                    self.assertEqual(db.query(models.User).count(), 1)
+            finally:
+                engine.dispose()
+
+    def test_invalid_google_credentials_and_origins(self):
+        for changes in ({"iss": "wrong"}, {"exp": int(time.time()) - 1}, {"aud": "wrong"},
+                        {"email_verified": False}, {"email": "invalid"}, {"sub": ""}):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.google(self.credential(**changes)).status_code, 401)
+        other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        with patch.object(self, "key", other_key):
+            self.assertEqual(self.google(self.credential()).status_code, 401)
+        denied = self.client.post("/api/auth/google", json={"credential": self.credential()},
+                                  headers={"Origin": "https://other.example"})
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(self.client.get(ME).status_code, 401)
+        with self.session() as db:
+            self.assertEqual(db.query(models.User).count(), 0)
 
 
 if __name__ == "__main__":

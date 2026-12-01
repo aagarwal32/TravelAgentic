@@ -2,10 +2,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from core.config import settings
 from db.database import create_tables
-from routes import auth
+from routes import auth, auth_pages
 
 
 @asynccontextmanager
@@ -27,6 +28,8 @@ app.add_middleware(
 
 # include routers
 app.include_router(auth.router, prefix=settings.API_PREFIX)
+app.include_router(auth_pages.router)
+app.mount("/auth-assets", StaticFiles(directory=auth_pages.BACKEND / "auth_assets"), name="auth_assets")
 
 if __name__ == "__main__":
     import uvicorn

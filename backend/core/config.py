@@ -8,6 +8,8 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     
+    GOOGLE_CLIENT_ID: Optional[str] = None
+
     API_PREFIX: str = "/api"
     DEBUG: bool = False
 
