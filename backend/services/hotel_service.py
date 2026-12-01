@@ -350,6 +350,7 @@ def search_hotels_near(
                        "address": hotel.get("address"), "stars": hotel.get("stars"),
                        "rating": hotel.get("rating"), "review_count": hotel.get("reviewCount"),
                        "distance_km": distance, "photo": hotel.get("main_photo"),
+                       "latitude": hotel_lat, "longitude": hotel_lon,
                        "facility_ids": [fid for fid in hotel.get("facilityIds") or [] if isinstance(fid, int)]})
     hotels.sort(key=lambda hotel: hotel["distance_km"])
     return [{**hotel, "distance_km": round(hotel["distance_km"], 3)} for hotel in hotels[:limit]]

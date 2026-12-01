@@ -5,6 +5,11 @@ import re
 from typing import Optional
 
 from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+from db.database import SessionLocal
+from models.location import Airport
 
 from services.agent.state import (CoverageNote, FlightOffers, TripConstraints, TripState, empty_result,
                                   flight_skip_reason)
@@ -178,6 +183,19 @@ def _coverage(trends: dict, options: dict, logs: list[dict], found: list[list[di
                       "google_flights_url": google_flights_url(log["origin"], log["destination"],
                                                                log["depart_date"], log["return_date"])})
     return notes
+
+
+def airport_positions(codes: set[str]) -> dict[str, list[float]]:
+    """{IATA: [longitude, latitude]} for the frontend map's flight arcs; {} if unreadable."""
+    if not codes:
+        return {}
+    try:
+        with SessionLocal() as db:
+            rows = db.execute(select(Airport.iata, Airport.longitude, Airport.latitude)
+                              .where(Airport.iata.in_(sorted(codes)))).all()
+    except SQLAlchemyError:
+        return {}  # the map just falls back to the city centers
+    return {code: [lon, lat] for code, lon, lat in rows}
 
 
 def flight_search(state: TripState) -> dict:
@@ -394,6 +412,9 @@ def flight_search(state: TripState) -> dict:
     if shortlist:
         result.update(status="ok", cheapest_total=min(offer["total_amount"] for offer in shortlist))
         result.pop("reason")
+        codes = {leg[end] for offer in shortlist for leg in (offer["outbound"], offer["inbound"]) if leg
+                 for end in ("origin", "destination")}
+        result["airports"] = airport_positions(codes)
     reasons = []
     if errors:
         reasons.append(f"{len(errors)} flight search attempt(s) failed: {errors[0]}")

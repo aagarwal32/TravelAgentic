@@ -89,6 +89,13 @@ class HotelSearchTests(unittest.TestCase):
         self.assertEqual(self.stay(result), ("2099-03-12", "2099-03-14"))
         self.assertEqual(result["hotel_budget"], 487.5)
 
+    def test_after_midnight_arrival_checks_in_the_night_before(self):
+        # Leaves 10:18 pm Feb 12, lands 1:11 am Feb 13: the room is needed from Feb 12
+        late = flights(offer(314.24, "2099-02-13T01:11", "2099-02-16T06:04"))
+        self.assertEqual(self.stay(self.run_node(WINDOW_TRIP, flight_offers=late)), ("2099-02-12", "2099-02-16"))
+        morning = flights(offer(314.24, "2099-02-13T06:00", "2099-02-16T06:04"))
+        self.assertEqual(self.stay(self.run_node(WINDOW_TRIP, flight_offers=morning)), ("2099-02-13", "2099-02-16"))
+
     def test_one_way_flight_uses_arrival_plus_nights(self):
         result = self.run_node({**WINDOW_TRIP, "trip_type": "one_way"},
                                flight_offers=flights(offer(150.0, "2099-03-05T14:00")))
@@ -147,6 +154,13 @@ class HotelSearchTests(unittest.TestCase):
         self.assertNotIn("reason", result)
         self.assertEqual((result["radius_m"], result["sandbox"]), (10_000, True))
         self.assertEqual(result["picks"][0]["matched_amenities"], ["pool"])
+
+    def test_picks_carry_position_and_address_when_known(self):
+        located = {**hotel("a", 300.0, 8.0), "latitude": 30.27, "longitude": -97.74, "address": "1 Main St"}
+        self.search.return_value = {**NOTHING, "hotels": [located, hotel("b", 400.0, 9.0)], "priced": 2}
+        picks = {p["hotel_id"]: p for p in self.run_node(TRIP)["picks"]}
+        self.assertEqual((picks["a"]["latitude"], picks["a"]["longitude"], picks["a"]["address"]), (30.27, -97.74, "1 Main St"))
+        self.assertNotIn("latitude", picks["b"])  # missing stays missing, never None
 
     def test_over_budget_names_the_cheapest_price(self):
         self.search.return_value = {**NOTHING, "priced": 30, "cheapest": hotel("x", 1234.5)}

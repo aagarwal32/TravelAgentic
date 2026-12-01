@@ -52,13 +52,22 @@ MAX_FACILITIES_SHOWN = 40
 WHY_MAX_CHARS = 120
 
 
+# Arrivals before this local hour need the previous night's room
+EARLY_ARRIVAL_HOUR = 6
+
+
 def _flight_stay(offers: FlightOffers) -> Optional[tuple[date, Optional[date]]]:
-    """Check-in = the cheapest shortlisted flight's arrival day; check-out = its return departure day."""
+    """Check-in = the cheapest shortlisted flight's arrival day; check-out = its return departure day.
+
+    A flight landing before EARLY_ARRIVAL_HOUR (local time) checks in the day before, so
+    someone landing at 1 a.m. already has a room for that night.
+    """
     shortlist = offers.get("shortlist") or []
     if offers.get("status") != "ok" or not shortlist:
         return None
     cheapest = min(shortlist, key=lambda offer: offer["total_amount"])
-    checkin = date.fromisoformat(cheapest["outbound"]["arrive_at"][:10])
+    arrival = datetime.fromisoformat(cheapest["outbound"]["arrive_at"])
+    checkin = arrival.date() - timedelta(days=1 if arrival.hour < EARLY_ARRIVAL_HOUR else 0)
     inbound = cheapest.get("inbound")
     return checkin, date.fromisoformat(inbound["depart_at"][:10]) if inbound else None
 
@@ -141,6 +150,10 @@ def _pick(hotel: dict, role: str) -> HotelPick:
     pick: HotelPick = {"role": role, "hotel_id": hotel["hotel_id"], "name": hotel.get("name"),
                        "total_price": hotel["total_price"], "per_night": hotel["per_night"],
                        "rating": hotel.get("rating"), "distance_km": hotel["distance_km"]}
+    # Where it is, for the frontend map pin and booking link
+    for key in ("latitude", "longitude", "address"):
+        if hotel.get(key) is not None:
+            pick[key] = hotel[key]
     if "matched_amenities" in hotel:
         pick.update(matched_amenities=hotel["matched_amenities"], missing_amenities=hotel["missing_amenities"])
     if hotel.get("preference_fit"):

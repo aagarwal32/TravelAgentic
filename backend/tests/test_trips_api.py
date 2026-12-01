@@ -1,6 +1,8 @@
 """Trip route tests with a tiny stand-in graph: no AI, Duffel, LiteAPI or database calls."""
 
+import json
 import os
+import tempfile
 import unittest
 from typing import TypedDict
 from unittest.mock import patch
@@ -8,7 +10,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import interrupt
+from langgraph.types import Command, interrupt
 
 with patch.dict(os.environ, {
     "SECRET_KEY": "test-only-secret-key-at-least-32-bytes-long", "DATABASE_URL": "sqlite://",
@@ -39,13 +41,17 @@ def plan(state: State) -> dict:
 
 
 def fake_graph():
+    return fake_graph_with(InMemorySaver())
+
+
+def fake_graph_with(checkpointer):
     b = StateGraph(State)
     b.add_node("ask", ask)
     b.add_node("plan", plan)
     b.add_edge(START, "ask")
     b.add_edge("ask", "plan")
     b.add_edge("plan", END)
-    return b.compile(checkpointer=InMemorySaver())
+    return b.compile(checkpointer=checkpointer)
 
 
 class TripRouteTests(unittest.TestCase):
@@ -88,10 +94,46 @@ class TripRouteTests(unittest.TestCase):
     def test_errors_map_to_status_codes(self):
         for error, code in ((LocationDataMissing("Load the location tables first."), 503),
                             (RuntimeError("ANTHROPIC_API_KEY is not set"), 502)):
-            with patch.object(trips.graph, "invoke", side_effect=error):
+            with patch.object(trips.graph, "stream", side_effect=error):
                 r = self.client.post("/api/trips", json={"text": "Chicago to Austin"})
             self.assertEqual(r.status_code, code)
             self.assertIn(str(error), r.json()["detail"])
+
+    def test_stream_sends_each_step_then_the_trip(self):
+        start = self.client.post("/api/trips", json={"text": "Chicago to Austin"}).json()
+        r = self.client.post(f"/api/trips/{start['id']}/resume?stream=true", json={"resume": {"value": "fly"}})
+        self.assertEqual(r.headers["content-type"], "application/x-ndjson")
+        events = [json.loads(line) for line in r.text.splitlines()]
+        self.assertEqual(events[:-1], [{"node": "ask"}, {"node": "plan"}])
+        self.assertIsNone(events[-1]["trip"]["pause"])
+        self.assertEqual(events[-1]["trip"]["results"], {"hotel_options": {"status": "ok"}})
+
+    def test_stream_reports_errors_in_the_body(self):
+        with patch.object(trips.graph, "stream", side_effect=RuntimeError("ANTHROPIC_API_KEY is not set")):
+            r = self.client.post("/api/trips?stream=true", json={"text": "Chicago to Austin"})
+        self.assertEqual(r.status_code, 200)  # headers were already sent
+        self.assertEqual(json.loads(r.text), {"error": "The request failed: ANTHROPIC_API_KEY is not set", "status": 502})
+
+
+class CheckpointTests(unittest.TestCase):
+    def test_sqlite_trips_survive_a_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            url = f"sqlite:///{os.path.join(tmp, 'app.db')}"
+            with patch.object(trips.settings, "DATABASE_URL", url):
+                first = trips._checkpointer()
+                self.assertIsInstance(first, trips.SqliteSaver)
+                config = {"configurable": {"thread_id": "t1"}}
+                fake_graph_with(first).invoke({"constraints": {}}, config)
+                first.conn.close()
+                # A new process: fresh connection and graph, same file
+                second = trips._checkpointer()
+                resumed = fake_graph_with(second).invoke(Command(resume={"value": "drive"}), config)
+                second.conn.close()
+        self.assertEqual(resumed["constraints"], {"mode": "drive"})
+
+    def test_in_memory_database_keeps_trips_in_memory(self):
+        with patch.object(trips.settings, "DATABASE_URL", "sqlite://"):
+            self.assertIsInstance(trips._checkpointer(), InMemorySaver)
 
 
 if __name__ == "__main__":

@@ -366,6 +366,7 @@ class FlightOffers(TypedDict):
     # only offers within it; if there are none, the fewest stops found, and this is True.
     stops_relaxed: NotRequired[bool]
     coverage: NotRequired[list[CoverageNote]]     # largest airlines missing from the results
+    airports: NotRequired[dict[str, list[float]]]  # {"ORD": [lon, lat]} for every shortlist airport (map)
 
 
 class HotelPick(TypedDict):
@@ -378,6 +379,9 @@ class HotelPick(TypedDict):
     per_night: float
     rating: Optional[float]          # guest rating, 0-10
     distance_km: float               # from the destination's center
+    latitude: NotRequired[float]     # LiteAPI's position, for the frontend map
+    longitude: NotRequired[float]
+    address: NotRequired[str]        # street address, e.g. "701 E 11th St"
     matched_amenities: NotRequired[list[str]]
     missing_amenities: NotRequired[list[str]]
     # Set only when the AI matched hotel_preferences: "good" or "partial", and a short why.

@@ -12,9 +12,16 @@ Usage (from backend/):
 import argparse
 import hashlib
 import shutil
+import ssl
 import sys
 import urllib.request
 from pathlib import Path
+
+import certifi
+
+# certifi's CA bundle: some Python installs (e.g. python.org's macOS build) ship without
+# root certificates, so HTTPS downloads failed with CERTIFICATE_VERIFY_FAILED.
+SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 
 DATASETS_DIR = Path(__file__).resolve().parent.parent / "datasets"
 
@@ -68,7 +75,9 @@ DATASETS = [
     {
         "name": "ourairports",
         # OurAirports: every airport in the world. OurAirports updates it nightly, so no checksum.
-        "url": "https://ourairports.com/data/airports.csv",
+        # Their official GitHub mirror: ourairports.com's certificate chains to a GoDaddy
+        # root that macOS and certifi don't trust yet, so the main site fails to download.
+        "url": "https://davidmegginson.github.io/ourairports-data/airports.csv",
         "filename": "ourairports_airports.csv",
         "sha256": None,
     },
@@ -99,7 +108,7 @@ def sha256_of(path: Path) -> str:
 def download(url: str, dest: Path) -> None:
     tmp = dest.with_name(dest.name + ".part")
     request = urllib.request.Request(url, headers={"User-Agent": "travel-agentic-downloader"})
-    with urllib.request.urlopen(request) as response, tmp.open("wb") as out:
+    with urllib.request.urlopen(request, context=SSL_CONTEXT) as response, tmp.open("wb") as out:
         total = int(response.headers.get("Content-Length") or 0)
         done = 0
         while chunk := response.read(CHUNK_SIZE):

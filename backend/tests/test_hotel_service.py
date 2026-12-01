@@ -70,6 +70,9 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual(params["minRating"], 8)
         self.assertNotIn("facilityIds", result[0])
         self.assertIn(107, result[0]["facility_ids"])  # kept for amenity matching
+        # Position and address ride along for the frontend's map pins and booking links
+        self.assertTrue(all(isinstance(h["latitude"], float) and isinstance(h["longitude"], float) for h in result))
+        self.assertIn("address", result[0])
 
     def test_subkilometre_radius_excludes_outer_candidates_before_rounding(self):
         self.request.return_value = {"data": [

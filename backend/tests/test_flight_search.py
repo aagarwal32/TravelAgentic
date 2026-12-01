@@ -46,6 +46,10 @@ class FlightSearchTests(unittest.TestCase):
         self.clock = clock.start()
         self.clock.now.return_value = self.now
         self.addCleanup(clock.stop)
+        positions = patch("services.agent.nodes.flight_search.airport_positions",
+                          side_effect=lambda codes: {code: [-87.9, 41.98] for code in codes})
+        self.positions = positions.start()
+        self.addCleanup(positions.stop)
         search = patch("services.agent.nodes.flight_search._search_offers", return_value=[])
         self.search = search.start()
         self.addCleanup(search.stop)
@@ -121,6 +125,9 @@ class FlightSearchTests(unittest.TestCase):
         # Duffel is searched with no stop limit; the limit is applied to the shortlist
         self.assertIsNone(self.search.call_args.kwargs["max_connections"])
         self.assertFalse(result["stops_relaxed"])
+        # Every shortlisted airport gets a map position
+        self.assertEqual(set(result["airports"]), {"ORD", "JFK"})
+        self.assertEqual(self.positions.call_args.args[0], {"ORD", "JFK"})
 
     def test_trends_airports_are_deduplicated_and_alternatives_are_marked(self):
         trends = {"status": "ok", "search_airports": {
@@ -579,3 +586,23 @@ class FlightSearchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AirportPositionTests(unittest.TestCase):
+    def test_positions_come_from_the_airports_table(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from db.database import Base
+        from models.location import Airport
+        from services.agent.nodes.flight_search import airport_positions
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine, tables=[Airport.__table__])
+        Session = sessionmaker(bind=engine)
+        with Session() as db:
+            db.add(Airport(iata="AUS", name="Austin-Bergstrom", city="Austin", state="TX",
+                           latitude=30.19, longitude=-97.67))
+            db.commit()
+        with patch("services.agent.nodes.flight_search.SessionLocal", Session):
+            self.assertEqual(airport_positions({"AUS", "ZZZ"}), {"AUS": [-97.67, 30.19]})
+            self.assertEqual(airport_positions(set()), {})
+        engine.dispose()
