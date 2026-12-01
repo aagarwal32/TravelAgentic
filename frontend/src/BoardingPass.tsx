@@ -20,8 +20,9 @@ export function BoardingPass({ c, flight, onEdit }: {
 
   const depart = c.depart_date ? day(c.depart_date as string)
     : c.flexible_start ? dayRange(c.flexible_start as string, c.flexible_end as string) : null
-  const back = c.trip_type === 'one_way' ? 'One-way'
-    : c.return_date ? day(c.return_date as string) : c.trip_nights ? `${c.trip_nights} nights` : null
+  const nights = c.trip_nights ? `${c.trip_nights} night${c.trip_nights === 1 ? '' : 's'}` : null
+  const oneWay = c.trip_type === 'one_way'
+  const back = oneWay ? nights : c.return_date ? day(c.return_date as string) : nights
 
   const edit = (field: EditField | 'mode') => (onEdit ? () => onEdit(field) : undefined)
 
@@ -50,7 +51,9 @@ export function BoardingPass({ c, flight, onEdit }: {
       <div className="mx-4 border-t border-dashed border-white/15" />
       <div className="grid grid-cols-4 gap-1 px-3 py-2">
         <Editable label="departure" onClick={edit('depart_date')}><Stat label="Depart" value={depart} /></Editable>
-        <Editable label="return" onClick={c.trip_type === 'one_way' ? undefined : edit('return')}><Stat label="Return" value={back} /></Editable>
+        <Editable label={oneWay ? 'stay length' : 'return'} onClick={edit('return')}>
+          <Stat label={oneWay ? 'One-way · Stay' : 'Return'} value={back} />
+        </Editable>
         <Editable label="travelers" onClick={edit('travelers')}><Stat label="Travelers" value={c.travelers ? String(c.travelers) : null} /></Editable>
         <Editable label="budget" onClick={edit('budget')}><Stat label="Budget" value={c.budget ? money(c.budget as number) : null} /></Editable>
       </div>

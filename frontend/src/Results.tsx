@@ -20,9 +20,10 @@ type Props = {
   activeHotel?: string | null
   onHotelHover?: (id: string | null) => void
   onHotelsInView?: (inView: boolean) => void // drives the map's hotel close-up
+  onAddNights?: () => void // hotels were skipped for want of a stay length
 }
 
-export function Results({ trip, activeHotel, onHotelHover, onHotelsInView }: Props) {
+export function Results({ trip, activeHotel, onHotelHover, onHotelsInView, onAddNights }: Props) {
   const { flight_trends: trends, flight_offers: offers, hotel_options: hotels } = trip.results
   const to = trip.constraints.destination_place as Place | undefined
   const budget = trip.constraints.budget as number | undefined
@@ -75,7 +76,15 @@ export function Results({ trip, activeHotel, onHotelHover, onHotelsInView }: Pro
             <HotelCard key={h.hotel_id} hotel={h} href={bookingUrl(h, where, hotels, travelers)}
               active={activeHotel === h.hotel_id} onHover={onHotelHover} />
           ))
-            : <Empty>{hotels.reason ?? 'No hotels fit this budget.'}</Empty>}
+            : !trip.constraints.trip_nights && trip.constraints.trip_type === 'one_way' && onAddNights ? (
+              <div className="glass grid gap-3 rounded-2xl p-5">
+                <p className="text-sm text-slate-300">How long are you staying? Add the number of nights and I’ll find hotels.</p>
+                <button type="button" onClick={onAddNights}
+                  className="justify-self-start rounded-full bg-amber-300 px-5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-amber-200">
+                  Add nights
+                </button>
+              </div>
+            ) : <Empty>{hotels.reason ?? 'No hotels fit this budget.'}</Empty>}
         </motion.section>
       )}
     </div>

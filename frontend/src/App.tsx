@@ -260,7 +260,8 @@ export default function App() {
                     <PrimaryButton disabled={loading}>{Object.keys(answers).length ? 'Plan my trip' : 'Skip and plan my trip'}</PrimaryButton>
                   </motion.form>
                 ) : (
-                  <motion.div key="results" {...swap}><Results trip={trip} activeHotel={activeHotel} onHotelHover={setActiveHotel} onHotelsInView={setHotelFocus} /></motion.div>
+                  <motion.div key="results" {...swap}><Results trip={trip} activeHotel={activeHotel} onHotelHover={setActiveHotel} onHotelsInView={setHotelFocus}
+                    onAddNights={() => { onEdit('return'); document.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' }) }} /></motion.div>
                 )}
               </AnimatePresence>
               {error && <ErrorNote>{error}</ErrorNote>}

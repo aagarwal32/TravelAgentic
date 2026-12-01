@@ -540,7 +540,24 @@ class TripLoopTests(unittest.TestCase):
             with self.subTest(departure=tag):
                 self.new_thread(tag)
                 self.assertEqual(date_missing(TripConstraints(**trip)), [])
-                self.assertEqual(self.start(trip)['type'], 'optional_cards')
+                stack = self.start(trip)
+                self.assertEqual(stack['type'], 'optional_cards')
+                # Nights only as an optional card, so hotels can still be priced
+                nights = [card for card in stack['cards'] if card['field'] == 'trip_nights']
+                self.assertEqual(len(nights), 1)
+                self.assertEqual(nights[0]['input'], 'number')
+
+    def test_one_way_nights_answer_lets_hotels_price_the_stay(self):
+        trip = {**{k: v for k, v in COMPLETE.items() if k != 'return_date'}, 'trip_type': 'one_way'}
+        self.start(trip)
+        self.answer({'answers': {'trip_nights': {'value': 3}}})
+        self.assertEqual(self.constraints()['trip_nights'], 3)
+
+    def test_one_way_nights_card_is_not_offered_once_skipped_or_answered(self):
+        trip = {**{k: v for k, v in COMPLETE.items() if k != 'return_date'}, 'trip_type': 'one_way', 'trip_nights': 2}
+        stack = self.start(trip)
+        fields = [card['field'] for card in stack['cards']] if stack and stack.get('type') == 'optional_cards' else []
+        self.assertNotIn('trip_nights', fields)
 
     def test_return_card_never_asks_latest_date_back(self):
         card = build_card('return_date', TripConstraints(**FLEXIBLE))
@@ -554,6 +571,9 @@ class TripLoopTests(unittest.TestCase):
         self.assertIn('"flexible_end": "2026-12-31", "trip_nights": 2}', EXTRACT_PROMPT)
         self.assertIn('"for a week" -> 7', EXTRACT_PROMPT)
         self.assertNotIn('depart_date + 4 days', EXTRACT_PROMPT)  # the AI no longer computes return dates
+        # One-way trips keep their nights: hotels need a stay length
+        self.assertIn('Keep it on a one-way trip too', EXTRACT_PROMPT)
+        self.assertNotIn('Leave it out if they say one-way', EXTRACT_PROMPT)
 
     def test_invalid_window_nights_retry_without_ai_or_losing_details(self):
         self.start(FLEXIBLE)

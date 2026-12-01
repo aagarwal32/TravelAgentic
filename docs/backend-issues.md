@@ -1,7 +1,7 @@
 # Backend issues found while building the frontend
 
 Found during the first end-to-end test runs on 2026-11-30, with real Claude, Duffel and
-LiteAPI keys. Items 1–3, 5 and 6 are fixed; 4 turned out not to be a bug; 7 is a note.
+LiteAPI keys. Items 1–3, 5, 6 and 8 are fixed; 4 turned out not to be a bug; 7 is a note.
 
 ## 1. Hotel check-in could be a day after the flight leaves — fixed
 
@@ -50,3 +50,15 @@ certificate chains to a GoDaddy root that macOS and `certifi` don't trust yet.
 `core/config.py` says to use a test-mode Duffel key during development and the live key
 only for the pre-demo run. The current `.env` has a `duffel_live_` key; each flying trip
 makes real (free, non-booking) searches.
+
+## 8. One-way trips never got hotels — fixed
+
+A one-way trip has no return date, and the agent never asked for nights (they are
+only required on round trips), so hotel search was skipped with "no stay length". The
+extraction prompt also told the AI to drop nights on one-way trips. Now:
+
+- `ask_optional` (`services/agent/graph.py`) adds the nights card to the optional
+  questions of a one-way trip without nights.
+- The prompt keeps nights on one-way trips ("one-way to Miami for 3 nights").
+- Flight steps still treat the trip as one-way: every return-flight path checks
+  `trip_type == "round_trip"` first.

@@ -12,7 +12,8 @@ export function editCard(field: EditField, c: C): Card {
     case 'origin': return { field, text: 'Where are you leaving from?', input: 'text' }
     case 'destination': return { field, text: 'Where do you want to go?', input: 'text' }
     case 'depart_date': return { field, text: 'When do you want to leave?', input: 'date_or_range', allow_text: true }
-    case 'return': return c.depart_date
+    // One-way trips (and flexible departures) measure the stay in nights
+    case 'return': return c.depart_date && c.trip_type !== 'one_way'
       ? { field, text: 'When do you want to come back?', input: 'date', min: c.depart_date as string }
       : { field, text: 'How many nights do you want to stay?', input: 'number', min: 1, max: 30 }
     case 'travelers': return { field, text: 'How many people are traveling?', input: 'number', min: 1, max: 9 }
@@ -33,7 +34,8 @@ export function applyEdit(c: C, field: EditField, a: Answer): C {
     else if (typeof v === 'object' && v) Object.assign(next, { flexible_start: (v as { start: string }).start, flexible_end: (v as { end: string }).end })
     else next.depart_date = v
   } else if (field === 'return') {
-    Object.assign(next, c.depart_date ? { return_date: v, trip_nights: null } : { trip_nights: v, return_date: null })
+    Object.assign(next, c.depart_date && c.trip_type !== 'one_way'
+      ? { return_date: v, trip_nights: null } : { trip_nights: v, return_date: null })
   } else next[field] = v
   return next
 }
@@ -51,7 +53,8 @@ export function describeTrip(c: C): string {
   if (c.depart_date) parts.push(`leaving ${c.depart_date}`)
   else if (c.flexible_start && c.flexible_end) parts.push(`leaving any day from ${c.flexible_start} to ${c.flexible_end}`)
   else if (c.depart_text) parts.push(`leaving ${c.depart_text}`)
-  if (c.return_date) parts.push(`returning ${c.return_date}`)
+  // A one-way trip's return_date is only derived from its nights, so restate the nights
+  if (c.return_date && c.trip_type !== 'one_way') parts.push(`returning ${c.return_date}`)
   else if (c.trip_nights) parts.push(`for ${c.trip_nights} nights`)
   if (c.travelers) parts.push(`${c.travelers} ${c.travelers === 1 ? 'person' : 'people'}`)
   if (c.budget) parts.push(`total budget $${c.budget}`)

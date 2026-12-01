@@ -1,6 +1,6 @@
 // Self-check for boarding-pass edits. Run: node src/editTrip.check.ts
 import assert from 'node:assert/strict'
-import { applyEdit, describeTrip } from './editTrip.ts'
+import { applyEdit, describeTrip, editCard } from './editTrip.ts'
 
 const c = {
   origin: 'Seattle', destination: 'Greenville', mode: 'fly', trip_type: 'round_trip',
@@ -22,4 +22,10 @@ assert.match(describeTrip(flex), /leaving any day from 2027-04-01 to 2027-04-30,
 assert.match(describeTrip(applyEdit(c, 'depart_date', { text: 'sometime in May' })), /leaving sometime in May/)
 
 assert.match(describeTrip(applyEdit(c, 'travelers', { value: 1 })), /, 1 person,/)
+// One-way: the stay is measured in nights, and the derived return date isn't restated
+const oneWay = { ...c, trip_type: 'one_way', return_date: null, trip_nights: null }
+assert.equal(editCard('return', oneWay).input, 'number')
+const staying = applyEdit(oneWay, 'return', { value: 3 })
+assert.equal(staying.trip_nights, 3)
+assert.match(describeTrip({ ...staying, return_date: '2027-03-08' }), /one-way, leaving 2027-03-05, for 3 nights,/)
 console.log('edit sentences ok')

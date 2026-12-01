@@ -103,8 +103,9 @@ Return ONLY a JSON object with the fields the answers state (a "patch").
   is a flexible window. Do not invent an exact departure date from it.
 - trip_nights: how many nights the user wants to stay, when they say it: "stay 2
   nights" -> 2, "for a week" -> 7, "a weekend" -> 2, "2-3 nights" -> 3 (the higher
-  number, like budgets). Leave it out if they say one-way. On its own it does not
-  decide trip_type (a return date does). If they give a return date instead, use
+  number, like budgets). Keep it on a one-way trip too: there it is how long they
+  stay at the destination, for hotels. On its own it does not decide trip_type (a
+  return date does). If they give a return date instead, use
   return_date; if only the length changes ("make it 6 nights"), send trip_nights
   alone and do not repeat the old return_date. Never turn nights into a return date
   or a return date into nights: the code does that date math.
