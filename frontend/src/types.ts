@@ -85,7 +85,7 @@ export type FlightTrends = {
 }
 
 export type HotelPick = {
-  role: 'cheapest' | 'better_value' | 'upscale'; hotel_id: string; name: string | null
+  role: 'cheapest' | 'better_value' | 'upscale' | 'other'; hotel_id: string; name: string | null
   total_price: number; per_night: number; rating: number | null; distance_km: number
   matched_amenities?: string[]; missing_amenities?: string[]; preference_fit?: 'good' | 'partial'; preference_why?: string
   latitude?: number; longitude?: number; address?: string

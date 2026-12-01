@@ -288,6 +288,30 @@ class FlightTrendsTests(unittest.TestCase):
         self.assertEqual(result["options"][0]["airports"], ["MDW", "ORD"])
         self.assertIsNone(result["options"][0]["savings_each_way"])
 
+    def test_events_send_the_places_and_each_search_airport(self):
+        events = []
+        with patch.object(node, "emit", side_effect=lambda event_type, **fields: events.append({"type": event_type, **fields})):
+            result = self.run_node()
+        self.assertEqual(events[0], {"type": "stage", "status": "started"})
+        places = next(e for e in events if e["type"] == "places")
+        self.assertEqual(set(places["origin"]), {"name", "lat", "lon"})
+        for side in ("origin", "destination"):
+            sent = next(e for e in events if e["type"] == "airports" and e["side"] == side)["airports"]
+            self.assertEqual([a["code"] for a in sent], result["search_airports"][side])
+            for airport in sent:
+                self.assertIsInstance(airport["lat"], float)
+                self.assertEqual(airport["drive_min"], result["drive_minutes"][side][airport["code"]])
+        roles = {a["code"]: a["role"] for e in events if e["type"] == "airports" for a in e["airports"]}
+        self.assertEqual((roles["CMI"], roles["MDW"]), ("home", "alternative"))
+        self.assertTrue(any(e["type"] == "say" and "(MDW)" in e["text"] for e in events))
+        json.dumps(events, allow_nan=False)
+
+    def test_skipped_trends_send_only_a_skipped_stage(self):
+        events = []
+        with patch.object(node, "emit", side_effect=lambda event_type, **fields: events.append({"type": event_type, **fields})):
+            self.run_node({**TRIP, "mode": "drive"})
+        self.assertEqual(events, [{"type": "stage", "status": "skipped"}])
+
     def test_search_airports_are_each_markets_main_airport_home_first(self):
         result = self.run_node()
         # Without sizes, the closest airport is the main one. EWR is in the home market

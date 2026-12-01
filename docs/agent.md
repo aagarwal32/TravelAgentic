@@ -190,12 +190,47 @@ graph's structure is sent. Git ignores the generated image.
 
 ## Using the graph from a route
 
-The graph uses in-memory checkpoints: state lasts while the process runs and is lost
-on restart. A chat route starts a chat with
-`graph.invoke(start_state(text, model), config)` and resumes after each card with
-`graph.invoke(Command(resume=answer), config)`, using the same thread id each time
-(`chat-<chat id>`). The pause value (`result["__interrupt__"][0].value`) is the card
-or the optional stack to show.
+`routes/trips.py` serves the graph over HTTP: `POST /api/trips {text}` starts a trip
+(`start_state(text, model)`, a new thread id) and `POST /api/trips/{id}/resume {resume}`
+answers the card it paused on (`Command(resume=answer)`). Both return `{id, pause,
+constraints, results, message}`; `pause` is the card or optional stack to show, or null
+once planning is done. Trips are saved with LangGraph's `SqliteSaver` in the
+`DATABASE_URL` file (in memory for any other database). The graph runs in a worker
+thread: a second request on a running trip gets 409, and closing a stream stops the run
+after its current step.
+
+### Live progress events
+
+With `?stream=true` the answer is newline-delimited JSON, in this order of kinds:
+
+- **Progress events** while a planning node works: `{"seq", "type", "node", ...}`, sent
+  by `emit()` in `services/agent/events.py` (the full list of types and fields is in
+  its docstring). The frontend's map and status line read them:
+
+  | type | what it shows |
+  |---|---|
+  | `stage` | a planning node started or was skipped |
+  | `say` | one status sentence, from a code template (never the AI) |
+  | `places` | the two cities |
+  | `airports` | each side's search airports: position, role (home, alternative, near miss, hub), drive minutes, average fare |
+  | `flight_search` | one Duffel search: `started`, then `done` (offers, cheapest), `empty` or `failed` |
+  | `flight_pick` | the recommended offer (`recommended_offer_id`) |
+  | `hotel_center` | where the hotel search is centered: the hotel area, then the city on a fallback (`because`) |
+  | `hotel_ring` | each radius as it's `searching`, then `done` (listed, priced, fit) |
+  | `hotels` | the picks with their positions |
+
+- `{"node": name}` when a node finishes (untyped: progress events also carry `node`,
+  so clients tell them apart by `type`).
+- `{"type": "ping"}` every 15 s while a step runs, to keep proxies from closing the stream.
+- Last, `{"trip": {...}}` or `{"error": ..., "status": ...}`.
+
+The final `trip` is the source of truth; events only show progress, with numbers from
+the same data. Under `invoke()` (the terminal demo, the non-streaming route, unit tests)
+`emit` does nothing. Example (Urbana → Orlando, staying near Walt Disney World):
+`places` → `airports` CMI (home), IND (alternative), PIA (near miss), ORD (hub) → a
+`flight_search` started/done pair per route → `flight_pick` IND → `hotel_center` Walt
+Disney World → `hotel_ring` 3, 8, 15 km → `hotel_center` Orlando (`because:
+over_budget`) → `hotel_ring` 10 km → `hotels`.
 
 ## Places (origin and destination)
 
@@ -383,9 +418,13 @@ tests also assert every successful payload field and its nested contract.
     the fewest stops found instead of nothing and sets `stops_relaxed: true`.
   - **Missing airlines (`coverage`).** Duffel doesn't sell every airline (Delta,
     United and Southwest are missing for us). When a searched route's largest
-    airline in Table 6 (`largest_carrier`, at least 30% of passengers) has no offer,
-    a note names it with its share, its homepage and a Google Flights link for the
-    same airports and dates. The app only shows these links; it never reads those
+    airline in Table 6 (`largest_carrier`, at least 30% of passengers) has no offer
+    while other airlines on that route do, a note names it with its share, its
+    homepage and a Google Flights link for the same airports and dates. A route with
+    no offers at all gets no note (it says nothing about one airline).
+  - **Sales horizon.** Airlines sell about 330 days ahead (`SALES_HORIZON_DAYS`). Probe
+    dates whose return (or one-way flight) is later are dropped; when none are left,
+    nothing is searched and `reason` says flights aren't on sale that far ahead. The app only shows these links; it never reads those
     sites.
   - `MAX_SEARCHES_PER_TRIP = 10` in `nodes/flight_search.py` caps each node run at
     ten guarded search attempts, in addition to the client's daily limit. Failed or

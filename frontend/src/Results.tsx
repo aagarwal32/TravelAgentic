@@ -8,7 +8,7 @@ const TAG: Record<string, string> = {
   cheapest: 'Cheapest', fastest: 'Fastest', best_balance: 'Best balance',
   alternative_airport: 'Other airport', home_airport: 'Your airport',
 }
-const ROLE: Record<HotelPick['role'], string> = { cheapest: 'Best price', better_value: 'Best value', upscale: 'Treat yourself' }
+const ROLE: Record<HotelPick['role'], string> = { cheapest: 'Best price', better_value: 'Best value', upscale: 'Treat yourself', other: 'Another option' }
 
 const rise = (i: number) => ({
   initial: { opacity: 0, y: 24 }, animate: { opacity: 1, y: 0 },
@@ -196,8 +196,8 @@ function FlightNotices({ offers }: { offers: FlightOffers }) {
     {offers.stops_relaxed && <Notice>No flights fit your stop limit, so these have the fewest stops found.</Notice>}
     {offers.coverage?.map((note) => (
       <Notice key={note.route + note.airline_code}>
-        {note.airline} carries {Math.round(note.market_share * 100)}% of passengers on {note.airports}, but our flight
-        provider doesn’t sell it, so it isn’t below. Check{' '}
+        {note.airline} carries {Math.round(note.market_share * 100)}% of passengers on {note.airports}, but none of
+        its flights came back; our flight provider may not sell it. Check{' '}
         {note.airline_url && <><a href={note.airline_url} {...external} className="underline hover:text-white">{note.airline}</a> or </>}
         <a href={note.google_flights_url} {...external} className="underline hover:text-white">Google Flights</a>.
       </Notice>

@@ -20,6 +20,7 @@ with patch.dict(os.environ, {
 }):
     from main import app
     from routes import trips
+    from services.agent.events import emit
     from services.agent.llm import LLMError
     from services.location_service import LocationDataMissing
 
@@ -40,6 +41,7 @@ def ask(state: State) -> dict:
 
 def plan(state: State) -> dict:
     from langchain_core.messages import AIMessage
+    emit("say", text="Planning.")   # a progress event, as the real planning nodes send
     return {"hotel_options": {"status": "ok"},
             "messages": [AIMessage(content="Your trip details are ready for planning.")]}
 
@@ -115,7 +117,7 @@ class TripRouteTests(unittest.TestCase):
     def test_slow_steps_send_pings(self):
         def slow(*args, **kwargs):
             time.sleep(0.25)
-            yield {"ask": {}}
+            yield "updates", {"ask": {}}
         with patch.object(trips, "KEEPALIVE_SECONDS", 0.05), patch.object(trips.graph, "stream", side_effect=slow):
             r = self.client.post("/api/trips?stream=true", json={"text": "Chicago to Austin"})
         events = [json.loads(line) for line in r.text.splitlines()]
@@ -127,7 +129,7 @@ class TripRouteTests(unittest.TestCase):
         release = threading.Event()
         def blocked(*args, **kwargs):
             release.wait(5)
-            yield {"ask": {}}
+            yield "updates", {"ask": {}}
         with patch.object(trips.graph, "stream", side_effect=blocked):
             events, _ = trips._start("t-busy", {})
             with self.assertRaises(HTTPException) as busy:
@@ -144,7 +146,7 @@ class TripRouteTests(unittest.TestCase):
             ready.wait(5)   # the test has closed the stream before the first step ends
             for node in ("flight_trends", "flight_search"):
                 steps.append(node)
-                yield {node: {}}
+                yield "updates", {node: {}}
         with patch.object(trips.graph, "stream", side_effect=two_steps):
             events, cancel = trips._start("t-cancel", {})
             cancel.set()   # what closing the stream does
@@ -160,7 +162,8 @@ class TripRouteTests(unittest.TestCase):
         r = self.client.post(f"/api/trips/{start['id']}/resume?stream=true", json={"resume": {"value": "fly"}})
         self.assertEqual(r.headers["content-type"], "application/x-ndjson")
         events = [json.loads(line) for line in r.text.splitlines()]
-        self.assertEqual(events[:-1], [{"node": "ask"}, {"node": "plan"}])
+        self.assertEqual(events[:-1], [{"node": "ask"}, {"seq": 1, "type": "say", "node": "plan", "text": "Planning."},
+                                       {"node": "plan"}])
         self.assertIsNone(events[-1]["trip"]["pause"])
         self.assertEqual(events[-1]["trip"]["results"], {"hotel_options": {"status": "ok"}})
 

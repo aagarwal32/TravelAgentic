@@ -71,7 +71,11 @@ class TripLoopTests(unittest.TestCase):
         self.engine = location_engine()
         self.addCleanup(self.engine.dispose)
         sessions = sessionmaker(bind=self.engine)
-        for node in ('extract', 'flight_trends'):
+        # The fixture trips are in 2099, far past the airlines' sales window on the real clock
+        horizon = patch('services.agent.nodes.flight_search.SALES_HORIZON_DAYS', None)
+        horizon.start()
+        self.addCleanup(horizon.stop)
+        for node in ('extract', 'flight_trends', 'flight_search'):
             database = patch(f'services.agent.nodes.{node}.SessionLocal', sessions)
             database.start()
             self.addCleanup(database.stop)
@@ -578,6 +582,9 @@ class TripLoopTests(unittest.TestCase):
         self.assertIn('"flexible_end": "2026-12-31", "trip_nights": 2}', EXTRACT_PROMPT)
         self.assertIn('"for a week" -> 7', EXTRACT_PROMPT)
         self.assertNotIn('depart_date + 4 days', EXTRACT_PROMPT)  # the AI no longer computes return dates
+        # The month we're in means the rest of it, not next year's (Dec 1 -> Dec 2-31)
+        self.assertIn('on 2026-12-01, "in December" is\n  2026-12-02 to 2026-12-31, not next December', EXTRACT_PROMPT)
+        self.assertIn('"text": "sometime in october"}]\n{"flexible_start": "2026-10-15", "flexible_end": "2026-10-31"}', EXTRACT_PROMPT)
         # One-way trips keep their nights: hotels need a stay length
         self.assertIn('Keep it on a one-way trip too', EXTRACT_PROMPT)
         self.assertNotIn('Leave it out if they say one-way', EXTRACT_PROMPT)
@@ -937,6 +944,39 @@ class TripLoopTests(unittest.TestCase):
         self.assertGreater(self.flights.call_count, 0)
         self.assertEqual(values['hotel_options']['checkin'], COMPLETE['depart_date'])
         self.assertEqual(values['messages'][-1].content, 'Your trip details are ready for planning.')
+
+    def test_streaming_a_flying_trip_sends_map_events_in_order(self):
+        self.start(COMPLETE)
+        def hotels(center, *args, on_progress=None, **kwargs):
+            for radius in (10.0, 20.0):
+                on_progress({'radius_km': radius, 'status': 'searching'})
+                on_progress({'radius_km': radius, 'status': 'done', 'listed': 0, 'priced': 0, 'fit': 0})
+            return {'hotels': [], 'priced': 0, 'cheapest': None, 'radius_km': 20.0, 'unmet_hard': []}
+        self.hotels.side_effect = hotels
+        with patch('db.database.engine.connect',
+                   side_effect=AssertionError('Trip tests must use the fixture database')):
+            chunks = list(self.graph.stream(Command(resume={'answers': {}}), self.config,
+                                            stream_mode=['custom', 'updates']))
+        events = [chunk for mode, chunk in chunks if mode == 'custom']
+        json.dumps(events, allow_nan=False)
+        # Every event names its node, and the nodes report in graph order
+        nodes = [e['node'] for e in events]
+        self.assertEqual(list(dict.fromkeys(nodes)), ['flight_trends', 'flight_search', 'hotel_search'])
+        stages = [(e['node'], e['status']) for e in events if e['type'] == 'stage']
+        self.assertEqual(stages, [('flight_trends', 'started'), ('flight_search', 'started'), ('hotel_search', 'started')])
+        # Each search starts before it ends, with one ending per start
+        searches = [e for e in events if e['type'] == 'flight_search']
+        self.assertGreater(len(searches), 0)
+        for started in (e for e in searches if e['status'] == 'started'):
+            ends = [e for e in searches if e['id'] == started['id'] and e['status'] != 'started']
+            self.assertEqual(len(ends), 1)
+            self.assertLess(searches.index(started), searches.index(ends[0]))
+        self.assertEqual([(e['radius_km'], e['status']) for e in events if e['type'] == 'hotel_ring'],
+                         [(10.0, 'searching'), (10.0, 'done'), (20.0, 'searching'), (20.0, 'done')])
+        center = next(e for e in events if e['type'] == 'hotel_center')
+        self.assertEqual(center['source'], 'city')
+        # The same run without streaming (invoke) is unchanged: the results are the source of truth
+        self.assertEqual(self.graph.get_state(self.config).values['hotel_options']['status'], 'empty')
 
     def test_driving_trip_skips_the_flight_nodes(self):
         self.start({**COMPLETE, 'mode': 'drive'})

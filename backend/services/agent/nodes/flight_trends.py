@@ -12,6 +12,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from db.database import SessionLocal
+from services.agent.events import emit, money
 from models.location import Airport
 from services.agent.state import (CandidateDates, FlightTrends, TripConstraints,
                                   TripState, empty_result, flight_skip_reason)
@@ -137,6 +138,48 @@ def _hub(nearby: list, passenger_totals: dict, exclude: set) -> Optional[object]
     return None if busiest.market_id in exclude else busiest
 
 
+def _emit_airports(db: Session, c: TripConstraints, result: FlightTrends) -> None:
+    """Live-map events: the two cities, then each side's search airports with their role,
+    position and drive, and a sentence per airport worth explaining."""
+    origin, destination = c.origin_place, c.destination_place
+    emit("places", origin={"name": place_label(origin), "lat": origin.latitude, "lon": origin.longitude},
+         destination={"name": place_label(destination), "lat": destination.latitude, "lon": destination.longitude})
+    home = result["home"]
+    if not home["has_data"]:
+        emit("say", text="No fare history for this route, so I'll search live prices only.")
+    elif home.get("limited_history"):
+        emit("say", text=f"Only a few recent fares on {home['route']}, so its typical "
+                         f"{money(home['avg_fare'])} each way is a rough guide.")
+    codes = {code for side in result["search_airports"].values() for code in side}
+    rows = {airport.iata: airport for airport in db.scalars(select(Airport).where(Airport.iata.in_(codes)))}
+    notes = []   # said after both sides are pinned, so the map shows an airport before it's explained
+    for side, trends_side in (("origin", "departure"), ("destination", "arrival")):
+        listed = []
+        for code in result["search_airports"][side]:
+            option = next((o for o in result["options"] if o["side"] == trends_side and code in o["airports"]), None)
+            airport = rows.get(code)
+            if airport is None:
+                continue
+            listed.append({"code": code, "name": airport.name, "lat": airport.latitude, "lon": airport.longitude,
+                           "role": option["kind"] if option else "home",
+                           "drive_min": result["drive_minutes"][side].get(code),
+                           "avg_fare": option["avg_fare"] if option else home["avg_fare"],
+                           "saves_each_way": option["savings_each_way"] if option else None})
+            place = airport.city or code
+            if option is None:
+                continue
+            if option["kind"] == "alternative" and option["savings_each_way"]:
+                notes.append(f"{place} ({code}) averages {money(option['savings_each_way'])} less each way. "
+                             "Checking it too.")
+            elif option["kind"] == "hub":
+                notes.append(f"Also checking {place} ({code}), the busiest airport nearby, for nonstops.")
+            elif option["kind"] == "near_miss":
+                notes.append(f"Also checking {place} ({code}): a little cheaper on average.")
+        emit("airports", side=side, airports=listed)
+    for text in notes:
+        emit("say", text=text)
+
+
 def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> FlightTrends:
     origin, destination = c.origin_place, c.destination_place
     origin_id, destination_id = origin.dot_market_id, destination.dot_market_id
@@ -252,13 +295,17 @@ def flight_trends(state: TripState) -> dict:
     c = TripConstraints(**state["constraints"])
     skip = flight_skip_reason(c)
     if skip:
+        emit("stage", status="skipped")
         return {"flight_trends": empty_result("skipped", skip)}
     missing = _missing_dates(c)
     if missing:
         return {"flight_trends": empty_result("empty", missing)}
+    emit("stage", status="started")
     try:
         with SessionLocal() as db:
             result = _analyze(db, c, read_verified_airport_markets(db))
+            if result["status"] == "ok":
+                _emit_airports(db, c, result)
     except (LocationDataMissing, AirportMetadataUnavailable) as exc:
         result = empty_result("empty", str(exc))
     except SQLAlchemyError:

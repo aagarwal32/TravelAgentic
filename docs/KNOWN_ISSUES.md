@@ -158,6 +158,35 @@ every search with its result), all flights behind "Show all", the recommended ba
 hotel area status, preference fit summary, unmet or unknown amenities and the rating
 floor. The mock includes samples of each and the one-way nights card.
 
+### F14. The stream only said which step finished
+
+The planning nodes now send progress events while they work (`services/agent/events.py`,
+documented in [agent.md](agent.md#live-progress-events)): the airports weighed, each
+Duffel search, the pick, the hotel center (area, then the city on a fallback) and each
+radius ring. **Gotcha:** these events carry `node` too, so a client must tell a finished
+step (`{"node"}`, no `type`) from an event by `type`; `frontend/src/api.ts` does, and
+`src/api.check.ts` checks it.
+
+### F15. "December" on Dec 1 became next December, and flights came back empty
+
+On 2026-12-01, "in December" was saved as 2027-12-01 to 2027-12-31: the prompt said a
+date without a year is "the next time it comes after today", and the month had already
+started. Every Duffel search came back with 0 offers (airlines sell about 330 days
+ahead), and the UI hid the year. Now:
+- the prompt says the current month means the rest of it, from tomorrow (Dec 2–31);
+- `flight_search` drops probe dates past `SALES_HORIZON_DAYS` (330; the return counts)
+  and says so instead of searching when none are left;
+- the frontend shows the year on dates outside the current year (`format.ts`);
+- a route with 0 offers from every airline no longer gets a "missing airline" note
+  (American was "missing" from CMI → MCO only because nothing was on sale).
+
+### F16. One hotel shown when the cheapest was also the best
+
+`better_value` and `upscale` must beat the cheapest pick, so a 9.0-rated cheapest hotel
+that also fit the user's wishes left nothing else. `pick_hotels` now fills up to
+`MIN_PICKS` (3) with `other` picks: the next cheapest that fit the budget, never ones
+the cheapest rule passed over (cheaper but rated under 5).
+
 ---
 
 ## Frontend and tooling notes

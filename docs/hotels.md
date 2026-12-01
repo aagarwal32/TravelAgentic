@@ -73,6 +73,7 @@ city center, or around the `hotel_area` when there is one; see
 | `cheapest` (1) | The cheapest hotel rated 5+, or the cheapest at all if none is |
 | `better_value` (0-1) | At most 25% pricier than the cheapest pick and at least 1 point better |
 | `upscale` (0-3) | Pricier hotels that beat the cheapest pick, split into price bands with the best of each |
+| `other` (0-2) | Only when the roles above give fewer than 3 (the cheapest is also the best): the next cheapest that cost at least the cheapest pick and, when rated hotels exist, are rated 5+ (`MIN_PICKS`) |
 
 "Better" compares the guest rating plus 0.5 per soft amenity the hotel lists. A
 rating counts only with 20+ reviews, and stars are ignored because LiteAPI's stars

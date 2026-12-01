@@ -30,9 +30,12 @@ Restart `npm run dev` after changing it. In dev, Vite proxies `/api` to
 | `POST /api/trips/{id}/resume` | `{ "resume": { "value": ... } \| { "text": "..." } \| { "answers": {...} } }` |
 
 Both return `{ id, pause, constraints, results, message }`; see `src/types.ts`. The app
-calls them with `?stream=true`, which sends `{"node": ...}` lines as each agent step
-finishes, `{"type": "ping"}` every 15 s while a slow step runs, then `{"trip": ...}` or
-`{"error": ..., "status": ...}`; the search panel ticks off steps from these.
+calls them with `?stream=true`, which sends progress events (`{"seq", "type", "node",
+...}`: airports, each flight search, the hotel center and radius rings; see
+[docs/agent.md](../docs/agent.md#live-progress-events)) while a step works, `{"node": ...}`
+lines as each agent step finishes, `{"type": "ping"}` every 15 s while a slow step runs,
+then `{"trip": ...}` or `{"error": ..., "status": ...}`. The search panel ticks off steps
+from the `{"node"}` lines; `api.ts` passes progress events to an `onEvent` callback.
 
 - Closing the stream (the app aborts it on "New trip") stops the run after its current
   step, so an abandoned trip doesn't keep making Duffel or LiteAPI calls.
@@ -47,4 +50,6 @@ npm run build && npm run lint
 node src/mock.check.ts       # walks the mock through a full trip
 node src/editTrip.check.ts   # boarding-pass edits restate the trip correctly
 node src/bookingLinks.check.ts  # Google Flights / Booking.com links
+node src/api.check.ts        # reading the trip stream: steps, progress events, errors
+node src/format.check.ts     # date labels show the year outside the current year
 ```

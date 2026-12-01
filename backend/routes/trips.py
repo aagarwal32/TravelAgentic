@@ -82,12 +82,19 @@ def _error(status: int, message: str) -> dict:
 
 
 def _run(thread_id: str, graph_input, events: queue.Queue, cancel: threading.Event) -> None:
-    """Run the graph in a worker thread, putting {"node"} after each step, then {"trip"}
-    or {"error", "status"}, then DONE. Stops after the current step once cancel is set
+    """Run the graph in a worker thread, putting each node's progress events ({"seq",
+    "type", "node", ...}, see services/agent/events.py) and {"node"} after each step, then
+    {"trip"} or {"error", "status"}, then DONE. Stops after the current step once cancel is set
     (the browser left), so an abandoned trip doesn't keep spending API calls."""
+    seq = 0
     try:
-        for update in graph.stream(graph_input, _config(thread_id), stream_mode="updates"):
-            for node in update:
+        for mode, chunk in graph.stream(graph_input, _config(thread_id), stream_mode=["custom", "updates"]):
+            if mode == "custom":
+                # A node's progress event (services/agent/events.py), numbered for the frontend
+                seq += 1
+                events.put({"seq": seq, **chunk})
+                continue
+            for node in chunk:
                 if not node.startswith("__"):
                     events.put({"node": node})
             if cancel.is_set():
@@ -152,7 +159,8 @@ def _reply(thread_id: str, graph_input, stream: bool):
 
 
 # The graph runs in its own thread (_run); these routes wait on its queue.
-# ?stream=true answers with newline-delimited JSON: {"node"} lines as steps finish,
+# ?stream=true answers with newline-delimited JSON: progress events ({"seq", "type", ...})
+# while a step works, {"node"} lines as steps finish,
 # {"type": "ping"} every KEEPALIVE_SECONDS while a step runs, then {"trip"} or {"error"}.
 @router.post("")
 def start_trip(body: StartRequest, stream: bool = False):

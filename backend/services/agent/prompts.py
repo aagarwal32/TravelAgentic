@@ -158,6 +158,11 @@ Return ONLY a JSON object with the fields the answers state (a "patch").
 # Dates
 - Resolve relative dates ("next Friday", "Dec 20") with "today". A date without a
   year is the next time it comes after today.
+- A month without a year is this year's, unless it has already ended. The month
+  we're in now means the rest of it, from tomorrow: on 2026-12-01, "in December" is
+  2026-12-02 to 2026-12-31, not next December. A month that has ended means next
+  year's: on 2026-10-14, "in March" is 2027-03-01 to 2027-03-31. If today is the
+  month's last day, use next year's month.
 - "for 4 nights" -> trip_nights: 4, whether the departure is an exact date or a
   window. Never add nights to a date yourself: the code works out return_date from
   depart_date and trip_nights. Leave return_date out only when the answers do not
@@ -197,6 +202,10 @@ answers: [{"field": "depart_date", "question": "When do you want to leave?",
 
 answers: [{"field": null, "question": null, "text": "Chicago to Tampa in december, stay 2 nights"}]
 {"origin": "Chicago", "destination": "Tampa", "flexible_start": "2026-12-01", "flexible_end": "2026-12-31", "trip_nights": 2}
+
+answers: [{"field": "depart_date", "question": "When do you want to leave?",
+"text": "sometime in october"}]
+{"flexible_start": "2026-10-15", "flexible_end": "2026-10-31"}
 
 answers: [{"field": null, "question": null, "text": "Round trip Chicago to Tampa sometime in December, return by December 15"}]
 {"origin": "Chicago", "destination": "Tampa", "trip_type": "round_trip", "flexible_start": "2026-12-01", "flexible_end": "2026-12-31", "return_date": "2026-12-15"}

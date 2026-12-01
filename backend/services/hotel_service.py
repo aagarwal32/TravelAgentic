@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from math import asin, cos, isfinite, radians, sin, sqrt
 import re
-from typing import TYPE_CHECKING, Literal, Optional, TypedDict, Union
+from typing import TYPE_CHECKING, Callable, Literal, Optional, TypedDict, Union
 from urllib.parse import quote
 
 from core.config import settings
@@ -563,7 +563,7 @@ def search_hotels_with_prices(
     city: Union[str, "Place", dict], checkin: date, checkout: date, adults: int, rooms: int = 1,
     radius_m: Optional[int] = None, max_total: Optional[float] = None,
     *, mode: Optional[Literal["fly", "drive"]] = None, amenities: Optional[list[str]] = None,
-    near_area: bool = False,
+    near_area: bool = False, on_progress: Optional[Callable[[dict], None]] = None,
 ) -> HotelSearchResult:
     """Price the best-matching, closest US hotels first until enough fit max_total; see HotelSearchResult.
 
@@ -583,6 +583,10 @@ def search_hotels_with_prices(
     is then a named place from find_area, as {"latitude", "longitude"}). An explicit
     radius_m means one radius; omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all.
     max_total applies to the entire stay and every room, not per person/night.
+
+    on_progress, if given, is called as each radius starts ({"radius_km", "status":
+    "searching"}) and ends ({"radius_km", "status": "done", "listed", "priced", "fit"},
+    priced and fit counted over the whole search so far), for the live map's rings.
     """
     _stay_payload(checkin, checkout, adults, rooms)
     if mode is not None and mode not in RADIUS_STEPS_KM:
@@ -625,8 +629,11 @@ def search_hotels_with_prices(
     for search_radius in radii:
         if len(affordable()) >= MIN_AFFORDABLE_HOTELS or rate_requests >= MAX_RATE_REQUESTS:
             break
+        radius_km = search_radius / METERS_PER_KM
+        if on_progress:
+            on_progress({"radius_km": radius_km, "status": "searching"})
         nearby = search_hotels_near(latitude, longitude, radius_m=search_radius, limit=SEARCH_LIST_LIMIT)
-        result["radius_km"] = search_radius / METERS_PER_KM
+        result["radius_km"] = radius_km
         waiting = []
         for hotel in nearby:
             matched, missing = amenity_match(hotel, amenities)
@@ -646,6 +653,9 @@ def search_hotels_with_prices(
             for rate in get_cheapest_rates(list(batch), checkin, checkout, adults, rooms):
                 if rate["hotel_id"] in batch:
                     quoted[rate["hotel_id"]] = {**batch[rate["hotel_id"]], **rate}
+        if on_progress:
+            on_progress({"radius_km": radius_km, "status": "done", "listed": len(nearby),
+                         "priced": len(quoted), "fit": len(affordable())})
 
     by_price = sorted(quoted.values(), key=lambda hotel: hotel["total_price"])
     result.update(hotels=sorted(affordable(), key=lambda hotel: hotel["total_price"]), priced=len(by_price),

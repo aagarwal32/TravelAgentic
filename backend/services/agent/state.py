@@ -375,7 +375,7 @@ class FlightOffers(TypedDict):
 class HotelPick(TypedDict):
     # Why it was picked: "cheapest" (1), "better_value" (1: a bit pricier, better rated),
     # "upscale" (up to 3: nicer hotels still within hotel_budget)
-    role: Literal["cheapest", "better_value", "upscale"]
+    role: Literal["cheapest", "better_value", "upscale", "other"]   # other: fills up to 3 when nothing beats the cheapest
     hotel_id: str
     name: Optional[str]
     total_price: float               # whole stay, all rooms
@@ -403,6 +403,8 @@ class HotelArea(TypedDict):
     status: Literal["used", "not_found", "too_far", "lookup_failed", "over_budget", "no_hotels"]
     name: Optional[str]                  # LiteAPI's name for the place, when found
     km_from_city_center: Optional[float]
+    latitude: NotRequired[float]         # where LiteAPI put it (also when too far), for the map
+    longitude: NotRequired[float]
 
 
 class HotelOptions(TypedDict):

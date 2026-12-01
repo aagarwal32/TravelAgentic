@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from db.database import SessionLocal
+from services.agent.events import emit, money
 from models.location import Airport
 
 from services.agent.state import (CoverageNote, FlightOffers, TripConstraints, TripState, empty_result,
@@ -22,6 +23,11 @@ NEAR_TIE_RATIO = 1.05   # a probe date within 5% of the cheapest is also worth a
 # A route's largest airline (Table 6) with at least this passenger share is noted when the
 # Duffel results don't include it: Duffel doesn't sell every airline (Delta, Southwest).
 COVERAGE_MIN_SHARE = 0.30
+# Airlines open sales about 11 months (330-ish days) before departure; trips whose return
+# (or one-way flight) is later than this find nothing, so they aren't searched at all
+SALES_HORIZON_DAYS = 330
+TOO_FAR_AHEAD = ("airlines haven't put flights this far ahead on sale yet (sales open about "
+                 f"{SALES_HORIZON_DAYS} days before departure); check the trip's year")
 
 
 KINDS = ("home", "alternative", "near_miss", "hub")
@@ -153,7 +159,8 @@ def _coverage(trends: dict, options: dict, logs: list[dict], found: list[list[di
 
     options maps each side's airport code to its trends option, so a search is matched to
     its market route: the home route, or the alternative / near miss / hub it used. A
-    search between two non-home markets, or one that failed, says nothing either way.
+    search between two non-home markets, or one that failed, says nothing either way, and
+    neither does a route where no airline had offers.
     """
     routes = {}
     for log, offers in zip(logs, found):
@@ -173,6 +180,10 @@ def _coverage(trends: dict, options: dict, logs: list[dict], found: list[list[di
     notes = []
     for route, entry in routes.items():
         code, log = entry["code"], entry["log"]
+        # A route with no offers at all says nothing about one airline (dates not on sale,
+        # no service that day): only note an airline missing next to others that showed up
+        if not entry["offers"]:
+            continue
         if any(flies_with(leg["carriers"], code) for offer in entry["offers"]
                for leg in (offer["outbound"], offer.get("inbound")) if leg):
             continue
@@ -209,7 +220,9 @@ def flight_search(state: TripState) -> dict:
         return {"flight_offers": empty_result("empty", "trip constraints are invalid for flight search")}
     skip = flight_skip_reason(c)
     if skip:
+        emit("stage", status="skipped")
         return {"flight_offers": empty_result("skipped", skip)}
+    emit("stage", status="started")
     result: FlightOffers = {
         "status": "empty", "reason": "no usable flight offers found", "searches_made": 0,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -292,11 +305,30 @@ def flight_search(state: TripState) -> dict:
         if len(dates) == 3:
             break
     departures = _initial_departure_dates(c, preferred_dates=[depart for depart, _ in dates])
+    if departures and SALES_HORIZON_DAYS is not None:
+        # Keep the probe dates whose whole trip is already on sale
+        last_day = datetime.now(timezone.utc).date() + timedelta(days=SALES_HORIZON_DAYS)
+        on_sale = [depart for depart in departures if (
+            depart if c.trip_type == "one_way" else c.return_date or depart + timedelta(days=c.trip_nights)) <= last_day]
+        if not on_sale:
+            result["reason"] = TOO_FAR_AHEAD
+            emit("say", text="Airlines haven't put flights this far ahead on sale yet, so I didn't search. "
+                             "Check the trip's year.")
+            return {"flight_offers": result}
+        departures = on_sale
     routes = _priority_routes(airports, kinds)
     if not routes or not departures:
         result["reason"] = "no distinct origin/destination airport pairs" if not routes else "no usable departure dates"
         return {"flight_offers": result}
     route_kind = dict(routes)
+    if not trends:
+        # Trends didn't run or found nothing, so the map hasn't seen these airports yet
+        positions = airport_positions({code for codes in airports.values() for code in codes})
+        for side, codes in airports.items():
+            emit("airports", side=side, airports=[
+                {"code": code, "name": None, "lat": positions[code][1], "lon": positions[code][0], "role": "home",
+                 "drive_min": None, "avg_fare": None, "saves_each_way": None}
+                for code in codes if code in positions])
 
     offers_by_kind = {kind: [] for kind in KINDS}
     errors, attempted, found_per_search = [], set(), []
@@ -321,6 +353,9 @@ def flight_search(state: TripState) -> dict:
                "return_date": back.isoformat() if back else None, "kind": kind, "offers": 0,
                "cheapest_total": None, "error": None}
         result["searches"].append(log)
+        search_id = f"s{result['searches_made']}"
+        emit("flight_search", id=search_id, status="started", **{"from": origin, "to": destination}, kind=kind,
+             depart_date=log["depart_date"], return_date=log["return_date"])
         try:
             found = _search_offers(
                 origin, destination, depart, c.travelers, return_date=back,
@@ -345,6 +380,12 @@ def flight_search(state: TripState) -> dict:
             if within:
                 prices[(depart, pair)] = min(offer["total_amount"] for offer in within)
             log.update(offers=len(found), cheapest_total=any_prices.get((depart, pair)))
+        if log["error"]:
+            emit("flight_search", id=search_id, status="failed", error=log["error"])
+        elif log["offers"]:
+            emit("flight_search", id=search_id, status="done", offers=log["offers"], cheapest=log["cheapest_total"])
+        else:
+            emit("flight_search", id=search_id, status="empty")
 
     def can_search() -> bool:
         return not blocked and result["searches_made"] < MAX_SEARCHES_PER_TRIP
@@ -383,6 +424,8 @@ def flight_search(state: TripState) -> dict:
     # 4. Safety net: nothing found at all, so try every route on the other dates too
     # (step 2 only tried them on the anchor date, which was a guess without prices)
     if not any_prices and not budget_reached and not blocked:
+        if can_search() and any((depart, pair) not in attempted for depart in departures for pair, _ in routes):
+            emit("say", text="No flights found yet, so I'm trying every route on the other dates too.")
         for depart in departures:
             for pair, _ in routes:
                 if (depart, pair) in attempted or not can_search():
@@ -416,6 +459,16 @@ def flight_search(state: TripState) -> dict:
         codes = {leg[end] for offer in shortlist for leg in (offer["outbound"], offer["inbound"]) if leg
                  for end in ("origin", "destination")}
         result["airports"] = airport_positions(codes)
+        if result.get("stops_relaxed"):
+            emit("say", text="Nothing fits your stop limit, so I'm showing the fewest stops I found.")
+        pick = recommended_offer(shortlist)
+        out, back = pick["outbound"], pick.get("inbound")
+        stops = max(leg["stops"] for leg in (out, back) if leg)
+        emit("flight_pick", offer_id=pick["offer_id"], **{"from": out["origin"], "to": out["destination"]},
+             total=pick["total_amount"], stops=stops, tags=pick["tags"],
+             depart_date=out["depart_at"][:10], return_date=back["depart_at"][:10] if back else None)
+        emit("say", text=f"Recommended: {money(pick['total_amount'])} from {out['origin']} to {out['destination']}, "
+                         + ("nonstop." if stops == 0 else f"{stops} stop{'s' if stops > 1 else ''}."))
     reasons = []
     if errors:
         reasons.append(f"{len(errors)} flight search attempt(s) failed: {errors[0]}")
