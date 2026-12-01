@@ -15,7 +15,7 @@ from services.agent.state import (CoverageNote, FlightOffers, TripConstraints, T
                                   flight_skip_reason)
 from services.airlines import AIRLINES, airline_name, flies_with, google_flights_url
 from services.duffel_client import DuffelError, DuffelSearchBlocked
-from services.flight_service import _initial_departure_dates, _search_offers, _shortlist_offers
+from services.flight_service import _initial_departure_dates, _search_offers, _shortlist_offers, recommended_offer
 
 MAX_SEARCHES_PER_TRIP = 10
 NEAR_TIE_RATIO = 1.05   # a probe date within 5% of the cheapest is also worth a look
@@ -410,7 +410,8 @@ def flight_search(state: TripState) -> dict:
     result.update(fetched_at=fetched_at.isoformat(timespec="seconds"), shortlist=shortlist,
                   coverage=_coverage(trends, options, result["searches"], found_per_search))
     if shortlist:
-        result.update(status="ok", cheapest_total=min(offer["total_amount"] for offer in shortlist))
+        result.update(status="ok", cheapest_total=min(offer["total_amount"] for offer in shortlist),
+                      recommended_offer_id=recommended_offer(shortlist)["offer_id"])
         result.pop("reason")
         codes = {leg[end] for offer in shortlist for leg in (offer["outbound"], offer["inbound"]) if leg
                  for end in ("origin", "destination")}

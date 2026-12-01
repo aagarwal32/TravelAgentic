@@ -1,6 +1,7 @@
 // Self-check for the mock backend's card flow. Run: node src/mock.check.ts
 import assert from 'node:assert/strict'
 import { resumeTrip, startTrip } from './mock.ts'
+import { recommendedOffer } from './types.ts'
 
 const field = (r: Awaited<ReturnType<typeof startTrip>>) =>
   r.pause?.type === 'required_question' ? r.pause.card.field : r.pause?.type ?? 'done'
@@ -36,4 +37,18 @@ assert.equal(field(r), 'done')
 assert.equal(r.constraints.max_connections, 0)
 assert.equal((r.constraints.destination_place as { state: string }).state, 'SC')
 assert.ok(r.results.flight_offers && r.results.hotel_options)
+// The backend names the recommended offer; its id wins over tags and price
+assert.equal(recommendedOffer(r.results.flight_offers)?.offer_id, 'off_sample')
+const offers = r.results.flight_offers!
+const pricier = { ...offers.shortlist![0], offer_id: 'off_pricier', total_amount: 999, tags: [] }
+assert.equal(recommendedOffer({ ...offers, shortlist: [offers.shortlist![0], pricier], recommended_offer_id: 'off_pricier' })?.offer_id, 'off_pricier')
+assert.equal(recommendedOffer({ ...offers, shortlist: [pricier, offers.shortlist![0]], recommended_offer_id: undefined })?.offer_id, 'off_sample')
+assert.equal(recommendedOffer({ status: 'empty' }), undefined)
+
+// A one-way trip without nights is offered the nights card with the optional ones
+let one = await startTrip('anything')
+for (const [, answer] of [...steps.slice(0, 4), ['trip_type', { value: 'one_way' }], ...steps.slice(5, 8)] as [string, unknown][])
+  one = await resumeTrip(one.id, answer)
+assert.ok(one.pause?.type === 'optional_cards')
+assert.ok(one.pause.cards.some((c) => c.field === 'trip_nights'))
 console.log('mock flow ok')

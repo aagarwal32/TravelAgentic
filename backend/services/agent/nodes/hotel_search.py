@@ -22,6 +22,7 @@ from services.agent.state import (FlightOffers, FlightTrends, HotelArea, HotelOp
 from services.agent.llm import generate
 from services.agent.nodes.extract import parse_json_object
 from services.agent.prompts import HOTEL_PREFERENCES_PROMPT
+from services.flight_service import recommended_offer as pick_offer
 from services.hotel_service import AMENITY_FACILITIES, facility_names, find_area, search_hotels_with_prices
 from services.liteapi_client import LiteAPIError
 
@@ -57,17 +58,17 @@ EARLY_ARRIVAL_HOUR = 6
 
 
 def recommended_offer(offers: Optional[FlightOffers]) -> Optional[dict]:
-    """The flight the trip would book: flight_search's "best_balance" pick, else the cheapest.
+    """The flight the trip would book: the one flight_search names in recommended_offer_id.
 
-    best_balance ranks door to door (price, time, stops, layovers and the drive to each
-    airport), so a slightly cheaper fare into an airport hours away (IAH for Austin)
-    doesn't decide the hotel dates and budget.
+    Results without the id (saved before it existed) fall back to the same rule,
+    flight_service.recommended_offer: best_balance, else the cheapest.
     """
     shortlist = (offers or {}).get("shortlist") or []
     if not offers or offers.get("status") != "ok" or not shortlist:
         return None
-    return next((offer for offer in shortlist if "best_balance" in offer.get("tags", [])),
-                min(shortlist, key=lambda offer: offer["total_amount"]))
+    wanted = offers.get("recommended_offer_id")
+    named = next((offer for offer in shortlist if offer.get("offer_id") == wanted), None) if wanted else None
+    return named or pick_offer(shortlist)
 
 
 def _flight_stay(offers: FlightOffers) -> Optional[tuple[date, Optional[date]]]:

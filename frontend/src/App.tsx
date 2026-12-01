@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { resumeTrip, startTrip, type OnStep } from './api.ts'
 import { BoardingPass } from './BoardingPass.tsx'
 import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts'
@@ -48,28 +48,41 @@ export default function App() {
 
   const pause = trip?.pause ?? null
   const c = trip?.constraints ?? {}
+  // The request in flight: reset() aborts it, and a reply from an older run is ignored
+  const current = useRef<{ id: number; abort: AbortController | null }>({ id: 0, abort: null })
 
   // isSearch: this answer is known to start planning; otherwise the first planning step
   // streamed back (e.g. after an edit restates a complete trip) switches to the search view
-  async function run(call: (onStep: OnStep) => Promise<TripResponse>, isSearch = false) {
+  async function run(call: (onStep: OnStep, signal: AbortSignal) => Promise<TripResponse>, isSearch = false) {
+    current.current.abort?.abort()
+    const abort = new AbortController()
+    const id = current.current.id + 1
+    current.current = { id, abort }
+    const live = () => current.current.id === id
     setLoading(true)
     setSearching(isSearch)
     setSteps([])
     setError(null)
     const onStep: OnStep = (node) => {
+      if (!live()) return
       setSteps((done) => [...done, node])
       if (PLANNING.has(node)) setSearching(true)
     }
     try {
-      setTrip(await call(onStep))
+      const next = await call(onStep, abort.signal)
+      if (!live()) return
+      setTrip(next)
       setAnswers({})
       setEditing(null)
       setStep((n) => n + 1)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Something went wrong.')
+      if (live() && !abort.signal.aborted) setError(e instanceof Error ? e.message : 'Something went wrong.')
     } finally {
-      setLoading(false)
-      setSearching(false)
+      if (live()) {
+        setLoading(false)
+        setSearching(false)
+        current.current.abort = null
+      }
     }
   }
 
@@ -85,16 +98,21 @@ export default function App() {
     e?.preventDefault()
     if (loading) return
     if (!trip) {
-      if (request.trim()) run((onStep) => startTrip(request.trim(), onStep))
+      if (request.trim()) run((onStep, signal) => startTrip(request.trim(), onStep, signal))
     } else if (pause?.type === 'required_question') {
       const a = answers[pause.card.field]
-      if (a) run((onStep) => resumeTrip(trip.id, a, onStep))
+      if (a) run((onStep, signal) => resumeTrip(trip.id, a, onStep, signal))
     } else if (pause?.type === 'optional_cards') {
-      run((onStep) => resumeTrip(trip.id, { answers }, onStep), true)
+      run((onStep, signal) => resumeTrip(trip.id, { answers }, onStep, signal), true)
     }
   }
 
+  // Also cancels a request in flight (the backend stops after its current step), so the
+  // old trip can't come back when its reply arrives
   function reset() {
+    current.current.abort?.abort()
+    current.current = { id: current.current.id + 1, abort: null }
+    setLoading(false); setSearching(false); setSteps([])
     setTrip(null); setRequest(''); setError(null); setAnswers({}); setEditing(null); setActiveHotel(null)
   }
 
@@ -105,12 +123,15 @@ export default function App() {
     return () => clearInterval(id)
   }, [trip])
 
-  // "Which Greenville?": look up each option so the map can pin them
+  // "Which Greenville?": pin each option on the map. The backend sends each place's
+  // coordinates; geocoding by name is only a fallback for options without them.
   const placeCard = pause?.type === 'required_question' && pause.card.field.endsWith('_place') ? pause.card : null
   useEffect(() => {
     if (!placeCard?.options?.length) return
     let live = true
-    Promise.all(placeCard.options.map((o) => geocode(o.label).then((p) => (p ? { label: o.label, coords: p } : null))))
+    Promise.all(placeCard.options.map((o) => (o.latitude != null && o.longitude != null
+      ? Promise.resolve<LngLat>([o.longitude, o.latitude]) : geocode(o.label))
+      .then((p) => (p ? { label: o.label, coords: p } : null))))
       .then((list) => { if (live) setFound({ card: placeCard, list: list.filter((f) => f !== null) }) })
     return () => { live = false }
   }, [placeCard])
@@ -122,7 +143,7 @@ export default function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const destination = useMemo(() => coords(c.destination_place), [destKey])
   const done = !!trip && !pause
-  const flight = recommendedOffer(trip?.results.flight_offers?.shortlist)
+  const flight = recommendedOffer(trip?.results.flight_offers)
   // Once flights are found, the arc runs between the real airports
   const airports = trip?.results.flight_offers?.airports
   const fromAirport = flight && airports?.[flight.outbound.origin]
@@ -165,7 +186,7 @@ export default function App() {
   }
 
   // An edit restarts the trip from a sentence restating it (see editTrip.ts)
-  const restart = (next: Record<string, unknown>) => run((onStep) => startTrip(describeTrip(next), onStep))
+  const restart = (next: Record<string, unknown>) => run((onStep, signal) => startTrip(describeTrip(next), onStep, signal))
   function onEdit(field: EditField | 'mode') {
     if (loading) return
     if (field === 'mode') restart({ ...c, mode: c.mode === 'drive' ? 'fly' : 'drive' })
@@ -178,7 +199,7 @@ export default function App() {
   // Clicking a "Which Greenville?" pin picks it, like its button
   function onChoose(label: string) {
     const option = placeCard?.options?.find((o) => o.label === label)
-    if (option && trip && !loading) run((onStep) => resumeTrip(trip.id, { value: option.value }, onStep))
+    if (option && trip && !loading) run((onStep, signal) => resumeTrip(trip.id, { value: option.value }, onStep, signal))
   }
   const onHighlight = (o: Option | null) => setHighlight(o?.label ?? null)
   const fly = c.mode !== 'drive'
@@ -200,8 +221,8 @@ export default function App() {
           travelagentic
         </button>
         {trip && (
-          <button type="button" onClick={reset} disabled={loading}
-            className="glass rounded-full px-4 py-2 text-sm text-slate-200 transition hover:text-white disabled:opacity-50">
+          <button type="button" onClick={reset}
+            className="glass rounded-full px-4 py-2 text-sm text-slate-200 transition hover:text-white">
             New trip
           </button>
         )}
@@ -260,7 +281,7 @@ export default function App() {
                     className={`glass grid gap-5 rounded-3xl p-6 transition ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
                     {pause.error && <ErrorNote>{pause.error}</ErrorNote>}
                     <QuestionCard card={pause.card} onChange={(a) => setAnswer(pause.card.field, a)}
-                      onPick={(a) => !loading && run((onStep) => resumeTrip(trip.id, a, onStep))} onHighlight={onHighlight} />
+                      onPick={(a) => !loading && run((onStep, signal) => resumeTrip(trip.id, a, onStep, signal))} onHighlight={onHighlight} />
                     {(pause.card.input !== 'choice' || pause.card.allow_text) && (
                       <PrimaryButton disabled={loading || !answers[pause.card.field]}>{loading ? 'Thinking…' : 'Continue'}</PrimaryButton>
                     )}

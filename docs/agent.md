@@ -355,7 +355,9 @@ tests also assert every successful payload field and its nested contract.
   marks an offer `from_alternative_airport` when its airport is in a trends option
   (suggested alternative, near miss or hub). All Duffel calls
   go through one guarded client limited by `DUFFEL_DAILY_SEARCH_LIMIT`. It writes
-  up to 20 shortlisted offers with measured `metrics` and `cheapest_total`, and a
+  up to 20 shortlisted offers with measured `metrics`, `cheapest_total`,
+  `recommended_offer_id` (the `best_balance` offer, else the cheapest: the flight the
+  hotel dates, hotel budget and frontend follow; `flight_service.recommended_offer`), and a
   `searches` list with each search's airports, dates, kind (`home`, `alternative`,
   `near_miss`, `hub`), offer count, cheapest price or error, so a route with no flights is
   visible.
@@ -410,10 +412,13 @@ tests also assert every successful payload field and its nested contract.
     credentials or the allowance block further requests. It reports failures in
     `reason` and retains usable offers with `"ok"` status. A search with no usable
     offers returns `"empty"`, so hotels retain the full budget.
-- **`hotel_search`**: the stay dates (from the cheapest shortlisted flight, else trends'
-  first candidate dates, else the trip's own dates), rooms (one per 2 travelers) and
-  the hotel budget (budget minus `cheapest_total`). With no stay length (no
-  `trip_nights` and no return date, e.g. a one-way trip), it is `"skipped"`. These
+- **`hotel_search`**: the stay dates (from the recommended flight, `recommended_offer_id`,
+  else trends' first candidate dates, else the trip's own dates), rooms (one per 2
+  travelers) and the hotel budget (budget minus the recommended flight's total). A
+  flight landing before 6 am local time checks in the night before
+  (`EARLY_ARRIVAL_HOUR`). With no stay length (no `trip_nights` and no return date), it
+  is `"skipped"`; one-way trips are offered an optional nights card so they can get
+  hotels. These
   inputs already work in the stub. Without flight/trend dates, a window plus
   return and nights uses return minus nights for check-in. Otherwise it uses the
   exact departure or window start, with checkout from the return date or nights.

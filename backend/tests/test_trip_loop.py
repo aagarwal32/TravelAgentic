@@ -34,6 +34,13 @@ FLEXIBLE = {**{k: v for k, v in COMPLETE.items() if k not in ('depart_date', 're
             'flexible_start': '2099-03-01', 'flexible_end': '2099-03-31'}
 
 
+def choices(card: dict) -> list[dict]:
+    """A place card's options without their coordinates (checked on their own), for comparing."""
+    options = card['card']['options']
+    assert all(isinstance(o['latitude'], float) and isinstance(o['longitude'], float) for o in options)
+    return [{'value': o['value'], 'label': o['label']} for o in options]
+
+
 def date_missing(c: TripConstraints) -> list[str]:
     """compute_missing without the place cards: these tests build TripConstraints
     directly, without the lookup that fills origin_place/destination_place."""
@@ -720,7 +727,7 @@ class TripLoopTests(unittest.TestCase):
         self.assertEqual(card['card']['text'], 'Which Greenville do you mean?')
         self.assertEqual(card['card']['input'], 'choice')
         self.assertTrue(card['card']['allow_text'])
-        self.assertEqual(card['card']['options'], [  # biggest first, at most five
+        self.assertEqual(choices(card), [  # biggest first, at most five
             {'value': 'us-nc-greenville', 'label': 'Greenville, NC'},
             {'value': 'us-sc-greenville', 'label': 'Greenville, SC'},
             {'value': 'us-tx-greenville', 'label': 'Greenville, TX'},
@@ -733,7 +740,7 @@ class TripLoopTests(unittest.TestCase):
         # Charlotte, NC (904k) vs Charlotte, MI (9k), St. Louis, MO (289k) vs MI (7k)
         card = self.start({**COMPLETE, 'origin': 'Charlotte', 'destination': 'Saint Louis'})
         self.assertEqual(card['card']['field'], 'origin_place')
-        self.assertEqual(card['card']['options'], [{'value': 'us-nc-charlotte', 'label': 'Charlotte, NC'},
+        self.assertEqual(choices(card), [{'value': 'us-nc-charlotte', 'label': 'Charlotte, NC'},
                                                    {'value': 'us-mi-charlotte', 'label': 'Charlotte, MI'}])
         card = self.answer({'value': 'us-nc-charlotte'})
         self.assertEqual(card['card']['text'], 'Which St. Louis do you mean?')
@@ -762,7 +769,7 @@ class TripLoopTests(unittest.TestCase):
     def test_same_state_choices_are_distinct_and_save_the_selected_entity(self):
         card = self.start({**COMPLETE, 'destination': 'Greenville, NY'})
         self.assertEqual(card['card']['text'], 'Which Greenville do you mean?')
-        self.assertEqual(card['card']['options'], [
+        self.assertEqual(choices(card), [
             {'value': 'us-ny-greenville-3630642', 'label': 'Greenville (CDP; Westchester County), NY'},
             {'value': 'us-ny-greenville-3630609', 'label': 'Greenville (CDP; Greene County), NY'}])
         self.ai.reset_mock()

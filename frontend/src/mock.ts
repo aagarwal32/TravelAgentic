@@ -7,9 +7,9 @@ const QUESTIONS: Record<string, Omit<Card, 'field'>> = {
   origin: { text: 'Where are you leaving from?', input: 'text' },
   destination: { text: 'Where do you want to go?', input: 'text' },
   destination_place: { text: 'Which Greenville do you mean?', input: 'choice', allow_text: true, options: [
-    { value: 'us-sc-greenville', label: 'Greenville, SC' },
-    { value: 'us-nc-greenville', label: 'Greenville, NC' },
-    { value: 'us-ms-greenville', label: 'Greenville, MS' },
+    { value: 'us-sc-greenville', label: 'Greenville, SC', latitude: 34.85, longitude: -82.39 },
+    { value: 'us-nc-greenville', label: 'Greenville, NC', latitude: 35.61, longitude: -77.37 },
+    { value: 'us-ms-greenville', label: 'Greenville, MS', latitude: 33.41, longitude: -91.06 },
   ] },
   mode: { text: 'Do you want to fly or drive?', input: 'choice', options: [
     { value: 'fly', label: 'Fly' }, { value: 'drive', label: 'Drive' }] },
@@ -83,8 +83,10 @@ function respond(id: string): TripResponse {
   const todo = missing(t.c)
   let pause: Pause | null = null
   if (todo.length) pause = { type: 'required_question', card: card(todo[0], t.c), error: t.error }
-  else if (!t.optionalAsked) pause = { type: 'optional_cards', cards: ['max_connections', 'activities', 'hotel_preferences']
-    .filter((f) => t.c[f] == null && !(f === 'max_connections' && t.c.mode === 'drive')).map((f) => card(f, t.c)) }
+  // Like graph.ask_optional: a one-way trip without nights is also offered the nights card
+  else if (!t.optionalAsked) pause = { type: 'optional_cards', cards: ['max_connections', 'activities', 'hotel_preferences', 'trip_nights']
+    .filter((f) => t.c[f] == null && !(f === 'max_connections' && t.c.mode === 'drive')
+      && !(f === 'trip_nights' && t.c.trip_type !== 'one_way')).map((f) => card(f, t.c)) }
   return { id, pause, constraints: { ...t.c }, results: pause ? {} : results(t.c),
     message: pause ? null : 'Your trip details are ready for planning.' }
 }
@@ -133,10 +135,21 @@ function results(c: Record<string, unknown>): TripResponse['results'] {
   }
   if (c.mode === 'drive') return { hotel_options }
   return {
-    flight_trends: { status: 'ok', home: { route: 'Chicago, IL → Miami, FL', avg_fare: 182.5, has_data: true },
+    flight_trends: { status: 'ok', home: { route: 'Chicago, IL → Miami, FL', avg_fare: 182.5, has_data: true, limited_history: false },
+      options: [{ route: 'Chicago, IL → Fort Lauderdale, FL', side: 'arrival' as const, airports: ['FLL'], distance_km: 34,
+        avg_fare: 141.2, savings_each_way: 41.3, suggested: true, kind: 'alternative' as const }],
       budget_check: { typical_trip_total: 365, fits: true },
       drive_minutes: { origin: { ORD: 32 }, destination: { FLL: 34 } } },
-    flight_offers: { status: 'ok', cheapest_total: 248.3, airports: { ORD: [-87.9, 41.98], FLL: [-80.15, 26.07] }, shortlist: [{
+    flight_offers: { status: 'ok', cheapest_total: 248.3, recommended_offer_id: 'off_sample',
+      airports: { ORD: [-87.9, 41.98], FLL: [-80.15, 26.07] },
+      searches: [
+        { origin: 'ORD', destination: 'MIA', depart_date: '2027-03-12', return_date: null, kind: 'home' as const, offers: 0, cheapest_total: null, error: null },
+        { origin: 'ORD', destination: 'FLL', depart_date: '2027-03-12', return_date: null, kind: 'alternative' as const, offers: 12, cheapest_total: 248.3, error: null },
+      ],
+      coverage: [{ route: 'Chicago, IL → Miami, FL', airports: 'ORD → MIA', airline: 'United Airlines', airline_code: 'UA',
+        market_share: 0.41, offers_found: 0, airline_url: 'https://www.united.com',
+        google_flights_url: 'https://www.google.com/travel/flights?q=Flights%20from%20ORD%20to%20MIA' }],
+      shortlist: [{
       offer_id: 'off_sample', total_amount: 248.3, per_person: 248.3, currency: 'USD', expires_at: '2027-03-01T12:30:00Z',
       from_alternative_airport: false, tags: ['cheapest'],
       outbound: { origin: 'ORD', destination: 'FLL', depart_at: '2027-03-12T08:05:00', arrive_at: '2027-03-12T11:02:00',

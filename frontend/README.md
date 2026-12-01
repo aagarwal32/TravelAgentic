@@ -31,7 +31,14 @@ Restart `npm run dev` after changing it. In dev, Vite proxies `/api` to
 
 Both return `{ id, pause, constraints, results, message }`; see `src/types.ts`. The app
 calls them with `?stream=true`, which sends `{"node": ...}` lines as each agent step
-finishes, then `{"trip": ...}`; the search panel ticks off steps from these.
+finishes, `{"type": "ping"}` every 15 s while a slow step runs, then `{"trip": ...}` or
+`{"error": ..., "status": ...}`; the search panel ticks off steps from these.
+
+- Closing the stream (the app aborts it on "New trip") stops the run after its current
+  step, so an abandoned trip doesn't keep making Duffel or LiteAPI calls.
+- A second request for a trip that is still running gets `409`.
+- Errors show the AI's or the location data's own short message; anything else is
+  logged on the server and shown as a generic "Something went wrong…" line.
 
 ## Checks
 

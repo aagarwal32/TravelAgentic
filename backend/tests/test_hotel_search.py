@@ -97,6 +97,17 @@ class HotelSearchTests(unittest.TestCase):
         self.assertEqual(self.stay(result), ("2099-02-12", "2099-02-16"))
         self.assertEqual(result["hotel_budget"], round(WINDOW_TRIP["budget"] - 315.13, 2))
 
+    def test_recommended_offer_id_decides_the_flight(self):
+        # flight_search names the offer; its id wins over the tags and the price
+        named = {**offer(400.0, "2099-02-13T14:00", "2099-02-18T07:00"), "offer_id": "off_named"}
+        tagged = {**offer(315.13, "2099-02-12T14:00", "2099-02-16T07:00", tags=["best_balance"]), "offer_id": "off_tagged"}
+        result = self.run_node(WINDOW_TRIP, flight_offers={**flights(tagged, named), "recommended_offer_id": "off_named"})
+        self.assertEqual(self.stay(result), ("2099-02-13", "2099-02-18"))
+        self.assertEqual(result["hotel_budget"], round(WINDOW_TRIP["budget"] - 400.0, 2))
+        # An id that isn't in the shortlist falls back to best_balance
+        result = self.run_node(WINDOW_TRIP, flight_offers={**flights(tagged, named), "recommended_offer_id": "off_gone"})
+        self.assertEqual(self.stay(result), ("2099-02-12", "2099-02-16"))
+
     def test_after_midnight_arrival_checks_in_the_night_before(self):
         # Leaves 10:18 pm Feb 12, lands 1:11 am Feb 13: the room is needed from Feb 12
         late = flights(offer(314.24, "2099-02-13T01:11", "2099-02-16T06:04"))

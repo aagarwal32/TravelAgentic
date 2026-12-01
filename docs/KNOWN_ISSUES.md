@@ -82,10 +82,12 @@ newline-delimited JSON: `{"node": ...}` as each agent step finishes, then
 `{"trip": ...}` or `{"error", "status"}`. The frontend's search panel ticks off steps
 from these.
 
-### F4. "Duplicate" flights were not a bug
+### F4. "Duplicate" flights: same price, different times
 
 Several offers at the same price were different time combinations;
-`flight_service._flights_key` already keeps one fare per set of flights.
+`flight_service._flights_key` already keeps one fare per set of flights, and since the
+flight-ranking change on main, `LOOKALIKES_KEPT` keeps at most 2 offers with the same
+price, airline, airports and dates (the quickest).
 
 ### F5. Dataset downloads failed with `CERTIFICATE_VERIFY_FAILED`
 
@@ -120,6 +122,41 @@ cheapest offer, which could land 3 hours away (see O2). They now use
 `hotel_search.recommended_offer`: flight_search's door-to-door `best_balance` pick, else
 the cheapest. The frontend's `recommendedOffer` (`frontend/src/types.ts`) mirrors it —
 keep the two in step.
+
+### F10. The recommended flight was decided in two places
+
+`hotel_search` (Python) and the frontend (TypeScript) each picked "best_balance, else the
+cheapest" and had to be kept in step. `flight_search` now names it in
+`flight_offers.recommended_offer_id` (rule: `flight_service.recommended_offer`); hotel
+search and the frontend follow the id, with the same rule only as a fallback for results
+saved before it existed.
+
+### F11. Errors, keep-alive, cancel and double requests on the trip routes
+
+`routes/trips.py` runs the graph in a worker thread:
+- Errors: `LLMError` (`services/agent/llm.py`, short and key-free) and missing location
+  data show their own message; anything else is logged and shown as a generic line,
+  so SQL, paths or provider text never reach the browser.
+- A `{"type": "ping"}` line every 15 s while a step runs keeps proxies from closing
+  the stream during long Duffel calls.
+- Closing the stream stops the run after its current step; the frontend aborts the
+  request on "New trip" or the logo, and ignores replies from an older run (the old trip
+  used to pop back).
+- A second request for a trip that is still running gets 409.
+
+### F12. Place-choice pins were geocoded by name
+
+"Which Greenville?" options now carry each place's `latitude`/`longitude` from our
+places table (`extract.py`); the frontend pins those and geocodes only options without
+them.
+
+### F13. Results the backend computed but the frontend dropped
+
+The results now show: the stop-limit notice (`stops_relaxed`), missing-airline notes
+(`coverage`) with links, `limited_history`, a "How I searched" list (trends options and
+every search with its result), all flights behind "Show all", the recommended badge,
+hotel area status, preference fit summary, unmet or unknown amenities and the rating
+floor. The mock includes samples of each and the one-way nights card.
 
 ---
 
@@ -161,8 +198,8 @@ skip those questions.
 - Set the Standard style's night preset with the `config` map option, not
   `setConfigProperty` in `onLoad`: that waits for the full first load (which never came
   in a backgrounded tab during testing) and shows daylight first.
-- Map pins for "Which Greenville?" options are geocoded in the browser (Mapbox Geocoding
-  v6) because the cards carry only an id and a label.
+- Map pins for "Which Greenville?" options use the coordinates the backend sends on each
+  option (F12); Mapbox Geocoding v6 is only a fallback for options without them.
 - Free tier is 50,000 map loads a month; the app creates one map per page load.
 
 ### N6. Local dev gotchas

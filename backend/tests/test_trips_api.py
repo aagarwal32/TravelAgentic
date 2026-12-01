@@ -3,10 +3,13 @@
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 from typing import TypedDict
 from unittest.mock import patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -17,6 +20,7 @@ with patch.dict(os.environ, {
 }):
     from main import app
     from routes import trips
+    from services.agent.llm import LLMError
     from services.location_service import LocationDataMissing
 
 CARD = {"field": "mode", "text": "Fly or drive?", "input": "choice",
@@ -93,11 +97,63 @@ class TripRouteTests(unittest.TestCase):
 
     def test_errors_map_to_status_codes(self):
         for error, code in ((LocationDataMissing("Load the location tables first."), 503),
-                            (RuntimeError("ANTHROPIC_API_KEY is not set"), 502)):
+                            (LLMError("ANTHROPIC_API_KEY is not set"), 502)):
             with patch.object(trips.graph, "stream", side_effect=error):
                 r = self.client.post("/api/trips", json={"text": "Chicago to Austin"})
             self.assertEqual(r.status_code, code)
             self.assertIn(str(error), r.json()["detail"])
+
+    def test_unexpected_errors_are_logged_not_shown(self):
+        secret = RuntimeError("sqlite3.OperationalError at /Users/someone/database.db")
+        with patch.object(trips.graph, "stream", side_effect=secret), self.assertLogs("routes.trips", "ERROR"):
+            r = self.client.post("/api/trips", json={"text": "Chicago to Austin"})
+        self.assertEqual((r.status_code, r.json()["detail"]), (500, trips.GENERIC_ERROR))
+        with patch.object(trips.graph, "stream", side_effect=secret), self.assertLogs("routes.trips", "ERROR"):
+            r = self.client.post("/api/trips?stream=true", json={"text": "Chicago to Austin"})
+        self.assertEqual(json.loads(r.text), {"error": trips.GENERIC_ERROR, "status": 500})
+
+    def test_slow_steps_send_pings(self):
+        def slow(*args, **kwargs):
+            time.sleep(0.25)
+            yield {"ask": {}}
+        with patch.object(trips, "KEEPALIVE_SECONDS", 0.05), patch.object(trips.graph, "stream", side_effect=slow):
+            r = self.client.post("/api/trips?stream=true", json={"text": "Chicago to Austin"})
+        events = [json.loads(line) for line in r.text.splitlines()]
+        self.assertIn({"type": "ping"}, events[:-2])
+        self.assertEqual(events[-2], {"node": "ask"})
+        self.assertIn("trip", events[-1])
+
+    def test_a_second_request_on_a_busy_trip_is_409(self):
+        release = threading.Event()
+        def blocked(*args, **kwargs):
+            release.wait(5)
+            yield {"ask": {}}
+        with patch.object(trips.graph, "stream", side_effect=blocked):
+            events, _ = trips._start("t-busy", {})
+            with self.assertRaises(HTTPException) as busy:
+                trips._start("t-busy", {})
+            self.assertEqual(busy.exception.status_code, 409)
+            release.set()
+            while events.get(timeout=5) is not trips.DONE:
+                pass
+        self.assertNotIn("t-busy", trips._busy)   # free again once the run ends
+
+    def test_a_closed_stream_stops_after_the_current_step(self):
+        steps, ready = [], threading.Event()
+        def two_steps(*args, **kwargs):
+            ready.wait(5)   # the test has closed the stream before the first step ends
+            for node in ("flight_trends", "flight_search"):
+                steps.append(node)
+                yield {node: {}}
+        with patch.object(trips.graph, "stream", side_effect=two_steps):
+            events, cancel = trips._start("t-cancel", {})
+            cancel.set()   # what closing the stream does
+            ready.set()
+            got = []
+            while (event := events.get(timeout=5)) is not trips.DONE:
+                got.append(event)
+        self.assertEqual(steps, ["flight_trends"])
+        self.assertEqual(got, [{"node": "flight_trends"}])   # no trip: the run stopped
 
     def test_stream_sends_each_step_then_the_trip(self):
         start = self.client.post("/api/trips", json={"text": "Chicago to Austin"}).json()
@@ -109,10 +165,10 @@ class TripRouteTests(unittest.TestCase):
         self.assertEqual(events[-1]["trip"]["results"], {"hotel_options": {"status": "ok"}})
 
     def test_stream_reports_errors_in_the_body(self):
-        with patch.object(trips.graph, "stream", side_effect=RuntimeError("ANTHROPIC_API_KEY is not set")):
+        with patch.object(trips.graph, "stream", side_effect=LLMError("ANTHROPIC_API_KEY is not set")):
             r = self.client.post("/api/trips?stream=true", json={"text": "Chicago to Austin"})
         self.assertEqual(r.status_code, 200)  # headers were already sent
-        self.assertEqual(json.loads(r.text), {"error": "The request failed: ANTHROPIC_API_KEY is not set", "status": 502})
+        self.assertEqual(json.loads(r.text), {"error": "The AI request failed: ANTHROPIC_API_KEY is not set", "status": 502})
 
 
 class CheckpointTests(unittest.TestCase):

@@ -147,8 +147,10 @@ the place and its distance from the city center. It is missing on trips without 
 ## Agent stay dates
 
 The agent's `stay_dates()` helper in `services/agent/nodes/hotel_search.py` uses
-the cheapest shortlisted flight's dates first, then the first fare-trends date
-candidate. When neither provides dates, it falls back to the trip constraints:
+the recommended flight's dates first (`flight_offers.recommended_offer_id`: the
+`best_balance` offer, else the cheapest), then the first fare-trends date candidate. A
+flight landing before 6 am local time (`EARLY_ARRIVAL_HOUR`) checks in the night
+before, so a 1 am arrival already has a room. When neither provides dates, it falls back to the trip constraints:
 
 | Known trip details | Check-in | Check-out |
 |---|---|---|

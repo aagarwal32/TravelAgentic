@@ -1,6 +1,9 @@
 """Trip-planning agent over HTTP: the web version of the loop in services/agent/graph.py main()."""
 import json
+import logging
+import queue
 import sqlite3
+import threading
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -14,6 +17,7 @@ from sqlalchemy.engine import make_url
 
 from core.config import settings
 from services.agent.graph import PLANNING_RESULTS, build_graph, start_state
+from services.agent.llm import LLMError
 from services.location_service import LocationDataMissing
 
 router = APIRouter(prefix="/trips", tags=["trips"])
@@ -44,10 +48,15 @@ class ResumeRequest(BaseModel):
     resume: dict
 
 
-class TripError(Exception):
-    def __init__(self, status: int, detail: str):
-        super().__init__(detail)
-        self.status, self.detail = status, detail
+KEEPALIVE_SECONDS = 15   # a ping line while a slow step runs, so proxies keep the stream open
+GENERIC_ERROR = "Something went wrong while planning your trip. Please try again."
+DONE = object()           # end of a run's queue
+
+log = logging.getLogger(__name__)
+
+# Trips with a request running; a second request for one gets 409 instead of a double run
+_busy: set[str] = set()
+_busy_lock = threading.Lock()
 
 
 def _config(thread_id: str) -> dict:
@@ -68,40 +77,83 @@ def _trip(thread_id: str) -> dict:
     }
 
 
-def _steps(thread_id: str, graph_input):
-    """Yield {"node": name} as each agent step finishes, then {"trip": ...}."""
+def _error(status: int, message: str) -> dict:
+    return {"error": message, "status": status}
+
+
+def _run(thread_id: str, graph_input, events: queue.Queue, cancel: threading.Event) -> None:
+    """Run the graph in a worker thread, putting {"node"} after each step, then {"trip"}
+    or {"error", "status"}, then DONE. Stops after the current step once cancel is set
+    (the browser left), so an abandoned trip doesn't keep spending API calls."""
     try:
         for update in graph.stream(graph_input, _config(thread_id), stream_mode="updates"):
-            yield from ({"node": node} for node in update if not node.startswith("__"))
+            for node in update:
+                if not node.startswith("__"):
+                    events.put({"node": node})
+            if cancel.is_set():
+                return
+        events.put({"trip": _trip(thread_id)})
     except LocationDataMissing as e:
-        raise TripError(503, str(e)) from None
-    except RuntimeError as e:
-        # llm.generate raises short messages that never include the API key
-        raise TripError(502, f"The request failed: {e}") from None
-    yield {"trip": _trip(thread_id)}
+        events.put(_error(503, str(e)))
+    except LLMError as e:
+        # llm.generate's messages are short and never include the API key
+        events.put(_error(502, f"The AI request failed: {e}"))
+    except Exception:
+        # Anything else may hold internals (paths, SQL, provider responses): log it, show a generic line
+        log.exception("trip %s failed", thread_id)
+        events.put(_error(500, GENERIC_ERROR))
+    finally:
+        with _busy_lock:
+            _busy.discard(thread_id)
+        events.put(DONE)
+
+
+def _start(thread_id: str, graph_input) -> tuple[queue.Queue, threading.Event]:
+    with _busy_lock:
+        if thread_id in _busy:
+            raise HTTPException(409, "This trip is still working on your last answer. Wait for it to finish.")
+        _busy.add(thread_id)
+    events, cancel = queue.Queue(), threading.Event()
+    try:
+        threading.Thread(target=_run, args=(thread_id, graph_input, events, cancel), daemon=True).start()
+    except BaseException:
+        with _busy_lock:
+            _busy.discard(thread_id)
+        raise
+    return events, cancel
 
 
 def _reply(thread_id: str, graph_input, stream: bool):
+    events, cancel = _start(thread_id, graph_input)
     if not stream:
-        try:
-            *_, last = _steps(thread_id, graph_input)
-        except TripError as e:
-            raise HTTPException(e.status, e.detail) from None
-        return last["trip"]
+        result = None
+        while (event := events.get()) is not DONE:
+            result = event
+        if "error" in result:
+            raise HTTPException(result["status"], result["error"])
+        return result["trip"]
 
     def lines():
         # One JSON object per line; an error after streaming started can't change the
         # HTTP status, so it arrives as {"error", "status"} instead
         try:
-            for event in _steps(thread_id, graph_input):
+            while True:
+                try:
+                    event = events.get(timeout=KEEPALIVE_SECONDS)
+                except queue.Empty:
+                    yield json.dumps({"type": "ping"}) + "\n"
+                    continue
+                if event is DONE:
+                    return
                 yield json.dumps(jsonable_encoder(event)) + "\n"
-        except TripError as e:
-            yield json.dumps({"error": e.detail, "status": e.status}) + "\n"
+        finally:
+            cancel.set()   # the browser closed the stream, or the run finished
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
-# Plain def: the graph blocks on AI and API calls, so FastAPI runs it in a worker thread.
-# ?stream=true answers with newline-delimited JSON: progress lines, then the trip.
+# The graph runs in its own thread (_run); these routes wait on its queue.
+# ?stream=true answers with newline-delimited JSON: {"node"} lines as steps finish,
+# {"type": "ping"} every KEEPALIVE_SECONDS while a step runs, then {"trip"} or {"error"}.
 @router.post("")
 def start_trip(body: StartRequest, stream: bool = False):
     return _reply(str(uuid4()), start_state(body.text.strip(), settings.LLM_MODEL), stream)

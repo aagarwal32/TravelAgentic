@@ -7,12 +7,15 @@ const useMock = import.meta.env.VITE_USE_MOCK !== 'false'
 // Called with each agent step's name as it finishes ("flight_search", "hotel_search", ...)
 export type OnStep = (node: string) => void
 
-// Streams ?stream=true: newline-delimited JSON, {"node"} lines then {"trip"} or {"error"}.
-async function post(path: string, body: unknown, onStep?: OnStep): Promise<TripResponse> {
+// Streams ?stream=true: newline-delimited JSON, {"node"} lines then {"trip"} or {"error"},
+// with {"type": "ping"} keep-alive lines while a slow step runs. Aborting the signal closes
+// the stream, and the backend stops the run after its current step.
+async function post(path: string, body: unknown, onStep?: OnStep, signal?: AbortSignal): Promise<TripResponse> {
   const res = await fetch(`/api${path}?stream=true`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal,
   })
   if (!res.ok || !res.body) {
     const detail = await res.json().then((d) => d.detail, () => null)
@@ -27,6 +30,7 @@ async function post(path: string, body: unknown, onStep?: OnStep): Promise<TripR
     buffer = done ? '' : lines.pop()!
     for (const line of lines.filter(Boolean)) {
       const event = JSON.parse(line)
+      if (event.type === 'ping') continue
       if (event.node) onStep?.(event.node)
       else if (event.trip) return event.trip
       else if (event.error) throw new Error(event.error)
@@ -35,8 +39,8 @@ async function post(path: string, body: unknown, onStep?: OnStep): Promise<TripR
   }
 }
 
-export const startTrip = (text: string, onStep?: OnStep) =>
-  useMock ? mock.startTrip(text) : post('/trips', { text }, onStep)
+export const startTrip = (text: string, onStep?: OnStep, signal?: AbortSignal) =>
+  useMock ? mock.startTrip(text) : post('/trips', { text }, onStep, signal)
 
-export const resumeTrip = (id: string, resume: unknown, onStep?: OnStep) =>
-  useMock ? mock.resumeTrip(id, resume, onStep) : post(`/trips/${encodeURIComponent(id)}/resume`, { resume }, onStep)
+export const resumeTrip = (id: string, resume: unknown, onStep?: OnStep, signal?: AbortSignal) =>
+  useMock ? mock.resumeTrip(id, resume, onStep) : post(`/trips/${encodeURIComponent(id)}/resume`, { resume }, onStep, signal)

@@ -360,6 +360,9 @@ class FlightOffers(TypedDict):
     searches: NotRequired[list[FlightSearchLog]]   # one entry per attempt, in search order
     fetched_at: NotRequired[str]
     cheapest_total: NotRequired[Optional[float]]   # cheapest shortlisted total, for display
+    # The offer the trip would book (best_balance, else the cheapest): hotel dates and
+    # budget, the boarding pass and the map follow it. Set whenever status is "ok".
+    recommended_offer_id: NotRequired[str]
     shortlist: NotRequired[list[FlightOffer]]      # up to 20, chosen in code; every searched
                                                    # airport pair keeps its cheapest offer
     # Duffel is searched with no stop limit. With max_connections set, the shortlist keeps
@@ -410,7 +413,7 @@ class HotelOptions(TypedDict):
     checkin: NotRequired[str]
     checkout: NotRequired[str]
     rooms: NotRequired[int]
-    hotel_budget: NotRequired[float]         # trip budget minus the cheapest flight, if any
+    hotel_budget: NotRequired[float]         # trip budget minus the recommended flight, if any
     over_budget: NotRequired[bool]           # even the cheapest hotel doesn't fit
     picks: NotRequired[list[HotelPick]]      # up to 5, cheapest first, all within hotel_budget
     radius_m: NotRequired[int]
@@ -428,7 +431,8 @@ class TripState(TypedDict):
     optional_asked: NotRequired[bool]          # optional stack already shown
     field_error: NotRequired[Optional[str]]    # error text for the next card
     # Places offered on an open "Which Greenville?" card, as card options
-    # ({"destination_place": [{"value": "us-sc-greenville", "label": "Greenville, SC"}, ...]}).
+    # ({"destination_place": [{"value": "us-sc-greenville", "label": "Greenville, SC",
+    #   "latitude": 34.85, "longitude": -82.39}, ...]}).
     # Saved by extract so clarify builds the card without a database lookup.
     place_choices: NotRequired[dict[str, list[dict]]]
     messages: Annotated[list, add_messages]   

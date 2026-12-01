@@ -125,6 +125,8 @@ class FlightSearchTests(unittest.TestCase):
         # Duffel is searched with no stop limit; the limit is applied to the shortlist
         self.assertIsNone(self.search.call_args.kwargs["max_connections"])
         self.assertFalse(result["stops_relaxed"])
+        # The one offer everything else follows (best_balance here, as the only offer)
+        self.assertEqual(result["recommended_offer_id"], result["shortlist"][0]["offer_id"])
         # Every shortlisted airport gets a map position
         self.assertEqual(set(result["airports"]), {"ORD", "JFK"})
         self.assertEqual(self.positions.call_args.args[0], {"ORD", "JFK"})

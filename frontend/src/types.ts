@@ -1,6 +1,7 @@
 // Mirrors the agent's pause payloads (backend/services/agent/nodes/clarify.py, graph.py).
 
-export type Option = { value: string | number; label: string }
+// Place choices ("Which Greenville?") also carry the place's coordinates, for the map
+export type Option = { value: string | number; label: string; latitude?: number; longitude?: number }
 
 export type Card = {
   field: string
@@ -43,20 +44,40 @@ export type FlightOffer = {
   offer_id: string; total_amount: number; per_person: number; currency: string; expires_at: string
   from_alternative_airport: boolean; tags: string[]; outbound: FlightSlice; inbound: FlightSlice | null
 }
-// The flight the trip would book: the backend's door-to-door "best_balance" pick, else the
-// cheapest. Matches hotel_search.recommended_offer, which sets the hotel dates and budget.
-export const recommendedOffer = (shortlist?: FlightOffer[]) =>
-  shortlist?.find((o) => o.tags.includes('best_balance'))
-  ?? shortlist?.reduce<FlightOffer | undefined>((best, o) => (!best || o.total_amount < best.total_amount ? o : best), undefined)
+// The flight the trip would book, named by the backend (flight_search recommended_offer_id);
+// hotel dates and budget follow the same offer. Older results without the id fall back to
+// the backend's rule: "best_balance", else the cheapest.
+export function recommendedOffer(offers?: FlightOffers): FlightOffer | undefined {
+  const shortlist = offers?.status === 'ok' ? offers.shortlist ?? [] : []
+  return shortlist.find((o) => o.offer_id === offers?.recommended_offer_id)
+    ?? shortlist.find((o) => o.tags.includes('best_balance'))
+    ?? shortlist.reduce<FlightOffer | undefined>((best, o) => (!best || o.total_amount < best.total_amount ? o : best), undefined)
+}
 
+export type FlightSearchLog = {
+  origin: string; destination: string; depart_date: string; return_date: string | null
+  kind: 'home' | 'alternative' | 'near_miss' | 'hub'; offers: number; cheapest_total: number | null; error: string | null
+}
+// A route's largest airline missing from the results (our flight provider doesn't sell it)
+export type CoverageNote = {
+  route: string; airports: string; airline: string; airline_code: string; market_share: number
+  offers_found: number; airline_url: string | null; google_flights_url: string
+}
 export type FlightOffers = {
   status: string; reason?: string; cheapest_total?: number | null; shortlist?: FlightOffer[]
+  recommended_offer_id?: string
   airports?: Record<string, [number, number]> // IATA -> [lon, lat]
+  searches?: FlightSearchLog[]; searches_made?: number
+  stops_relaxed?: boolean // nothing fit the stop limit, so the fewest stops found are shown
+  coverage?: CoverageNote[]
 }
 
 export type FlightTrends = {
   status: string; reason?: string
-  home?: { route: string; avg_fare: number | null; has_data: boolean }
+  home?: { route: string; avg_fare: number | null; has_data: boolean; limited_history?: boolean }
+  // Other airports trends weighed: the alternative (suggested), a near miss and the busiest nearby hub
+  options?: { route: string; side: 'departure' | 'arrival'; airports: string[]; distance_km: number
+    avg_fare: number | null; savings_each_way: number | null; suggested: boolean; kind?: 'alternative' | 'near_miss' | 'hub' }[]
   chart?: { x: string[]; series: { label: string; values: (number | null)[]; home: boolean }[]; years: string; note: string }
   budget_check?: { typical_trip_total: number | null; fits: boolean | null }
   // Estimated minutes from each city to each searched airport: { destination: { FLL: 34 } }
@@ -66,10 +87,17 @@ export type FlightTrends = {
 export type HotelPick = {
   role: 'cheapest' | 'better_value' | 'upscale'; hotel_id: string; name: string | null
   total_price: number; per_night: number; rating: number | null; distance_km: number
-  matched_amenities?: string[]; preference_fit?: 'good' | 'partial'; preference_why?: string
+  matched_amenities?: string[]; missing_amenities?: string[]; preference_fit?: 'good' | 'partial'; preference_why?: string
   latitude?: number; longitude?: number; address?: string
+}
+export type HotelArea = {
+  query: string; name: string | null; km_from_city_center: number | null
+  status: 'used' | 'not_found' | 'too_far' | 'lookup_failed' | 'over_budget' | 'no_hotels'
 }
 export type HotelOptions = {
   status: string; reason?: string; checkin?: string; checkout?: string; rooms?: number
   hotel_budget?: number; over_budget?: boolean; sandbox?: boolean; picks?: HotelPick[]
+  radius_m?: number; area?: HotelArea
+  unknown_amenities?: string[]; unmet_hard?: string[]; rating_floor_applied?: boolean
+  preferences_used?: boolean; preferences_error?: string
 }

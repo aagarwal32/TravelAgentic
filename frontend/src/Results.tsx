@@ -2,7 +2,7 @@ import { motion } from 'motion/react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { bookingUrl, googleFlightsUrl } from './bookingLinks.ts'
 import { clock, day, duration, money, nextDay } from './format.ts'
-import { recommendedOffer, type FlightOffer, type FlightSlice, type FlightTrends, type HotelPick, type Place, type TripResponse } from './types.ts'
+import { recommendedOffer, type FlightOffer, type FlightOffers, type FlightSlice, type FlightTrends, type HotelOptions, type HotelPick, type Place, type TripResponse } from './types.ts'
 
 const TAG: Record<string, string> = {
   cheapest: 'Cheapest', fastest: 'Fastest', best_balance: 'Best balance',
@@ -33,9 +33,11 @@ export function Results({ trip, activeHotel, onHotelHover, onHotelsInView, onAdd
   // The recommended flight leads, then the rest cheapest first; the budget counts the
   // recommended one, as the hotel budget does
   const shortlist = offers?.status === 'ok' ? offers.shortlist ?? [] : []
-  const recommended = recommendedOffer(shortlist)
+  const recommended = recommendedOffer(offers)
   const flightCost = recommended?.total_amount
-  const flights = recommended ? [recommended, ...shortlist.filter((o) => o !== recommended)].slice(0, 3) : []
+  const ordered = recommended ? [recommended, ...shortlist.filter((o) => o !== recommended)] : []
+  const [allFlights, setAllFlights] = useState(false)
+  const flights = allFlights ? ordered : ordered.slice(0, FLIGHTS_SHOWN)
   let i = 0
 
   // Tell the map when the hotel list scrolls into view (and back out)
@@ -67,15 +69,24 @@ export function Results({ trip, activeHotel, onHotelHover, onHotelsInView, onAdd
       {offers && (
         <motion.section {...rise(i++)} aria-label="Flights" className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <SectionTitle>Flights</SectionTitle>
+          <FlightNotices offers={offers} />
           {flights.length ? flights.map((o) => <FlightCard key={o.offer_id} offer={o} travelers={travelers} drive={trends?.drive_minutes}
-              from={(trip.constraints.origin_place as Place | undefined)?.city} to={to?.city} />)
+              from={(trip.constraints.origin_place as Place | undefined)?.city} to={to?.city} recommended={o === recommended} />)
             : <Empty>{offers.reason ?? 'No flights found for these dates.'}</Empty>}
+          {ordered.length > FLIGHTS_SHOWN && (
+            <button type="button" onClick={() => setAllFlights((all) => !all)}
+              className="justify-self-start rounded-full px-4 py-2 text-sm text-sky-200 transition hover:bg-white/10 hover:text-white">
+              {allFlights ? 'Show fewer flights' : `Show all ${ordered.length} flights`}
+            </button>
+          )}
+          <WhyTheseFlights trends={trends} offers={offers} />
         </motion.section>
       )}
 
       {hotels && (
         <motion.section ref={hotelsRef} {...rise(i++)} aria-label="Hotels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <SectionTitle aside={hotels.sandbox ? 'Sandbox prices' : undefined}>Where to stay</SectionTitle>
+          <HotelNotices hotels={hotels} />
           {picks.length ? picks.map((h) => (
             <HotelCard key={h.hotel_id} hotel={h} href={bookingUrl(h, where, hotels, travelers)}
               active={activeHotel === h.hotel_id} onHover={onHotelHover} />
@@ -141,6 +152,9 @@ function FareInsight({ trends }: { trends: FlightTrends }) {
         <div>
           <p className="text-sm text-slate-300">Typical fare on this route</p>
           <p className="font-mono text-2xl text-white">{money(trends.home?.avg_fare)}<span className="text-sm text-slate-400"> each way</span></p>
+          {trends.home?.limited_history && (
+            <p className="text-xs text-amber-200/80">Few recent fares on this route, so this is a rough guide.</p>
+          )}
         </div>
         {fits != null && (
           <span className={`rounded-full px-3 py-1 text-xs font-medium ${fits ? 'bg-emerald-400/15 text-emerald-300' : 'bg-rose-400/15 text-rose-300'}`}>
@@ -168,14 +182,96 @@ function FareInsight({ trends }: { trends: FlightTrends }) {
 }
 
 const cardLink = 'glass block rounded-3xl p-5 transition focus-visible:outline-none focus-visible:ring-4'
+const FLIGHTS_SHOWN = 3
+const KIND: Record<string, string> = { home: 'Your airports', alternative: 'Cheaper airport', near_miss: 'Near miss', hub: 'Nearby hub' }
+
+const Notice = ({ children, tone = 'amber' }: { children: ReactNode; tone?: 'amber' | 'slate' }) => (
+  <div className={`rounded-2xl border px-4 py-3 text-sm ${tone === 'amber'
+    ? 'border-amber-300/25 bg-amber-300/10 text-amber-100' : 'border-white/10 bg-white/5 text-slate-300'}`}>{children}</div>
+)
+
+// What the flight search couldn't do as asked: the stop limit, airlines it can't see
+function FlightNotices({ offers }: { offers: FlightOffers }) {
+  return <>
+    {offers.stops_relaxed && <Notice>No flights fit your stop limit, so these have the fewest stops found.</Notice>}
+    {offers.coverage?.map((note) => (
+      <Notice key={note.route + note.airline_code}>
+        {note.airline} carries {Math.round(note.market_share * 100)}% of passengers on {note.airports}, but our flight
+        provider doesn’t sell it, so it isn’t below. Check{' '}
+        {note.airline_url && <><a href={note.airline_url} {...external} className="underline hover:text-white">{note.airline}</a> or </>}
+        <a href={note.google_flights_url} {...external} className="underline hover:text-white">Google Flights</a>.
+      </Notice>
+    ))}
+  </>
+}
+
+// The airports trends weighed and every search the agent ran, so the user sees what was tried
+function WhyTheseFlights({ trends, offers }: { trends?: FlightTrends; offers: FlightOffers }) {
+  const options = trends?.status === 'ok' ? trends.options ?? [] : []
+  const searches = offers.searches ?? []
+  if (!options.length && !searches.length) return null
+  return (
+    <details className="glass rounded-2xl p-4 text-sm text-slate-300 [&_summary]:cursor-pointer">
+      <summary className="text-slate-200">How I searched ({searches.length} searches)</summary>
+      {options.length > 0 && (
+        <ul className="mt-3 grid gap-1.5">
+          {options.map((o) => (
+            <li key={o.side + (o.kind ?? '') + o.airports.join()}>
+              <span className="text-slate-100">{KIND[o.kind ?? (o.suggested ? 'alternative' : 'near_miss')]}:</span>{' '}
+              {o.airports[0]} ({o.route}), {Math.round(o.distance_km)} km away
+              {o.avg_fare != null ? `, usually ${money(o.avg_fare)} each way` : ', no recent fare history'}
+              {o.savings_each_way != null && o.savings_each_way > 0 ? ` (${money(o.savings_each_way)} less)` : ''}
+            </li>
+          ))}
+        </ul>
+      )}
+      {searches.length > 0 && (
+        <ol className="mt-3 grid gap-1 font-mono text-xs">
+          {searches.map((q, k) => (
+            <li key={k} className={q.offers ? 'text-slate-300' : 'text-slate-500'}>
+              {q.origin}→{q.destination} {day(q.depart_date)}{q.return_date ? `–${day(q.return_date)}` : ''} · {KIND[q.kind] ?? q.kind} ·{' '}
+              {q.error ? 'failed' : q.offers ? `${q.offers} offers from ${money(q.cheapest_total)}` : 'no flights'}
+            </li>
+          ))}
+        </ol>
+      )}
+    </details>
+  )
+}
+
+const AREA: Record<string, (name: string) => string> = {
+  used: (name) => `Hotels near ${name}; distances are from there.`,
+  not_found: (name) => `Couldn’t find ${name}, so these are near the city center.`,
+  too_far: (name) => `${name} is too far from the destination, so these are near the city center.`,
+  lookup_failed: (name) => `Couldn’t look up ${name} right now, so these are near the city center.`,
+  over_budget: (name) => `Nothing near ${name} fits the budget, so these are near the city center.`,
+  no_hotels: (name) => `No hotels found near ${name}, so these are near the city center.`,
+}
+
+// Where the hotel search looked and what it couldn't match
+function HotelNotices({ hotels }: { hotels: HotelOptions }) {
+  const area = hotels.area
+  const picks = hotels.picks ?? []
+  const fits = picks.filter((p) => p.preference_fit).length
+  return <>
+    {area && <Notice tone={area.status === 'used' ? 'slate' : 'amber'}>{AREA[area.status]?.(area.name ?? area.query)}</Notice>}
+    {hotels.preferences_used && picks.length > 0 && (
+      <Notice tone="slate">{fits ? `${fits} of these fit your hotel wishes (noted on each).` : 'None of these clearly fit your hotel wishes.'}</Notice>
+    )}
+    {hotels.preferences_error && <Notice>Couldn’t check your hotel wishes this time, so these are ranked on price and rating.</Notice>}
+    {!!hotels.unmet_hard?.length && <Notice>No hotel nearby lists {hotels.unmet_hard.join(', ')}.</Notice>}
+    {!!hotels.unknown_amenities?.length && <Notice tone="slate">Couldn’t search for {hotels.unknown_amenities.join(', ')}.</Notice>}
+    {hotels.rating_floor_applied && <Notice tone="slate">Hotels rated below 5 were left out.</Notice>}
+  </>
+}
 const external = { target: '_blank', rel: 'noopener noreferrer' }
 
 // A drive this long is worth pointing out: the flight leaves from or lands somewhere
 // noticeably far from the city (e.g. Fort Lauderdale for Miami)
 const NOTABLE_DRIVE_MIN = 20
 
-function FlightCard({ offer, travelers, drive, from, to }: {
-  offer: FlightOffer; travelers: number; drive?: FlightTrends['drive_minutes']; from?: string; to?: string
+function FlightCard({ offer, travelers, drive, from, to, recommended }: {
+  offer: FlightOffer; travelers: number; drive?: FlightTrends['drive_minutes']; from?: string; to?: string; recommended?: boolean
 }) {
   const [expired] = useState(() => Date.parse(offer.expires_at) < Date.now())
   const tags = offer.tags.filter((t) => TAG[t])
@@ -188,8 +284,9 @@ function FlightCard({ offer, travelers, drive, from, to }: {
     <a href={googleFlightsUrl(offer, travelers)} {...external}
       aria-label={`Book ${offer.outbound.origin} to ${offer.outbound.destination}, ${money(offer.total_amount)}, on Google Flights (opens in a new tab)`}
       className={`${cardLink} group hover:-translate-y-0.5 hover:border-sky-300/50 focus-visible:ring-sky-300/40 ${expired ? 'opacity-50' : ''}`}>
-      {(tags.length > 0 || expired) && (
+      {(tags.length > 0 || expired || recommended) && (
         <div className="mb-3 flex flex-wrap gap-2">
+          {recommended && <span className="rounded-full bg-sky-300 px-2.5 py-0.5 text-[11px] font-semibold text-slate-950">Recommended</span>}
           {tags.map((t) => <span key={t} className="rounded-full bg-sky-300/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-200">{TAG[t]}</span>)}
           {expired && <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] text-slate-300">Price expired</span>}
         </div>
@@ -256,9 +353,12 @@ function HotelCard({ hotel, href, active, onHover }: {
           {hotel.address ? `${hotel.address} · ` : ''}{hotel.distance_km.toFixed(1)} km from center · {money(hotel.per_night)}/night
         </p>
         {hotel.preference_why && <p className="mt-1 text-xs text-sky-200/80">{hotel.preference_why}</p>}
-        {!!hotel.matched_amenities?.length && (
+        {!!(hotel.matched_amenities?.length || hotel.missing_amenities?.length) && (
           <div className="mt-2 flex flex-wrap gap-1">
-            {hotel.matched_amenities.map((a) => <span key={a} className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-slate-200">{a}</span>)}
+            {hotel.matched_amenities?.map((a) => <span key={a} className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-slate-200">{a}</span>)}
+            {hotel.missing_amenities?.map((a) => (
+              <span key={a} className="rounded-full border border-white/10 px-2 py-0.5 text-[10px] text-slate-500 line-through" title={`Doesn't list ${a}`}>{a}</span>
+            ))}
           </div>
         )}
         <span className="mt-2 inline-block text-sm text-amber-200 transition group-hover:text-white">Book on Booking.com <span aria-hidden>↗</span></span>
