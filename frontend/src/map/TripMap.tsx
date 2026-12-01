@@ -11,6 +11,11 @@ export type Scene = {
   highlight?: string | null // label of the hovered choice
   panelWidth: number // width of the left panel, kept clear of the camera's focus
   onChoose?: (label: string) => void // a choice pin was clicked
+  hotels?: { id: string; label: string; coords: LngLat }[] // result hotels with a known position
+  hotelFocus?: boolean // the hotel list is in view: fly in close to the hotels
+  activeHotel?: string | null // hovered hotel, highlighted on the map
+  onHotelHover?: (id: string | null) => void
+  onHotelClick?: (id: string) => void
 }
 
 const FOG = {
@@ -37,7 +42,8 @@ export function TripMap({ scene }: { scene: Scene }) {
   const [held, setHeld] = useState(false) // the user is dragging: pause automatic motion
   const [drawn, setDrawn] = useState(0)
 
-  const { phase, origin, destination, choices, highlight, panelWidth, onChoose } = scene
+  const { phase, origin, destination, choices, highlight, panelWidth, onChoose,
+    hotels, hotelFocus, activeHotel, onHotelHover, onHotelClick } = scene
   const arc = useMemo(() => (origin && destination ? greatCircle(origin, destination) : null), [origin, destination])
   const padding = useMemo(() => {
     const side = window.innerWidth >= 1024 ? panelWidth + 64 : 40
@@ -74,9 +80,15 @@ export function TripMap({ scene }: { scene: Scene }) {
     else if (phase === 'searching' && destination)
       map.flyTo({ center: destination, zoom: 13.2, pitch: 62, bearing: -20, padding, duration: duration * 1.4, essential: true })
     else if (choices?.length) fit(choices.map((c) => c.coords), 20, 6)
+    else if (phase === 'results' && hotelFocus && hotels?.length) {
+      // Close-up of the hotels in 3D; one hotel alone gets a little city around it
+      const lngs = hotels.map((h) => h.coords[0]), lats = hotels.map((h) => h.coords[1])
+      map.fitBounds([[Math.min(...lngs) - 0.004, Math.min(...lats) - 0.004], [Math.max(...lngs) + 0.004, Math.max(...lats) + 0.004]],
+        { padding, pitch: 58, bearing: -18, maxZoom: 15.5, duration, essential: true })
+    }
     else if (origin && destination) fit([origin, destination], phase === 'results' ? 45 : 30, 8)
     else if (origin || destination) map.flyTo({ center: (origin ?? destination)!, zoom: 4.2, pitch: 25, padding, duration, essential: true })
-  }, [loaded, phase, origin, destination, choices, padding])
+  }, [loaded, phase, origin, destination, choices, padding, hotelFocus, hotels])
 
   // Idle: the globe turns slowly. Searching: orbit the destination city.
   useFrames(loaded && !held && phase === 'idle', (dt) => {
@@ -142,6 +154,26 @@ export function TripMap({ scene }: { scene: Scene }) {
             </div>
           </Marker>
         ))}
+        {phase === 'results' && hotels?.map((h, i) => {
+          const active = activeHotel === h.id
+          return (
+            // Hotels come cheapest first: when pins overlap, the cheaper one stays on top
+            <Marker key={h.id} longitude={h.coords[0]} latitude={h.coords[1]} anchor="bottom"
+              style={{ zIndex: active ? hotels.length + 1 : hotels.length - i }}
+              onClick={(e) => { e.originalEvent.stopPropagation(); onHotelClick?.(h.id) }}>
+              <div title={h.label} onMouseEnter={() => onHotelHover?.(h.id)} onMouseLeave={() => onHotelHover?.(null)}
+                className={`flex cursor-pointer flex-col items-center transition duration-300
+                  ${active ? 'scale-125' : activeHotel ? 'opacity-50' : ''}`}>
+                <span className={`rounded-full px-2.5 py-1 font-mono text-xs font-semibold whitespace-nowrap shadow-lg transition
+                  ${active ? 'bg-amber-300 text-slate-950 shadow-amber-300/50' : 'bg-slate-950/80 text-amber-200 ring-1 ring-amber-300/40 backdrop-blur'}`}>
+                  {h.label}
+                </span>
+                <span className={`h-2 w-px ${active ? 'bg-amber-300' : 'bg-amber-300/60'}`} />
+                <span className={`size-2 rounded-full ${active ? 'bg-amber-300 shadow-[0_0_12px_4px_rgba(252,211,77,0.6)]' : 'bg-amber-300/80'}`} />
+              </div>
+            </Marker>
+          )
+        })}
       </MapGL>
     </div>
   )

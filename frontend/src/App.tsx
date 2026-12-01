@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { resumeTrip, startTrip } from './api.ts'
+import { resumeTrip, startTrip, type OnStep } from './api.ts'
 import { BoardingPass } from './BoardingPass.tsx'
 import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts'
 import { geocode, type LngLat } from './map/geo.ts'
@@ -8,6 +8,7 @@ import { TripMap, type Scene } from './map/TripMap.tsx'
 import { QuestionCard } from './QuestionCard.tsx'
 import { Results } from './Results.tsx'
 import { Searching } from './Searching.tsx'
+import { money } from './format.ts'
 import type { Answer, FlightOffer, Option, Place, TripResponse } from './types.ts'
 
 const EXAMPLES = [
@@ -17,6 +18,9 @@ const EXAMPLES = [
 ]
 
 // No CSS filter here: a filter on a parent turns off the glass cards' backdrop blur
+// Agent steps after intake; seeing one means the trip is being planned
+const PLANNING = new Set(['flight_trends', 'flight_search', 'hotel_search'])
+
 const swap = { initial: { opacity: 0, y: 16 }, animate: { opacity: 1, y: 0 },
   exit: { opacity: 0, y: -12 }, transition: { duration: 0.35 } }
 
@@ -38,16 +42,26 @@ export default function App() {
   const [highlight, setHighlight] = useState<string | null>(null)
   const [editing, setEditing] = useState<EditField | null>(null)
   const [editAnswer, setEditAnswer] = useState<Answer | null>(null)
+  const [steps, setSteps] = useState<string[]>([]) // agent steps finished during the current request
+  const [hotelFocus, setHotelFocus] = useState(false)
+  const [activeHotel, setActiveHotel] = useState<string | null>(null)
 
   const pause = trip?.pause ?? null
   const c = trip?.constraints ?? {}
 
-  async function run(call: () => Promise<TripResponse>, isSearch = false) {
+  // isSearch: this answer is known to start planning; otherwise the first planning step
+  // streamed back (e.g. after an edit restates a complete trip) switches to the search view
+  async function run(call: (onStep: OnStep) => Promise<TripResponse>, isSearch = false) {
     setLoading(true)
     setSearching(isSearch)
+    setSteps([])
     setError(null)
+    const onStep: OnStep = (node) => {
+      setSteps((done) => [...done, node])
+      if (PLANNING.has(node)) setSearching(true)
+    }
     try {
-      setTrip(await call())
+      setTrip(await call(onStep))
       setAnswers({})
       setEditing(null)
       setStep((n) => n + 1)
@@ -71,17 +85,17 @@ export default function App() {
     e?.preventDefault()
     if (loading) return
     if (!trip) {
-      if (request.trim()) run(() => startTrip(request.trim()))
+      if (request.trim()) run((onStep) => startTrip(request.trim(), onStep))
     } else if (pause?.type === 'required_question') {
       const a = answers[pause.card.field]
-      if (a) run(() => resumeTrip(trip.id, a))
+      if (a) run((onStep) => resumeTrip(trip.id, a, onStep))
     } else if (pause?.type === 'optional_cards') {
-      run(() => resumeTrip(trip.id, { answers }), true)
+      run((onStep) => resumeTrip(trip.id, { answers }, onStep), true)
     }
   }
 
   function reset() {
-    setTrip(null); setRequest(''); setError(null); setAnswers({}); setEditing(null)
+    setTrip(null); setRequest(''); setError(null); setAnswers({}); setEditing(null); setActiveHotel(null)
   }
 
   // Cycle the hero's example trips
@@ -108,15 +122,32 @@ export default function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const destination = useMemo(() => coords(c.destination_place), [destKey])
   const done = !!trip && !pause
-  const scene: Scene = {
-    phase: !trip ? 'idle' : searching ? 'searching' : done ? 'results' : 'intake',
-    origin, destination, choices, highlight, panelWidth: done ? 500 : 440, onChoose,
-  }
-
   const cheapest = trip?.results.flight_offers?.shortlist?.reduce<FlightOffer | undefined>(
     (best, o) => (!best || o.total_amount < best.total_amount ? o : best), undefined)
+  // Once flights are found, the arc runs between the real airports
+  const airports = trip?.results.flight_offers?.airports
+  const fromAirport = cheapest && airports?.[cheapest.outbound.origin]
+  const toAirport = cheapest && airports?.[cheapest.outbound.destination]
+  const fromKey = fromAirport?.join(), toKey = toAirport?.join()
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- recompute only when the airports change
+  const routeStart = useMemo(() => (done && fromAirport) || origin, [done, fromKey, origin])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const routeEnd = useMemo(() => (done && toAirport) || destination, [done, toKey, destination])
+  const picks = trip?.results.hotel_options?.picks
+  const hotels = useMemo(() => (picks ?? []).flatMap((h) => h.latitude != null && h.longitude != null
+    ? [{ id: h.hotel_id, label: money(h.total_price), coords: [h.longitude, h.latitude] as LngLat }] : []), [picks])
+  function onHotelClick(id: string) {
+    setActiveHotel(id)
+    document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+  const scene: Scene = {
+    phase: !trip ? 'idle' : searching ? 'searching' : done ? 'results' : 'intake',
+    origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: done ? 500 : 440, onChoose,
+    hotels, hotelFocus, activeHotel, onHotelHover: setActiveHotel, onHotelClick,
+  }
+
   // An edit restarts the trip from a sentence restating it (see editTrip.ts)
-  const restart = (next: Record<string, unknown>) => run(() => startTrip(describeTrip(next)))
+  const restart = (next: Record<string, unknown>) => run((onStep) => startTrip(describeTrip(next), onStep))
   function onEdit(field: EditField | 'mode') {
     if (loading) return
     if (field === 'mode') restart({ ...c, mode: c.mode === 'drive' ? 'fly' : 'drive' })
@@ -129,7 +160,7 @@ export default function App() {
   // Clicking a "Which Greenville?" pin picks it, like its button
   function onChoose(label: string) {
     const option = placeCard?.options?.find((o) => o.label === label)
-    if (option && trip && !loading) run(() => resumeTrip(trip.id, { value: option.value }))
+    if (option && trip && !loading) run((onStep) => resumeTrip(trip.id, { value: option.value }, onStep))
   }
   const onHighlight = (o: Option | null) => setHighlight(o?.label ?? null)
   const fly = c.mode !== 'drive'
@@ -204,14 +235,14 @@ export default function App() {
                   </motion.form>
                 ) : searching || (loading && editing) ? (
                   <motion.div key="searching" {...swap}>
-                    <Searching fly={fly} city={(c.destination_place as Place | undefined)?.city} />
+                    <Searching fly={fly} city={(c.destination_place as Place | undefined)?.city} done={steps} />
                   </motion.div>
                 ) : pause?.type === 'required_question' ? (
                   <motion.form key={`q${step}`} {...swap} onSubmit={submit}
                     className={`glass grid gap-5 rounded-3xl p-6 transition ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
                     {pause.error && <ErrorNote>{pause.error}</ErrorNote>}
                     <QuestionCard card={pause.card} onChange={(a) => setAnswer(pause.card.field, a)}
-                      onPick={(a) => !loading && run(() => resumeTrip(trip.id, a))} onHighlight={onHighlight} />
+                      onPick={(a) => !loading && run((onStep) => resumeTrip(trip.id, a, onStep))} onHighlight={onHighlight} />
                     {(pause.card.input !== 'choice' || pause.card.allow_text) && (
                       <PrimaryButton disabled={loading || !answers[pause.card.field]}>{loading ? 'Thinking…' : 'Continue'}</PrimaryButton>
                     )}
@@ -229,7 +260,7 @@ export default function App() {
                     <PrimaryButton disabled={loading}>{Object.keys(answers).length ? 'Plan my trip' : 'Skip and plan my trip'}</PrimaryButton>
                   </motion.form>
                 ) : (
-                  <motion.div key="results" {...swap}><Results trip={trip} /></motion.div>
+                  <motion.div key="results" {...swap}><Results trip={trip} activeHotel={activeHotel} onHotelHover={setActiveHotel} onHotelsInView={setHotelFocus} /></motion.div>
                 )}
               </AnimatePresence>
               {error && <ErrorNote>{error}</ErrorNote>}

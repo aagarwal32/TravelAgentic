@@ -1,5 +1,5 @@
 import { motion } from 'motion/react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { bookingUrl, googleFlightsUrl } from './bookingLinks.ts'
 import { clock, day, duration, money, nextDay } from './format.ts'
 import type { FlightOffer, FlightSlice, FlightTrends, HotelPick, Place, TripResponse } from './types.ts'
@@ -15,16 +15,36 @@ const rise = (i: number) => ({
   transition: { delay: 0.15 + i * 0.12, duration: 0.6, ease: [0.22, 1, 0.36, 1] as const },
 })
 
-export function Results({ trip }: { trip: TripResponse }) {
+type Props = {
+  trip: TripResponse
+  activeHotel?: string | null
+  onHotelHover?: (id: string | null) => void
+  onHotelsInView?: (inView: boolean) => void // drives the map's hotel close-up
+}
+
+export function Results({ trip, activeHotel, onHotelHover, onHotelsInView }: Props) {
   const { flight_trends: trends, flight_offers: offers, hotel_options: hotels } = trip.results
   const to = trip.constraints.destination_place as Place | undefined
   const budget = trip.constraints.budget as number | undefined
-  const flights = dedupe(offers?.status === 'ok' ? offers.shortlist ?? [] : []).slice(0, 3)
+  // The backend already keeps one fare per set of flights (flight_service._flights_key)
+  const flights = (offers?.status === 'ok' ? offers.shortlist ?? [] : []).slice(0, 3)
   const picks = hotels?.status === 'ok' ? hotels.picks ?? [] : []
   const travelers = (trip.constraints.travelers as number | undefined) ?? 1
   const where = to ? `${to.city}, ${to.state}` : ''
   const flightCost = offers?.status === 'ok' ? offers.cheapest_total ?? undefined : undefined
   let i = 0
+
+  // Tell the map when the hotel list scrolls into view (and back out)
+  const hotelsRef = useRef<HTMLElement>(null)
+  const inViewRef = useRef(onHotelsInView)
+  useEffect(() => { inViewRef.current = onHotelsInView })
+  useEffect(() => {
+    const el = hotelsRef.current
+    if (!el) return
+    const io = new IntersectionObserver(([entry]) => inViewRef.current?.(entry.isIntersecting), { threshold: 0.35 })
+    io.observe(el)
+    return () => { io.disconnect(); inViewRef.current?.(false) }
+  }, [])
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
@@ -49,24 +69,17 @@ export function Results({ trip }: { trip: TripResponse }) {
       )}
 
       {hotels && (
-        <motion.section {...rise(i++)} aria-label="Hotels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+        <motion.section ref={hotelsRef} {...rise(i++)} aria-label="Hotels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <SectionTitle aside={hotels.sandbox ? 'Sandbox prices' : undefined}>Where to stay</SectionTitle>
-          {picks.length ? picks.map((h) => <HotelCard key={h.hotel_id} hotel={h} href={bookingUrl(h, where, hotels, travelers)} />)
+          {picks.length ? picks.map((h) => (
+            <HotelCard key={h.hotel_id} hotel={h} href={bookingUrl(h, where, hotels, travelers)}
+              active={activeHotel === h.hotel_id} onHover={onHotelHover} />
+          ))
             : <Empty>{hotels.reason ?? 'No hotels fit this budget.'}</Empty>}
         </motion.section>
       )}
     </div>
   )
-}
-
-// The shortlist can hold the same price, route and times more than once (fare brands);
-// show each itinerary once.
-function dedupe(list: FlightOffer[]) {
-  const seen = new Set<string>()
-  return list.filter((o) => {
-    const k = [o.total_amount, o.outbound.depart_at, o.inbound?.depart_at, o.outbound.carriers.join()].join('|')
-    return !seen.has(k) && seen.add(k)
-  })
 }
 
 function SectionTitle({ children, aside }: { children: ReactNode; aside?: string }) {
@@ -198,17 +211,25 @@ function Leg({ slice }: { slice: FlightSlice }) {
   )
 }
 
-function HotelCard({ hotel, href }: { hotel: HotelPick; href: string }) {
+function HotelCard({ hotel, href, active, onHover }: {
+  hotel: HotelPick; href: string; active: boolean; onHover?: (id: string | null) => void
+}) {
   return (
-    <a href={href} {...external} aria-label={`Book ${hotel.name ?? 'this hotel'}, ${money(hotel.total_price)} total, on Booking.com (opens in a new tab)`}
-      className={`${cardLink} group flex gap-4 hover:-translate-y-0.5 hover:border-amber-300/50 focus-visible:ring-amber-300/40`}>
+    <a id={`hotel-${hotel.hotel_id}`} href={href} {...external}
+      aria-label={`Book ${hotel.name ?? 'this hotel'}, ${money(hotel.total_price)} total, on Booking.com (opens in a new tab)`}
+      onMouseEnter={() => onHover?.(hotel.hotel_id)} onMouseLeave={() => onHover?.(null)}
+      onFocus={() => onHover?.(hotel.hotel_id)} onBlur={() => onHover?.(null)}
+      className={`${cardLink} group flex scroll-mt-24 gap-4 hover:-translate-y-0.5 hover:border-amber-300/50 focus-visible:ring-amber-300/40
+        ${active ? 'outline-2 outline-amber-300/70' : ''}`}>
       <div className="grid size-14 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-300/30 to-fuchsia-400/20 font-mono text-lg font-bold text-amber-200">
         {hotel.rating != null ? hotel.rating.toFixed(1) : '—'}
       </div>
       <div className="min-w-0 flex-1">
         <span className="text-[11px] font-semibold tracking-wider text-amber-200/80 uppercase">{ROLE[hotel.role]}</span>
         <h4 className="line-clamp-2 font-medium text-white">{hotel.name ?? 'Hotel'}</h4>
-        <p className="text-xs text-slate-400">{hotel.distance_km.toFixed(1)} km from center · {money(hotel.per_night)}/night</p>
+        <p className="text-xs text-slate-400">
+          {hotel.address ? `${hotel.address} · ` : ''}{hotel.distance_km.toFixed(1)} km from center · {money(hotel.per_night)}/night
+        </p>
         {hotel.preference_why && <p className="mt-1 text-xs text-sky-200/80">{hotel.preference_why}</p>}
         {!!hotel.matched_amenities?.length && (
           <div className="mt-2 flex flex-wrap gap-1">

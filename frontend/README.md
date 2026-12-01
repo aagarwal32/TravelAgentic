@@ -29,7 +29,9 @@ Restart `npm run dev` after changing it. In dev, Vite proxies `/api` to
 | `POST /api/trips` | `{ "text": "..." }` |
 | `POST /api/trips/{id}/resume` | `{ "resume": { "value": ... } \| { "text": "..." } \| { "answers": {...} } }` |
 
-Both return `{ id, pause, constraints, results, message }`; see `src/types.ts`.
+Both return `{ id, pause, constraints, results, message }`; see `src/types.ts`. The app
+calls them with `?stream=true`, which sends `{"node": ...}` lines as each agent step
+finishes, then `{"trip": ...}`; the search panel ticks off steps from these.
 
 ## Checks
 

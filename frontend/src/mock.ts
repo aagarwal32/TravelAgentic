@@ -92,7 +92,7 @@ export async function startTrip(_text: string): Promise<TripResponse> {
   return respond(id)
 }
 
-export async function resumeTrip(id: string, resume: unknown): Promise<TripResponse> {
+export async function resumeTrip(id: string, resume: unknown, onStep?: (node: string) => void): Promise<TripResponse> {
   await wait()
   const t = trips.get(id)
   if (!t) throw new Error('Trip not found. Start over.')
@@ -106,6 +106,10 @@ export async function resumeTrip(id: string, resume: unknown): Promise<TripRespo
     const answers = (resume as { answers?: Record<string, Answer> }).answers ?? {}
     for (const cd of before.cards) if (answers[cd.field] && accepts(cd, answers[cd.field])) save(t.c, cd.field, answers[cd.field])
     t.optionalAsked = true // unanswered optional cards count as skipped
+    // The planning steps, in the order the real graph streams them
+    const steps = t.c.mode === 'drive' ? ['extract', 'hotel_search', 'planning']
+      : ['extract', 'flight_trends', 'flight_search', 'hotel_search', 'planning']
+    for (const step of steps) { await wait(); onStep?.(step) }
   }
   return respond(id)
 }
@@ -115,15 +119,17 @@ function results(c: Record<string, unknown>): TripResponse['results'] {
   const hotel_options = {
     status: 'ok', checkin: '2027-03-12', checkout: '2027-03-15', rooms: 1, hotel_budget: 900, over_budget: false,
     picks: [
-      { role: 'cheapest' as const, hotel_id: 'lp1', name: 'Downtown Inn', total_price: 312.4, per_night: 104.13, rating: 7.9, distance_km: 1.2 },
-      { role: 'better_value' as const, hotel_id: 'lp2', name: 'Riverside Hotel', total_price: 389, per_night: 129.67, rating: 8.8, distance_km: 0.6 },
+      { role: 'cheapest' as const, hotel_id: 'lp1', name: 'Downtown Inn', total_price: 312.4, per_night: 104.13, rating: 7.9, distance_km: 1.2,
+        latitude: 34.846, longitude: -82.398, address: '1 Main St' },
+      { role: 'better_value' as const, hotel_id: 'lp2', name: 'Riverside Hotel', total_price: 389, per_night: 129.67, rating: 8.8, distance_km: 0.6,
+        latitude: 34.852, longitude: -82.404, address: '2 River St' },
     ],
   }
   if (c.mode === 'drive') return { hotel_options }
   return {
     flight_trends: { status: 'ok', home: { route: 'Chicago, IL → Greenville, SC', avg_fare: 182.5, has_data: true },
       budget_check: { typical_trip_total: 365, fits: true } },
-    flight_offers: { status: 'ok', cheapest_total: 248.3, shortlist: [{
+    flight_offers: { status: 'ok', cheapest_total: 248.3, airports: { ORD: [-87.9, 41.98], GSP: [-82.22, 34.9] }, shortlist: [{
       offer_id: 'off_sample', total_amount: 248.3, per_person: 248.3, currency: 'USD', expires_at: '2027-03-01T12:30:00Z',
       from_alternative_airport: false, tags: ['cheapest'],
       outbound: { origin: 'ORD', destination: 'GSP', depart_at: '2027-03-12T08:05:00', arrive_at: '2027-03-12T11:02:00',

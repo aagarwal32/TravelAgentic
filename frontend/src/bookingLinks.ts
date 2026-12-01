@@ -12,9 +12,9 @@ export function googleFlightsUrl(offer: FlightOffer, travelers = 1): string {
 
 export function bookingUrl(hotel: { name: string | null }, where: string,
   stay: { checkin?: string; checkout?: string; rooms?: number }, travelers = 1): string {
-  // Hotel name alone: Booking.com finds "Austin Marriott Downtown" but returns nothing for
-  // "Austin Marriott Downtown, Austin, TX". The city is only a fallback for unnamed hotels.
-  // shortcut: a chain name used in many cities may open a list; pass LiteAPI's address once the backend returns it.
+  // Hotel name alone: Booking.com finds "Austin Marriott Downtown" but returns nothing when
+  // the city or street address is appended (both tried). LiteAPI names usually include the
+  // area ("Hampton Inn & Suites Nashville Downtown"); the city is only a fallback.
   const params = new URLSearchParams({ ss: hotel.name || where })
   if (stay.checkin) params.set('checkin', stay.checkin)
   if (stay.checkout) params.set('checkout', stay.checkout)

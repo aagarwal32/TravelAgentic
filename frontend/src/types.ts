@@ -43,7 +43,10 @@ export type FlightOffer = {
   offer_id: string; total_amount: number; per_person: number; currency: string; expires_at: string
   from_alternative_airport: boolean; tags: string[]; outbound: FlightSlice; inbound: FlightSlice | null
 }
-export type FlightOffers = { status: string; reason?: string; cheapest_total?: number | null; shortlist?: FlightOffer[] }
+export type FlightOffers = {
+  status: string; reason?: string; cheapest_total?: number | null; shortlist?: FlightOffer[]
+  airports?: Record<string, [number, number]> // IATA -> [lon, lat]
+}
 
 export type FlightTrends = {
   status: string; reason?: string
@@ -56,6 +59,7 @@ export type HotelPick = {
   role: 'cheapest' | 'better_value' | 'upscale'; hotel_id: string; name: string | null
   total_price: number; per_night: number; rating: number | null; distance_km: number
   matched_amenities?: string[]; preference_fit?: 'good' | 'partial'; preference_why?: string
+  latitude?: number; longitude?: number; address?: string
 }
 export type HotelOptions = {
   status: string; reason?: string; checkin?: string; checkout?: string; rooms?: number
