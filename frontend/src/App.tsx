@@ -1,0 +1,257 @@
+import { AnimatePresence, motion } from 'motion/react'
+import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { resumeTrip, startTrip } from './api.ts'
+import { BoardingPass } from './BoardingPass.tsx'
+import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts'
+import { geocode, type LngLat } from './map/geo.ts'
+import { TripMap, type Scene } from './map/TripMap.tsx'
+import { QuestionCard } from './QuestionCard.tsx'
+import { Results } from './Results.tsx'
+import { Searching } from './Searching.tsx'
+import type { Answer, FlightOffer, Option, Place, TripResponse } from './types.ts'
+
+const EXAMPLES = [
+  'Fly from Chicago to Austin, Feb 12–16 2027, 1 person, $1500',
+  'Round-trip drive from Atlanta to Nashville, Jan 15–18 2027, 2 people, $1200',
+  'Seattle to Greenville sometime in March',
+]
+
+// No CSS filter here: a filter on a parent turns off the glass cards' backdrop blur
+const swap = { initial: { opacity: 0, y: 16 }, animate: { opacity: 1, y: 0 },
+  exit: { opacity: 0, y: -12 }, transition: { duration: 0.35 } }
+
+const coords = (p: unknown): LngLat | undefined => {
+  const place = p as Place | null | undefined
+  return place ? [place.longitude, place.latitude] : undefined
+}
+
+export default function App() {
+  const [trip, setTrip] = useState<TripResponse | null>(null)
+  const [request, setRequest] = useState('')
+  const [answers, setAnswers] = useState<Record<string, Answer>>({})
+  const [loading, setLoading] = useState(false)
+  const [searching, setSearching] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [step, setStep] = useState(0) // remounts cards on every response, even a repeated card
+  const [example, setExample] = useState(0)
+  const [found, setFound] = useState<{ card: unknown; list: NonNullable<Scene['choices']> }>()
+  const [highlight, setHighlight] = useState<string | null>(null)
+  const [editing, setEditing] = useState<EditField | null>(null)
+  const [editAnswer, setEditAnswer] = useState<Answer | null>(null)
+
+  const pause = trip?.pause ?? null
+  const c = trip?.constraints ?? {}
+
+  async function run(call: () => Promise<TripResponse>, isSearch = false) {
+    setLoading(true)
+    setSearching(isSearch)
+    setError(null)
+    try {
+      setTrip(await call())
+      setAnswers({})
+      setEditing(null)
+      setStep((n) => n + 1)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong.')
+    } finally {
+      setLoading(false)
+      setSearching(false)
+    }
+  }
+
+  const setAnswer = (field: string, a: Answer | null) =>
+    setAnswers((prev) => {
+      const next = { ...prev }
+      if (a) next[field] = a
+      else delete next[field]
+      return next
+    })
+
+  function submit(e?: FormEvent) {
+    e?.preventDefault()
+    if (loading) return
+    if (!trip) {
+      if (request.trim()) run(() => startTrip(request.trim()))
+    } else if (pause?.type === 'required_question') {
+      const a = answers[pause.card.field]
+      if (a) run(() => resumeTrip(trip.id, a))
+    } else if (pause?.type === 'optional_cards') {
+      run(() => resumeTrip(trip.id, { answers }), true)
+    }
+  }
+
+  function reset() {
+    setTrip(null); setRequest(''); setError(null); setAnswers({}); setEditing(null)
+  }
+
+  // Cycle the hero's example trips
+  useEffect(() => {
+    if (trip) return
+    const id = setInterval(() => setExample((n) => (n + 1) % EXAMPLES.length), 3500)
+    return () => clearInterval(id)
+  }, [trip])
+
+  // "Which Greenville?": look up each option so the map can pin them
+  const placeCard = pause?.type === 'required_question' && pause.card.field.endsWith('_place') ? pause.card : null
+  useEffect(() => {
+    if (!placeCard?.options?.length) return
+    let live = true
+    Promise.all(placeCard.options.map((o) => geocode(o.label).then((p) => (p ? { label: o.label, coords: p } : null))))
+      .then((list) => { if (live) setFound({ card: placeCard, list: list.filter((f) => f !== null) }) })
+    return () => { live = false }
+  }, [placeCard])
+  const choices = placeCard && found?.card === placeCard ? found.list : undefined
+
+  const originKey = (c.origin_place as Place | null)?.id, destKey = (c.destination_place as Place | null)?.id
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- recompute only when the place changes
+  const origin = useMemo(() => coords(c.origin_place), [originKey])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const destination = useMemo(() => coords(c.destination_place), [destKey])
+  const done = !!trip && !pause
+  const scene: Scene = {
+    phase: !trip ? 'idle' : searching ? 'searching' : done ? 'results' : 'intake',
+    origin, destination, choices, highlight, panelWidth: done ? 500 : 440, onChoose,
+  }
+
+  const cheapest = trip?.results.flight_offers?.shortlist?.reduce<FlightOffer | undefined>(
+    (best, o) => (!best || o.total_amount < best.total_amount ? o : best), undefined)
+  // An edit restarts the trip from a sentence restating it (see editTrip.ts)
+  const restart = (next: Record<string, unknown>) => run(() => startTrip(describeTrip(next)))
+  function onEdit(field: EditField | 'mode') {
+    if (loading) return
+    if (field === 'mode') restart({ ...c, mode: c.mode === 'drive' ? 'fly' : 'drive' })
+    else { setEditing(field); setEditAnswer(null) }
+  }
+  function saveEdit(e: FormEvent) {
+    e.preventDefault()
+    if (editing && editAnswer) restart(applyEdit(c, editing, editAnswer))
+  }
+  // Clicking a "Which Greenville?" pin picks it, like its button
+  function onChoose(label: string) {
+    const option = placeCard?.options?.find((o) => o.label === label)
+    if (option && trip && !loading) run(() => resumeTrip(trip.id, { value: option.value }))
+  }
+  const onHighlight = (o: Option | null) => setHighlight(o?.label ?? null)
+  const fly = c.mode !== 'drive'
+
+  return (
+    <div className="min-h-dvh overflow-hidden bg-[#03040c] font-sans text-slate-100 antialiased">
+      <TripMap scene={scene} />
+      {/* Shade under the panel so text stays readable over bright city lights */}
+      <div aria-hidden className={`pointer-events-none fixed inset-0 transition-opacity duration-700
+        bg-[radial-gradient(ellipse_at_center,transparent_40%,rgba(3,4,12,0.85)_100%)]
+        ${trip ? 'lg:bg-[linear-gradient(90deg,rgba(3,4,12,0.85)_0%,rgba(3,4,12,0.35)_38%,transparent_60%)]' : ''}`} />
+      {/* Hero: fade the globe out behind the headline and prompt */}
+      <div aria-hidden className={`pointer-events-none fixed inset-x-0 bottom-0 h-[70vh] bg-gradient-to-t from-[#03040c] via-[#03040c]/85 to-transparent
+        transition-opacity duration-700 ${trip ? 'opacity-0' : 'opacity-100'}`} />
+
+      <header className="fixed inset-x-0 top-0 z-20 flex items-center justify-between px-6 py-5">
+        <button type="button" onClick={reset} className="flex items-center gap-2 text-sm font-semibold tracking-wide text-white">
+          <span className="grid size-7 place-items-center rounded-full bg-sky-300 text-slate-950 shadow-[0_0_20px_rgba(56,189,248,0.6)]">✈</span>
+          travelagentic
+        </button>
+        {trip && (
+          <button type="button" onClick={reset} disabled={loading}
+            className="glass rounded-full px-4 py-2 text-sm text-slate-200 transition hover:text-white disabled:opacity-50">
+            New trip
+          </button>
+        )}
+      </header>
+
+      <AnimatePresence mode="wait">
+        {!trip ? (
+          <motion.main key="hero" {...swap} className="relative z-10 flex min-h-dvh flex-col items-center justify-end px-4 pb-[12vh] text-center">
+            <p className="mb-3 text-[11px] font-semibold tracking-[0.35em] text-sky-200/80 uppercase">Your AI travel agent</p>
+            <h1 className="font-display text-6xl leading-[0.95] text-white drop-shadow-[0_4px_30px_rgba(0,0,0,0.6)] sm:text-8xl">
+              Where to <em className="text-sky-200">next?</em>
+            </h1>
+            <p className="mt-4 max-w-md text-slate-300">Describe a trip in your own words. I'll find flights, fares and hotels that fit your budget.</p>
+            <form onSubmit={submit} className="glass mt-8 flex w-full max-w-2xl items-end gap-2 rounded-[28px] p-2 pl-5">
+              <label className="sr-only" htmlFor="trip">Describe your trip</label>
+              <textarea id="trip" rows={1} value={request} autoFocus placeholder={EXAMPLES[example]}
+                onChange={(e) => setRequest(e.target.value)}
+                onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey) submit(e as unknown as FormEvent) }}
+                className="max-h-40 min-h-12 flex-1 resize-none bg-transparent py-3 text-left text-lg text-white outline-none placeholder:text-slate-400 [field-sizing:content]" />
+              <PrimaryButton disabled={!request.trim() || loading}>{loading ? 'Thinking…' : 'Plan trip'}</PrimaryButton>
+            </form>
+            <div className="mt-4 flex max-w-2xl flex-wrap justify-center gap-2">
+              {EXAMPLES.map((ex) => (
+                <button key={ex} type="button" onClick={() => setRequest(ex)}
+                  className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-300 backdrop-blur transition hover:border-sky-300/50 hover:text-white">
+                  {ex}
+                </button>
+              ))}
+            </div>
+            {error && <ErrorNote>{error}</ErrorNote>}
+          </motion.main>
+        ) : (
+          <motion.main key="panel" {...swap}
+            className={`fixed inset-x-3 bottom-3 z-10 max-h-[62dvh] overflow-y-auto rounded-3xl [scrollbar-width:none]
+              lg:inset-x-auto lg:top-20 lg:bottom-6 lg:left-6 lg:max-h-none lg:rounded-none ${done ? 'lg:w-[500px]' : 'lg:w-[440px]'}`}>
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-4 pb-6">
+              <BoardingPass c={c} flight={cheapest} onEdit={loading ? undefined : onEdit} />
+              <AnimatePresence mode="wait">
+                {editing && !loading ? (
+                  <motion.form key={`edit-${editing}`} {...swap} onSubmit={saveEdit} className="glass grid gap-5 rounded-3xl p-6">
+                    <p className="-mb-3 text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Change your trip</p>
+                    <QuestionCard card={editCard(editing, c)} onChange={setEditAnswer} />
+                    <p className="text-xs text-slate-400">{done ? 'I’ll search again with the new details.' : 'I’ll pick up where we left off with the new details.'}</p>
+                    <div className="flex gap-2">
+                      <PrimaryButton disabled={!editAnswer}>Update trip</PrimaryButton>
+                      <button type="button" onClick={() => setEditing(null)}
+                        className="rounded-full px-5 py-3 text-sm text-slate-300 transition hover:bg-white/10 hover:text-white">Cancel</button>
+                    </div>
+                  </motion.form>
+                ) : searching || (loading && editing) ? (
+                  <motion.div key="searching" {...swap}>
+                    <Searching fly={fly} city={(c.destination_place as Place | undefined)?.city} />
+                  </motion.div>
+                ) : pause?.type === 'required_question' ? (
+                  <motion.form key={`q${step}`} {...swap} onSubmit={submit}
+                    className={`glass grid gap-5 rounded-3xl p-6 transition ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
+                    {pause.error && <ErrorNote>{pause.error}</ErrorNote>}
+                    <QuestionCard card={pause.card} onChange={(a) => setAnswer(pause.card.field, a)}
+                      onPick={(a) => !loading && run(() => resumeTrip(trip.id, a))} onHighlight={onHighlight} />
+                    {(pause.card.input !== 'choice' || pause.card.allow_text) && (
+                      <PrimaryButton disabled={loading || !answers[pause.card.field]}>{loading ? 'Thinking…' : 'Continue'}</PrimaryButton>
+                    )}
+                  </motion.form>
+                ) : pause?.type === 'optional_cards' ? (
+                  <motion.form key={`o${step}`} {...swap} onSubmit={submit} className="glass grid gap-6 rounded-3xl p-6">
+                    <div>
+                      <p className="text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Optional</p>
+                      <h2 className="font-display text-3xl text-white">Anything else?</h2>
+                      <p className="text-sm text-slate-400">Answer what matters to you. Skip the rest.</p>
+                    </div>
+                    {pause.cards.map((card) => (
+                      <QuestionCard key={`${step}-${card.field}`} card={card} compact onChange={(a) => setAnswer(card.field, a)} />
+                    ))}
+                    <PrimaryButton disabled={loading}>{Object.keys(answers).length ? 'Plan my trip' : 'Skip and plan my trip'}</PrimaryButton>
+                  </motion.form>
+                ) : (
+                  <motion.div key="results" {...swap}><Results trip={trip} /></motion.div>
+                )}
+              </AnimatePresence>
+              {error && <ErrorNote>{error}</ErrorNote>}
+            </div>
+          </motion.main>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+function PrimaryButton({ children, disabled }: { children: ReactNode; disabled?: boolean }) {
+  return (
+    <button type="submit" disabled={disabled}
+      className="rounded-full bg-sky-300 px-6 py-3 font-semibold text-slate-950 shadow-[0_0_30px_rgba(56,189,248,0.45)] transition
+        hover:bg-sky-200 hover:shadow-[0_0_40px_rgba(56,189,248,0.7)] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/40
+        disabled:cursor-not-allowed disabled:bg-white/15 disabled:text-slate-400 disabled:shadow-none">
+      {children}
+    </button>
+  )
+}
+
+function ErrorNote({ children }: { children: ReactNode }) {
+  return <p role="alert" className="mt-3 rounded-2xl border border-rose-400/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">{children}</p>
+}

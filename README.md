@@ -156,7 +156,9 @@ python scripts/download_datasets.py   # if new datasets were added
 
 ## Frontend
 
-_Coming soon._
+A Vite + React app in `frontend/`. Run `cd frontend && npm install && npm run dev`,
+then open http://localhost:5173. It uses a mock backend for now; see
+[frontend/README.md](frontend/README.md).
 
 ## Docs
 
