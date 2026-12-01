@@ -43,6 +43,12 @@ export type FlightOffer = {
   offer_id: string; total_amount: number; per_person: number; currency: string; expires_at: string
   from_alternative_airport: boolean; tags: string[]; outbound: FlightSlice; inbound: FlightSlice | null
 }
+// The flight the trip would book: the backend's door-to-door "best_balance" pick, else the
+// cheapest. Matches hotel_search.recommended_offer, which sets the hotel dates and budget.
+export const recommendedOffer = (shortlist?: FlightOffer[]) =>
+  shortlist?.find((o) => o.tags.includes('best_balance'))
+  ?? shortlist?.reduce<FlightOffer | undefined>((best, o) => (!best || o.total_amount < best.total_amount ? o : best), undefined)
+
 export type FlightOffers = {
   status: string; reason?: string; cheapest_total?: number | null; shortlist?: FlightOffer[]
   airports?: Record<string, [number, number]> // IATA -> [lon, lat]

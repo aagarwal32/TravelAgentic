@@ -359,7 +359,7 @@ class FlightOffers(TypedDict):
     searches_made: NotRequired[int]          # guarded search attempts, including failed/blocked calls
     searches: NotRequired[list[FlightSearchLog]]   # one entry per attempt, in search order
     fetched_at: NotRequired[str]
-    cheapest_total: NotRequired[Optional[float]]   # hotel_search subtracts it from the budget
+    cheapest_total: NotRequired[Optional[float]]   # cheapest shortlisted total, for display
     shortlist: NotRequired[list[FlightOffer]]      # up to 20, chosen in code; every searched
                                                    # airport pair keeps its cheapest offer
     # Duffel is searched with no stop limit. With max_connections set, the shortlist keeps

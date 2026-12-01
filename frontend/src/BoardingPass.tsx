@@ -5,7 +5,7 @@ import type { EditField } from './editTrip.ts'
 import type { FlightOffer, Place } from './types.ts'
 
 // The trip so far, as a boarding pass that fills in while the agent learns each detail.
-// `flight` is the cheapest offer, once results are in.
+// `flight` is the recommended offer, once results are in.
 // With onEdit set, each field is a button that opens its editor; the plane/car toggles the mode.
 export function BoardingPass({ c, flight, onEdit }: {
   c: Record<string, unknown>; flight?: FlightOffer; onEdit?: (field: EditField | 'mode') => void

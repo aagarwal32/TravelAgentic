@@ -56,19 +56,32 @@ WHY_MAX_CHARS = 120
 EARLY_ARRIVAL_HOUR = 6
 
 
+def recommended_offer(offers: Optional[FlightOffers]) -> Optional[dict]:
+    """The flight the trip would book: flight_search's "best_balance" pick, else the cheapest.
+
+    best_balance ranks door to door (price, time, stops, layovers and the drive to each
+    airport), so a slightly cheaper fare into an airport hours away (IAH for Austin)
+    doesn't decide the hotel dates and budget.
+    """
+    shortlist = (offers or {}).get("shortlist") or []
+    if not offers or offers.get("status") != "ok" or not shortlist:
+        return None
+    return next((offer for offer in shortlist if "best_balance" in offer.get("tags", [])),
+                min(shortlist, key=lambda offer: offer["total_amount"]))
+
+
 def _flight_stay(offers: FlightOffers) -> Optional[tuple[date, Optional[date]]]:
-    """Check-in = the cheapest shortlisted flight's arrival day; check-out = its return departure day.
+    """Check-in = the recommended flight's arrival day; check-out = its return departure day.
 
     A flight landing before EARLY_ARRIVAL_HOUR (local time) checks in the day before, so
     someone landing at 1 a.m. already has a room for that night.
     """
-    shortlist = offers.get("shortlist") or []
-    if offers.get("status") != "ok" or not shortlist:
+    flight = recommended_offer(offers)
+    if flight is None:
         return None
-    cheapest = min(shortlist, key=lambda offer: offer["total_amount"])
-    arrival = datetime.fromisoformat(cheapest["outbound"]["arrive_at"])
+    arrival = datetime.fromisoformat(flight["outbound"]["arrive_at"])
     checkin = arrival.date() - timedelta(days=1 if arrival.hour < EARLY_ARRIVAL_HOUR else 0)
-    inbound = cheapest.get("inbound")
+    inbound = flight.get("inbound")
     return checkin, date.fromisoformat(inbound["depart_at"][:10]) if inbound else None
 
 
@@ -118,12 +131,11 @@ def room_count(travelers: int) -> int:
 
 
 def hotel_budget(state: TripState) -> float:
-    """The trip budget minus the cheapest flight, if flights found offers; never below 0."""
+    """The trip budget minus the recommended flight, if flights found offers; never below 0."""
     budget = TripConstraints(**state["constraints"]).budget or 0.0
-    offers = state.get("flight_offers")
-    cheapest = offers.get("cheapest_total") if offers and offers["status"] == "ok" else None
-    if cheapest is not None:
-        budget -= cheapest
+    flight = recommended_offer(state.get("flight_offers"))
+    if flight is not None:
+        budget -= flight["total_amount"]
     return round(max(budget, 0.0), 2)
 
 

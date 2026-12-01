@@ -9,7 +9,7 @@ import { QuestionCard } from './QuestionCard.tsx'
 import { Results } from './Results.tsx'
 import { Searching } from './Searching.tsx'
 import { money } from './format.ts'
-import type { Answer, FlightOffer, Option, Place, TripResponse } from './types.ts'
+import { recommendedOffer, type Answer, type Option, type Place, type TripResponse } from './types.ts'
 
 const EXAMPLES = [
   'Fly from Chicago to Austin, Feb 12–16 2027, 1 person, $1500',
@@ -122,12 +122,11 @@ export default function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const destination = useMemo(() => coords(c.destination_place), [destKey])
   const done = !!trip && !pause
-  const cheapest = trip?.results.flight_offers?.shortlist?.reduce<FlightOffer | undefined>(
-    (best, o) => (!best || o.total_amount < best.total_amount ? o : best), undefined)
+  const flight = recommendedOffer(trip?.results.flight_offers?.shortlist)
   // Once flights are found, the arc runs between the real airports
   const airports = trip?.results.flight_offers?.airports
-  const fromAirport = cheapest && airports?.[cheapest.outbound.origin]
-  const toAirport = cheapest && airports?.[cheapest.outbound.destination]
+  const fromAirport = flight && airports?.[flight.outbound.origin]
+  const toAirport = flight && airports?.[flight.outbound.destination]
   const fromKey = fromAirport?.join(), toKey = toAirport?.join()
   // eslint-disable-next-line react-hooks/exhaustive-deps -- recompute only when the airports change
   const routeStart = useMemo(() => (done && fromAirport) || origin, [done, fromKey, origin])
@@ -141,7 +140,7 @@ export default function App() {
   // airport is more than a few km away, labelled with the backend's drive estimate.
   const drive = trip?.results.flight_trends?.drive_minutes
   const groundLegs = useMemo(() => {
-    if (!done || !cheapest) return []
+    if (!done || !flight) return []
     const stay: LngLat | undefined = hotels.length
       ? [hotels.reduce((sum, h) => sum + h.coords[0], 0) / hotels.length, hotels.reduce((sum, h) => sum + h.coords[1], 0) / hotels.length]
       : destination
@@ -150,11 +149,11 @@ export default function App() {
       if (from && to && km(from, to) > 3)
         legs.push({ from, to, arrive, label: minutes != null ? `≈ ${Math.round(minutes)} min drive` : 'Drive' })
     }
-    add(origin, fromAirport, drive?.origin?.[cheapest.outbound.origin], false)
-    add(toAirport, stay, drive?.destination?.[cheapest.outbound.destination], true)
+    add(origin, fromAirport, drive?.origin?.[flight.outbound.origin], false)
+    add(toAirport, stay, drive?.destination?.[flight.outbound.destination], true)
     return legs
   // eslint-disable-next-line react-hooks/exhaustive-deps -- airports compared by value
-  }, [done, cheapest?.offer_id, hotels, origin, destination, fromKey, toKey, drive])
+  }, [done, flight?.offer_id, hotels, origin, destination, fromKey, toKey, drive])
   function onHotelClick(id: string) {
     setActiveHotel(id)
     document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -239,7 +238,7 @@ export default function App() {
             className={`fixed inset-x-3 bottom-3 z-10 max-h-[62dvh] overflow-y-auto rounded-3xl [scrollbar-width:none]
               lg:inset-x-auto lg:top-20 lg:bottom-6 lg:left-6 lg:max-h-none lg:rounded-none ${done ? 'lg:w-[500px]' : 'lg:w-[440px]'}`}>
             <div className="grid grid-cols-[minmax(0,1fr)] gap-4 pb-6">
-              <BoardingPass c={c} flight={cheapest} onEdit={loading ? undefined : onEdit} />
+              <BoardingPass c={c} flight={flight} onEdit={loading ? undefined : onEdit} />
               <AnimatePresence mode="wait">
                 {editing && !loading ? (
                   <motion.form key={`edit-${editing}`} {...swap} onSubmit={saveEdit} className="glass grid gap-5 rounded-3xl p-6">

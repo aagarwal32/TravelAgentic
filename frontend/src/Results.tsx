@@ -2,11 +2,11 @@ import { motion } from 'motion/react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { bookingUrl, googleFlightsUrl } from './bookingLinks.ts'
 import { clock, day, duration, money, nextDay } from './format.ts'
-import type { FlightOffer, FlightSlice, FlightTrends, HotelPick, Place, TripResponse } from './types.ts'
+import { recommendedOffer, type FlightOffer, type FlightSlice, type FlightTrends, type HotelPick, type Place, type TripResponse } from './types.ts'
 
 const TAG: Record<string, string> = {
   cheapest: 'Cheapest', fastest: 'Fastest', best_balance: 'Best balance',
-  alternative_airport: 'Nearby airport', home_airport: 'Your airport',
+  alternative_airport: 'Other airport', home_airport: 'Your airport',
 }
 const ROLE: Record<HotelPick['role'], string> = { cheapest: 'Best price', better_value: 'Best value', upscale: 'Treat yourself' }
 
@@ -27,12 +27,15 @@ export function Results({ trip, activeHotel, onHotelHover, onHotelsInView, onAdd
   const { flight_trends: trends, flight_offers: offers, hotel_options: hotels } = trip.results
   const to = trip.constraints.destination_place as Place | undefined
   const budget = trip.constraints.budget as number | undefined
-  // The backend already keeps one fare per set of flights (flight_service._flights_key)
-  const flights = (offers?.status === 'ok' ? offers.shortlist ?? [] : []).slice(0, 3)
   const picks = hotels?.status === 'ok' ? hotels.picks ?? [] : []
   const travelers = (trip.constraints.travelers as number | undefined) ?? 1
   const where = to ? `${to.city}, ${to.state}` : ''
-  const flightCost = offers?.status === 'ok' ? offers.cheapest_total ?? undefined : undefined
+  // The recommended flight leads, then the rest cheapest first; the budget counts the
+  // recommended one, as the hotel budget does
+  const shortlist = offers?.status === 'ok' ? offers.shortlist ?? [] : []
+  const recommended = recommendedOffer(shortlist)
+  const flightCost = recommended?.total_amount
+  const flights = recommended ? [recommended, ...shortlist.filter((o) => o !== recommended)].slice(0, 3) : []
   let i = 0
 
   // Tell the map when the hotel list scrolls into view (and back out)

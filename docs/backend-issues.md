@@ -1,7 +1,7 @@
 # Backend issues found while building the frontend
 
 Found during the first end-to-end test runs on 2026-11-30, with real Claude, Duffel and
-LiteAPI keys. Items 1–3, 5, 6 and 8 are fixed; 4 turned out not to be a bug; 7 is a note.
+LiteAPI keys. Items 1–3, 5, 6, 8 and 9 are fixed; 4 turned out not to be a bug; 7 is a note.
 
 ## 1. Hotel check-in could be a day after the flight leaves — fixed
 
@@ -62,3 +62,16 @@ extraction prompt also told the AI to drop nights on one-way trips. Now:
 - The prompt keeps nights on one-way trips ("one-way to Miami for 3 nights").
 - Flight steps still treat the trip as one-way: every return-flight path checks
   `trip_type == "round_trip"` first.
+
+## 9. Hotels followed the cheapest flight, even into a far airport — fixed
+
+Chicago → Austin: the nearby-hub search added Houston (IAH, ≈ 182 min from Austin), and
+the cheapest offer ($275.96) landed there. flight_search ranked the $315.13 ORD → AUS
+flight `best_balance` door to door, but `hotel_search` took its stay dates and budget
+from the cheapest offer, and so did the frontend's boarding pass and map.
+`hotel_search.recommended_offer` now picks the `best_balance` offer (else the cheapest)
+for both, and the frontend features the same flight.
+
+Open question for the flights code: should a hub ≈ 3 hours' drive away be searched at
+all? It shows up as a $39-cheaper option that costs about 6.7 hours of driving
+round trip. The frontend now labels it "Other airport" with the drive time.

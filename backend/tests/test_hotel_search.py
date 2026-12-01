@@ -21,10 +21,10 @@ def hotel(hotel_id, total, rating=None, reviews=100, km=1.0, matched=None, missi
     return found
 
 
-def offer(total, arrive_at, inbound_depart_at=None):
+def offer(total, arrive_at, inbound_depart_at=None, tags=()):
     """A shortlisted flight with only the fields hotel_search reads."""
     inbound = {"depart_at": inbound_depart_at} if inbound_depart_at else None
-    return {"total_amount": total, "outbound": {"arrive_at": arrive_at}, "inbound": inbound}
+    return {"total_amount": total, "outbound": {"arrive_at": arrive_at}, "inbound": inbound, "tags": list(tags)}
 
 
 def flights(*shortlist, cheapest_total=None):
@@ -88,6 +88,14 @@ class HotelSearchTests(unittest.TestCase):
         result = self.run_node(WINDOW_TRIP, flight_offers=flights(*shortlist))
         self.assertEqual(self.stay(result), ("2099-03-12", "2099-03-14"))
         self.assertEqual(result["hotel_budget"], 487.5)
+
+    def test_best_balance_flight_sets_dates_and_budget_over_a_cheaper_far_airport(self):
+        # $276 into Houston (3 hours from Austin) vs the recommended $315 into Austin
+        far = offer(275.96, "2099-02-12T22:00", "2099-02-17T07:00", tags=["cheapest", "alternative_airport"])
+        home = offer(315.13, "2099-02-12T14:00", "2099-02-16T07:00", tags=["fastest", "best_balance"])
+        result = self.run_node(WINDOW_TRIP, flight_offers=flights(far, home))
+        self.assertEqual(self.stay(result), ("2099-02-12", "2099-02-16"))
+        self.assertEqual(result["hotel_budget"], round(WINDOW_TRIP["budget"] - 315.13, 2))
 
     def test_after_midnight_arrival_checks_in_the_night_before(self):
         # Leaves 10:18 pm Feb 12, lands 1:11 am Feb 13: the room is needed from Feb 12
