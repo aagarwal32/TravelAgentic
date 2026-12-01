@@ -15,12 +15,14 @@ from sqlalchemy.orm import Session
 from core.config import settings
 from core.security import verify_password
 from models.user import User
+from services.email_verification import CLEAR_LINKS
 
 
 @dataclass(frozen=True)
 class GoogleIdentity:
     subject: str
     email: str
+    authoritative: bool = False
 
 
 def verify_google_identity(credential: str) -> GoogleIdentity:
@@ -36,7 +38,7 @@ def verify_google_identity(credential: str) -> GoogleIdentity:
         if claims.get("email_verified") is not True:
             raise ValueError("Unverified email")
         email = TypeAdapter(EmailStr).validate_python(claims["email"]).lower()
-        return GoogleIdentity(subject, email)
+        return GoogleIdentity(subject, email, email.endswith("@gmail.com") or bool(claims.get("hd")))
     except exceptions.TransportError as exc:
         raise HTTPException(503, "Google is unavailable. Please try again.") from exc
     except (exceptions.GoogleAuthError, ValueError, KeyError, TypeError, PyJWTError) as exc:
@@ -56,22 +58,29 @@ def resolve_google_user(db: Session, identity: GoogleIdentity, password: str | N
                     return user  # Another request created the account between the two lookups.
                 if user.google_sub or not user.hashed_password:
                     raise HTTPException(409, "This email is associated with another sign-in.")
-                if password is None:
-                    raise HTTPException(409, {"code": "password_required", "username": user.username})
-                if not verify_password(password, user.hashed_password):
-                    raise HTTPException(401, "Incorrect password. Your account has not been linked.")
-                # A simultaneous attempt must not replace another Google identity.
+                fields = {"google_sub": identity.subject}
+                if user.email_verified:
+                    if password is None:
+                        raise HTTPException(409, {"code": "password_required", "username": user.username})
+                    if not verify_password(password, user.hashed_password):
+                        raise HTTPException(401, "Incorrect password. Your account has not been linked.")
+                else:
+                    if not identity.authoritative:
+                        raise HTTPException(409, "Use Forgot password to confirm your mailbox, then link Google.")
+                    fields.update(**CLEAR_LINKS, email_verified=True, hashed_password=None,
+                                  credential_version=User.credential_version + 1)
                 linked = db.execute(update(User).where(
                     User.id == user.id, User.google_sub.is_(None),
+                    User.credential_version == user.credential_version,
                     User.hashed_password == user.hashed_password,
-                ).values(google_sub=identity.subject))
+                ).values(**fields))
                 if not linked.rowcount:
                     db.rollback()
                     continue
             else:
                 stem = re.sub(r"[^a-z0-9]+", "-", identity.email.split("@")[0]).strip("-")
                 username = f"{(stem or 'traveler')[:16]}-{secrets.token_hex(4)}"
-                user = User(username=username, email=identity.email, google_sub=identity.subject)
+                user = User(username=username, email=identity.email, google_sub=identity.subject, email_verified=True)
                 db.add(user)
 
             db.commit()

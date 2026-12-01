@@ -1,5 +1,9 @@
 """Auth route tests against an in-memory database; database.db is never touched."""
 
+import io
+import re
+from contextlib import redirect_stdout
+
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -39,8 +43,17 @@ USER = {"username": "testname", "email": "Testname@Example.com", "password": "pa
         "first_name": "Testname"}
 
 
+def email_token(outbox, path):
+    tokens = re.findall(r"/" + path + r"#token=([A-Za-z0-9._-]+)", outbox.getvalue())
+    if not tokens:
+        raise AssertionError(f"No {path} link in the test mailbox")
+    return tokens[-1]
+
+
 class AuthTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(settings, "EMAIL_BACKEND", "console"))
+        self.outbox = self.enterContext(redirect_stdout(io.StringIO()))
         # Fresh in-memory database per test; StaticPool keeps one shared connection
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                                poolclass=StaticPool)
@@ -64,11 +77,18 @@ class AuthTests(unittest.TestCase):
     def register(self, **changes):
         return self.client.post(REGISTER, json={**USER, **changes})
 
+    def register_verified(self):
+        registered = self.register()
+        registered.raise_for_status()
+        self.client.post("/api/auth/verify-email", json={"token": email_token(self.outbox, "verify-email"),
+                         "password": USER["password"]}).raise_for_status()
+        return registered
+
     def login(self, identifier, password="password123"):
         return self.client.post(LOGIN, data={"username": identifier, "password": password})
 
     def token(self):
-        self.register()
+        self.register_verified()
         return self.login("testname").json()["access_token"]
 
     # register
@@ -99,10 +119,107 @@ class AuthTests(unittest.TestCase):
                                        first_name="f" * 26).status_code, 422)
         self.assertEqual(self.register(username="u" * 25).status_code, 201)
 
+    def test_pending_signup_blocks_cookie_and_bearer_until_verified(self):
+        self.register().raise_for_status()
+        self.assertEqual(self.login("testname").status_code, 403)
+        response = self.client.post("/api/auth/session", data=USER, headers={"Origin": "http://testserver"})
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("set-cookie", response.headers)
+        self.assertEqual(self.client.get(ME).status_code, 401)
+        token = email_token(self.outbox, "verify-email")
+        body = {"token": token, "password": USER["password"]}
+        self.assertEqual(self.client.post("/api/auth/verify-email", json={**body, "password": "incorrect"}).status_code, 400)
+        self.assertEqual(self.client.post("/api/auth/verify-email", json=body).status_code, 204)
+        self.assertEqual(self.client.post("/api/auth/verify-email", json=body).status_code, 400)
+        self.assertEqual(self.login("testname").status_code, 200)
+
+    def test_expired_and_superseded_links_and_reset_privacy(self):
+        self.register().raise_for_status()
+        first = email_token(self.outbox, "verify-email")
+        address = {"email": USER["email"]}
+        self.client.post("/api/auth/resend-verification", json=address).raise_for_status()
+        second = email_token(self.outbox, "verify-email")
+        self.assertNotEqual(first, second)
+        body = {"password": USER["password"]}
+        self.assertEqual(self.client.post("/api/auth/verify-email", json={**body, "token": first}).status_code, 400)
+        known = self.client.post("/api/auth/forgot-password", json=address)
+        before = self.outbox.getvalue()
+        unknown = self.client.post("/api/auth/forgot-password", json={"email": "missing@example.org"})
+        self.assertEqual((known.status_code, known.content), (202, unknown.content))
+        self.assertEqual(unknown.status_code, 202)
+        self.assertEqual(self.outbox.getvalue(), before)
+        reset = email_token(self.outbox, "reset-password")
+        with self.session.begin() as db:
+            user = db.query(models.User).one()
+            self.assertNotIn(second.split(".")[-1], user.verification_digest)
+            self.assertNotIn(reset.split(".")[-1], user.reset_digest)
+            user.verification_expires = user.reset_expires = 1
+        for route, token in (("verify-email", second), ("reset-password", reset)):
+            self.assertEqual(self.client.post("/api/auth/" + route, json={**body, "token": token}).status_code, 400)
+
+    def test_reset_replaces_password_invalidates_session_and_is_single_use(self):
+        self.register().raise_for_status()
+        self.client.post("/api/auth/verify-email", json={"token": email_token(self.outbox, "verify-email"),
+                         "password": USER["password"]}).raise_for_status()
+        session = self.login("testname").json()["access_token"]
+        self.client.post("/api/auth/forgot-password", json={"email": USER["email"]}).raise_for_status()
+        body = {"token": email_token(self.outbox, "reset-password"), "password": "replacement-pass"}
+        self.assertEqual(self.client.post("/api/auth/verify-email", json=body).status_code, 400)
+        self.assertEqual(self.client.post("/api/auth/reset-password", json=body).status_code, 204)
+        self.assertEqual(self.client.post("/api/auth/reset-password", json=body).status_code, 400)
+        self.assertEqual(self.login("testname").status_code, 401)
+        self.assertEqual(self.login("testname", body["password"]).status_code, 200)
+        self.assertEqual(self.client.get(ME, headers={"Authorization": "Bearer " + session}).status_code, 401)
+
+    def test_concurrent_reset_can_be_redeemed_only_once(self):
+        from fastapi import HTTPException
+        from core.security import get_password_hash
+        from services.email_verification import consume_link, new_link
+
+        with TemporaryDirectory() as directory:
+            engine = create_engine("sqlite:///" + str(Path(directory) / "reset.db"))
+            self.addCleanup(engine.dispose)
+            Base.metadata.create_all(engine)
+            sessions = sessionmaker(bind=engine)
+            secret, fields = new_link("reset-password")
+            with sessions.begin() as db:
+                db.add(models.User(id=1, username="traveler", email="traveler@example.org",
+                                   hashed_password=get_password_hash("previous-password"), **fields))
+            start = Barrier(2)
+
+            def redeem(password):
+                with sessions() as db:
+                    start.wait(timeout=5)
+                    try:
+                        consume_link(db, "reset-password", f"1.{secret}", password)
+                        return 204
+                    except HTTPException as exc:
+                        return exc.status_code
+
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                results = workers.map(redeem, ["first-password", "second-password"])
+                self.assertEqual(sorted(results), [204, 400])
+
+    def test_smtp_registration_and_failed_reset_delivery(self):
+        from services.account_mail import SMTPMailer, get_mailer
+        app.dependency_overrides[get_mailer] = SMTPMailer
+        with patch("services.account_mail.smtplib.SMTP") as transport:
+            smtp = transport.return_value.__enter__.return_value
+            self.register().raise_for_status()
+            smtp.starttls.assert_called_once()
+            message = smtp.send_message.call_args.args[0]
+            self.assertEqual(str(message["To"]), USER["email"].lower())
+            self.assertIn("/verify-email#token=", message.get_content())
+            smtp.send_message.side_effect = OSError("SMTP unavailable")
+            with self.assertLogs("services.account_mail", level="ERROR"):
+                failed = self.client.post("/api/auth/forgot-password", json={"email": USER["email"]})
+            missing = self.client.post("/api/auth/forgot-password", json={"email": "nobody@example.org"})
+            self.assertEqual((failed.status_code, failed.content), (202, missing.content))
+
     # login
 
     def test_login_with_username_or_email_in_any_case(self):
-        self.register()
+        self.register_verified()
         for identifier in ("testname", "testname@example.com", "Testname@Example.com"):
             with self.subTest(identifier=identifier):
                 r = self.login(identifier)
@@ -111,7 +228,7 @@ class AuthTests(unittest.TestCase):
                 self.assertTrue(r.json()["access_token"])
 
     def test_login_failures_share_one_message(self):
-        self.register()
+        self.register_verified()
         wrong = self.login("testname", password="wrong-password")
         unknown = self.login("ghost")
         self.assertEqual(wrong.status_code, 401)
@@ -120,7 +237,7 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(wrong.json(), unknown.json())
 
     def test_password_is_stored_hashed(self):
-        self.register()
+        self.register_verified()
         db = next(app.dependency_overrides[get_db]())
         stored = db.query(models.User).one().hashed_password
         self.assertNotEqual(stored, USER["password"])
@@ -139,7 +256,7 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 401)
 
     def test_me_rejects_expired_token(self):
-        self.register()
+        self.register_verified()
         with patch.object(settings, "ACCESS_TOKEN_EXPIRE_MINUTES", -1):
             expired = self.login("testname").json()["access_token"]
         r = self.client.get(ME, headers={"Authorization": f"Bearer {expired}"})
@@ -163,7 +280,7 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(flow["tokenUrl"], LOGIN)
 
     def test_browser_session_requires_origin_and_sets_https_cookie(self):
-        self.register()
+        self.register_verified()
         data = {"username": USER["email"], "password": USER["password"]}
         self.client.base_url = "https://testserver"
         for origin in (None, "null", "https://other.example"):
@@ -184,7 +301,7 @@ class AuthTests(unittest.TestCase):
             self.assertEqual(self.client.get(ME).status_code, 401)
 
     def test_cookie_authenticates_protected_route_outside_auth(self):
-        self.register()
+        self.register_verified()
         test_app = FastAPI()
         test_app.include_router(auth.router, prefix=settings.API_PREFIX)
         test_app.dependency_overrides[get_db] = app.dependency_overrides[get_db]
@@ -204,7 +321,7 @@ class AuthTests(unittest.TestCase):
             self.assertEqual(client.get("api/trips").status_code, 401)
 
     def test_logout_requires_origin_and_clears_current_and_legacy_cookies(self):
-        self.register()
+        self.register_verified()
         origin = "https://testserver"
         self.client.base_url = origin
         signed_in = self.client.post("/api/auth/session", data=USER, headers={"Origin": origin})
@@ -241,6 +358,8 @@ class AuthTests(unittest.TestCase):
 
     def test_logout_revokes_a_bearer_issued_before_session_ids(self):
         user_id = self.register().json()["id"]
+        with self.session.begin() as db:
+            db.get(models.User, user_id).email_verified = True
         token = jwt.encode({"sub": str(user_id), "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
                            settings.SECRET_KEY, algorithm=settings.ALGORITHM)
         headers = {"Origin": "http://testserver", "Authorization": f"Bearer {token}"}
@@ -280,6 +399,8 @@ class GoogleAuthTests(unittest.TestCase):
         ).decode()
 
     def setUp(self):
+        self.enterContext(patch.object(settings, "EMAIL_BACKEND", "console"))
+        self.outbox = self.enterContext(redirect_stdout(io.StringIO()))
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         self.addCleanup(engine.dispose)
         Base.metadata.create_all(engine)
@@ -319,8 +440,46 @@ class GoogleAuthTests(unittest.TestCase):
         wrong = self.client.post(LOGIN, data={"username": first.json()["username"], "password": "password"})
         self.assertEqual(wrong.status_code, 401)
 
+    def test_google_takes_over_pending_signup_and_discards_all_credentials(self):
+        user = self.client.post(REGISTER, json=USER).json()
+        self.client.post("/api/auth/forgot-password", json={"email": USER["email"]})
+        signed_in = self.google(self.credential(hd="example.com"))
+        self.assertEqual(signed_in.status_code, 200)
+        self.assertEqual(signed_in.json()["id"], user["id"])
+        self.assertEqual(self.client.post(LOGIN, data=USER).status_code, 401)
+        for route in ("verify-email", "reset-password"):
+            token = email_token(self.outbox, route)
+            self.assertEqual(self.client.post("/api/auth/" + route, json={"token": token, "password": USER["password"]}).status_code, 400)
+        with self.session() as db:
+            account = db.get(models.User, user["id"])
+            self.assertIsNone(account.hashed_password)
+            self.assertTrue(account.email_verified)
+
+    def test_external_google_address_recovers_pending_account_through_mailbox(self):
+        self.client.post(REGISTER, json=USER).raise_for_status()
+        token = self.credential()  # external address, no Google Workspace domain
+        self.assertEqual(self.google(token).status_code, 409)
+        self.client.post("/api/auth/forgot-password", json={"email": USER["email"]}).raise_for_status()
+        body = {"token": email_token(self.outbox, "reset-password"), "password": "mailbox-owner-pass"}
+        self.client.post("/api/auth/reset-password", json=body).raise_for_status()
+        self.assertEqual(self.google(token).json()["detail"]["code"], "password_required")
+        self.assertEqual(self.google(token, password=USER["password"]).status_code, 401)
+        self.assertEqual(self.google(token, password=body["password"]).status_code, 200)
+        self.assertEqual(self.client.post("/api/auth/verify-email", json={
+            "token": email_token(self.outbox, "verify-email"), "password": USER["password"]}).status_code, 400)
+
+    def test_google_only_account_receives_no_password_reset(self):
+        self.google(self.credential()).raise_for_status()
+        result = self.client.post("/api/auth/forgot-password", json={"email": USER["email"]})
+        unknown = self.client.post("/api/auth/forgot-password", json={"email": "unknown@example.org"})
+        self.assertEqual(result.status_code, 202)
+        self.assertEqual(result.content, unknown.content)
+        self.assertEqual(self.outbox.getvalue(), "")
+
     def test_link_requires_password_and_preserves_chats(self):
         user = self.client.post(REGISTER, json=USER).json()
+        self.client.post("/api/auth/verify-email", json={"token": email_token(self.outbox, "verify-email"),
+                         "password": USER["password"]}).raise_for_status()
         with self.session.begin() as db:
             db.add(models.Chat(user_id=user["id"], title="Earlier trip"))
         credential = self.credential()

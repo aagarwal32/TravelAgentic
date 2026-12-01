@@ -119,15 +119,19 @@ account.addEventListener("submit", (event) => {
   event.preventDefault();
   submit(async () => {
     const values = Object.fromEntries(new FormData(account));
-    if (signingUp) await post("/register", values);
-    try {
-      const credentials = new URLSearchParams({ username: values.username, password: values.password });
-      await post("/session", credentials, false);
-      if (!await restoreSession()) throw new Error("Allow cookies to stay signed in.");
-    } catch (error) {
-      if (!signingUp) throw error;
-      location.replace(login + "?created=1");
+    if (signingUp) {
+      await post("/register", values);
+      account.reset();
+      account.hidden = true;
+      byId("alternative").hidden = true;
+      heading.textContent = "Check your email";
+      message("notice", "Open the verification link sent to " + values.email + " to finish signing up.");
+      heading.focus();
+      return;
     }
+    const credentials = new URLSearchParams({ username: values.username, password: values.password });
+    await post("/session", credentials, false);
+    if (!await restoreSession()) throw new Error("Allow cookies to stay signed in.");
   });
 });
 
@@ -198,7 +202,6 @@ function loadGoogle() {
 }
 
 const query = new URLSearchParams(location.search);
-if (query.has("created")) message("notice", "Your account was created. Sign in to continue.");
 if (query.has("expired")) message("notice", "Your session expired. Sign in again.");
 restoreSession().catch(() => message("error", "Could not check your session. Try signing in again."));
 loadGoogle();

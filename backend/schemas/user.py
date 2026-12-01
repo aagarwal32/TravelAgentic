@@ -1,5 +1,5 @@
 from typing import Optional
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
 
 
 class UserRegisterRequest(BaseModel):
@@ -8,6 +8,15 @@ class UserRegisterRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     first_name: Optional[str] = Field(default=None, max_length=25)
     last_name: Optional[str] = Field(default=None, max_length=25)
+
+
+class EmailRequest(BaseModel):
+    email: EmailStr
+
+
+class EmailLinkRequest(BaseModel):
+    token: SecretStr
+    password: SecretStr
 
 
 class GoogleSignInRequest(BaseModel):

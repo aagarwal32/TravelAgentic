@@ -21,6 +21,7 @@ def auth_page(request: Request):
         context={
             "signup": request.scope["route"].name == "signup_page",
             "api": request.scope.get("root_path", "") + settings.API_PREFIX + "/auth",
+            "auth_public_url": str(settings.AUTH_PUBLIC_URL).rstrip("/"),
             "google_client": settings.GOOGLE_CLIENT_ID or "",
         },
         headers={

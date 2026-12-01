@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import (
-    BigInteger,
+    BigInteger, Boolean, Integer, false,
     DateTime,
     String,
 )
@@ -31,6 +31,12 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     hashed_password: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     google_sub: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    credential_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    verification_digest: Mapped[Optional[str]] = mapped_column(String(64))
+    verification_expires: Mapped[Optional[int]] = mapped_column(BigInteger)
+    reset_digest: Mapped[Optional[str]] = mapped_column(String(64))
+    reset_expires: Mapped[Optional[int]] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

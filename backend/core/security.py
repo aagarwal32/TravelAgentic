@@ -88,6 +88,8 @@ def authenticate_user(db: Session, identifier: str, password: str) -> User | Non
         return None
     if not verify_password(password, user.hashed_password):
         return None
+    if not user.email_verified:
+        raise HTTPException(403, "Check your email to verify your account, or request a new verification link.")
     return user
 
 # authorization - used on every protected route
@@ -114,6 +116,7 @@ def get_current_user(
         raise credentials_exception
 
     user = db.query(User).filter(User.id == user_id).first()
-    if user is None or db.get(RevokedToken, token_fingerprint(token)) is not None:
+    if (user is None or not user.email_verified or user.credential_version != payload.get("ver", 0)
+            or db.get(RevokedToken, token_fingerprint(token)) is not None):
         raise credentials_exception
     return user

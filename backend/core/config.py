@@ -1,6 +1,6 @@
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic_settings import BaseSettings
-from pydantic import field_validator
+from pydantic import AnyHttpUrl, SecretStr, field_validator
 
 # reads from .env
 class Settings(BaseSettings):
@@ -9,6 +9,15 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     
     GOOGLE_CLIENT_ID: Optional[str] = None
+
+    AUTH_PUBLIC_URL: AnyHttpUrl = AnyHttpUrl("http://localhost:5173")
+    EMAIL_BACKEND: Literal["console", "smtp"] = "console"
+    EMAIL_FROM: str = "TravelAgentic <no-reply@localhost>"
+    SMTP_HOST: str = "localhost"
+    SMTP_PORT: int = 587
+    SMTP_SECURITY: Literal["starttls", "ssl"] = "starttls"
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: SecretStr = SecretStr("")
 
     API_PREFIX: str = "/api"
     DEBUG: bool = False
@@ -30,6 +39,15 @@ class Settings(BaseSettings):
     # Claude API (the agent's LLM). Optional at startup; AI calls fail clearly without it.
     ANTHROPIC_API_KEY: Optional[str] = None
     LLM_MODEL: str = "claude-haiku-5-5"
+
+    @field_validator("AUTH_PUBLIC_URL")
+    @classmethod
+    def mail_link_origin(cls, url: AnyHttpUrl) -> AnyHttpUrl:
+        if url.username or url.password or url.query or url.fragment or url.path not in ("", "/"):
+            raise ValueError("Use the public origin of the React application.")
+        if url.scheme != "https" and url.host not in {"localhost", "127.0.0.1", "[::1]"}:
+            raise ValueError("Email links require HTTPS outside localhost.")
+        return url
 
     @field_validator("ALLOWED_ORIGINS")
     def parse_allowed_origins(cls, v: str) -> List[str]:

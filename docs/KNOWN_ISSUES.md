@@ -62,14 +62,6 @@ payment details), so there's no "buy this offer on the airline's site" link. The
 links to prefilled searches instead (see N1). Real checkout would need a booking flow,
 or Duffel Links (a hosted checkout — with the live key that means real charges).
 
-### O8. Password signup and account recovery
-
-`backend/routes/auth.py` creates a usable password account immediately, and
-`frontend/src/auth.ts` signs it in. Email validation checks the address format. There is
-no mailbox confirmation or password-reset flow. An unconfirmed registration can reserve
-someone else's address. Google checks its verified-email claim, but linking to a matching
-password account requires the existing password (`backend/services/google_signin.py`).
-
 ### O9. Usernames can conflict with email login, and validation errors echo passwords
 
 `backend/schemas/user.py` limits username length but allows email-shaped and blank-space
@@ -88,6 +80,13 @@ verification.
 ---
 
 ## Fixed
+
+### F25. Password signup and account recovery (formerly O8)
+
+Password accounts must confirm their mailbox before signing in. Verification and password
+reset use expiring, single-use links. Google can claim a pending signup with current
+mailbox proof. Existing databases need the email-verification migration before deployment.
+See [email verification decisions and setup](EMAIL_VERIFICATION_DECISIONS.md).
 
 ### F23. Private trip data survived session changes (formerly O10)
 

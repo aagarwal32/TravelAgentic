@@ -38,3 +38,18 @@ class MigrationTests(unittest.TestCase):
                            "18,'another','existing@example.com','hash',NULL"):
                 with self.assertRaises(sa.exc.IntegrityError):
                     conn.exec_driver_sql(f"INSERT INTO users VALUES ({values})")
+
+    def test_email_backfill_runs_only_for_preexisting_accounts(self):
+        from scripts.migrate_email_verification import migrate_database as migrate_email
+        engine = sa.create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE users(id INTEGER PRIMARY KEY, hashed_password VARCHAR(255))")
+            conn.exec_driver_sql("INSERT INTO users VALUES (1, 'original-hash'), (2, NULL)")
+        migrate_email(engine)
+        with engine.begin() as conn:
+            conn.exec_driver_sql("INSERT INTO users (id, hashed_password) VALUES (3, 'new-hash')")
+        migrate_email(engine)
+        with engine.connect() as conn:
+            self.assertEqual(conn.exec_driver_sql("SELECT id, email_verified, credential_version FROM users ORDER BY id").all(),
+                             [(1, 1, 0), (2, 1, 0), (3, 0, 0)])

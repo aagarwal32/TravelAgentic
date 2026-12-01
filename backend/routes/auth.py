@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -11,9 +11,11 @@ from core.security import (
     )
 from db.database import get_db
 from models import User
-from schemas.user import GoogleSignInRequest, UserRegisterRequest, UserResponse
+from schemas.user import EmailLinkRequest, EmailRequest, GoogleSignInRequest, UserRegisterRequest, UserResponse
 from services.google_signin import resolve_google_user, verify_google_identity
 from core.config import settings
+from services.account_mail import Mailer, deliver_link, get_mailer
+from services.email_verification import consume_link, new_link, request_link
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -45,7 +47,7 @@ def password_user(form: Annotated[OAuth2PasswordRequestForm, Depends()], db: Ses
 
 @router.post("/login")
 def login(user: Annotated[User, Depends(password_user)]) -> dict:
-    access_token = create_access_token(data={"sub": str(user.id)})
+    access_token = create_access_token(data={"sub": str(user.id), "ver": user.credential_version})
     return {"access_token": access_token, "token_type": "bearer"}
 
 
@@ -63,7 +65,7 @@ def start_session(request: Request, response: Response, user: User) -> User:
     expire = token_expiry()
     response.headers["X-Session-Expires"] = str(int(expire.timestamp()))
     response.set_cookie(
-        SESSION_COOKIE, create_access_token({"sub": str(user.id)}, expire),
+        SESSION_COOKIE, create_access_token({"sub": str(user.id), "ver": user.credential_version}, expire),
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         httponly=True, secure=request.url.scheme == "https", samesite="lax",
         path=session_cookie_path(request),
@@ -110,7 +112,7 @@ def google_session(
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 def register(
-    request: UserRegisterRequest,
+    request: UserRegisterRequest, tasks: BackgroundTasks, mailer: Annotated[Mailer, Depends(get_mailer)],
     db: Session = Depends(get_db),
 ) -> User:
     email = request.email.lower()
@@ -126,7 +128,9 @@ def register(
             detail="Username or email already registered",
         )
 
+    secret, verification = new_link("verify-email")
     new_user = User(
+        **verification, email_verified=False,
         username=request.username,
         email=email,
         hashed_password=get_password_hash(request.password),
@@ -145,4 +149,31 @@ def register(
         )
 
     db.refresh(new_user)
+    tasks.add_task(deliver_link, mailer, email, "verify-email", f"{new_user.id}.{secret}")
     return new_user
+
+@router.post("/forgot-password", status_code=202)
+def forgot_password(body: EmailRequest, tasks: BackgroundTasks, mailer: Annotated[Mailer, Depends(get_mailer)],
+                    db: Session = Depends(get_db)) -> dict:
+    tasks.add_task(request_link, db.get_bind(), body.email.lower(), "reset-password", mailer)
+    return {"message": "If this address has a password account, check your email for a reset link."}
+
+
+@router.post("/resend-verification", status_code=202)
+def resend_verification(body: EmailRequest, tasks: BackgroundTasks, mailer: Annotated[Mailer, Depends(get_mailer)],
+                        db: Session = Depends(get_db)) -> dict:
+    tasks.add_task(request_link, db.get_bind(), body.email.lower(), "verify-email", mailer)
+    return {"message": "If this address is awaiting verification, check your email for a new link."}
+
+
+@router.post("/verify-email", status_code=204)
+def verify_email(body: EmailLinkRequest, db: Session = Depends(get_db)) -> None:
+    consume_link(db, "verify-email", body.token.get_secret_value(), body.password.get_secret_value())
+
+
+@router.post("/reset-password", status_code=204)
+def reset_password(body: EmailLinkRequest, db: Session = Depends(get_db)) -> None:
+    password = body.password.get_secret_value()
+    if not 8 <= len(password) <= 128:
+        raise HTTPException(422, "Choose a password of 8–128 characters.")
+    consume_link(db, "reset-password", body.token.get_secret_value(), password)

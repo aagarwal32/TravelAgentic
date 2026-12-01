@@ -54,11 +54,23 @@ export async function signIn(identifier: string, password: string): Promise<User
   return sessionUser(res)
 }
 
-export async function signUp(fields: { username: string; email: string; password: string; first_name?: string }): Promise<User> {
+export async function signUp(fields: { username: string; email: string; password: string; first_name?: string }): Promise<User | void> {
   if (useMock) return MOCK_USER
   const res = await post('/register', JSON.stringify({ ...fields, first_name: fields.first_name || null }))
   if (!res.ok) throw await failure(res)
-  return signIn(fields.username, fields.password)
+}
+
+// Email links can be opened directly, including in a fresh browser session.
+const emailActions = ['verify-email', 'reset-password', 'forgot-password', 'resend-verification'] as const
+export type EmailAction = typeof emailActions[number]
+
+export function emailActionFromPath(path: string): EmailAction | undefined {
+  return emailActions.find(action => path === '/' + action || path === '/' + action + '/')
+}
+
+export async function submitEmailAction(action: EmailAction, fields: { email: string } | { token: string; password: string }) {
+  const res = await post(`/${action}`, JSON.stringify(fields))
+  if (!res.ok) throw await failure(res)
 }
 
 // Google's ID token from its button. An email that already has a password account needs

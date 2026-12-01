@@ -9,6 +9,7 @@ const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 te
 // `notice` explains why the user is here (e.g. the session expired).
 export function SignIn({ onSignedIn, notice }: { onSignedIn: (user: User) => void; notice?: string | null }) {
   const [mode, setMode] = useState<'in' | 'up'>('in')
+  const [pendingEmail, setPendingEmail] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [link, setLink] = useState<{ credential: string; username: string } | null>(null) // Google needs this account's password once
@@ -55,8 +56,24 @@ export function SignIn({ onSignedIn, notice }: { onSignedIn: (user: User) => voi
     const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>
     if (link) run(() => googleSignIn(link.credential, f.password))
     else if (mode === 'in') run(() => signIn(f.identifier.trim(), f.password))
-    else run(() => signUp({ username: f.username.trim(), email: f.email.trim(), password: f.password, first_name: f.first_name?.trim() }))
+    else run(async () => {
+      const email = f.email.trim()
+      const demoUser = await signUp({ username: f.username.trim(), email, password: f.password, first_name: f.first_name?.trim() })
+      if (demoUser) return demoUser
+      setPendingEmail(email)
+    })
   }
+
+  if (pendingEmail) return (
+    <main className="relative z-10 grid min-h-dvh place-items-center px-4">
+      <section className="glass grid w-full max-w-md gap-4 rounded-[28px] p-7">
+        <h1 className="text-3xl font-semibold">Check your email</h1>
+        <p role="status">Open the verification link sent to {pendingEmail} to finish signing up.</p>
+        <a className="text-sky-200 underline" href="/resend-verification">Request another verification link</a>
+        <a className="text-sky-200 underline" href="/login">Back to sign in</a>
+      </section>
+    </main>
+  )
 
   const title = link ? 'Link your account' : mode === 'in' ? 'Welcome back' : 'Create your account'
   return (
@@ -106,6 +123,10 @@ export function SignIn({ onSignedIn, notice }: { onSignedIn: (user: User) => voi
             )}
           </motion.form>
         </AnimatePresence>
+        {(mode === 'in' || link) && <div className="grid gap-2 text-sm text-sky-200 underline">
+          <a href="/forgot-password">Forgot password?</a>
+          {!link && <a href="/resend-verification">Resend verification email</a>}
+        </div>}
         {!link && google !== 'off' && (
           <div className="grid gap-4">
             <div className="flex items-center gap-3 text-xs text-slate-500"><span className="h-px flex-1 bg-white/10" />or<span className="h-px flex-1 bg-white/10" /></div>
