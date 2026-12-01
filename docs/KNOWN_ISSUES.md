@@ -187,6 +187,34 @@ that also fit the user's wishes left nothing else. `pick_hotels` now fills up to
 `MIN_PICKS` (3) with `other` picks: the next cheapest that fit the budget, never ones
 the cheapest rule passed over (cheaper but rated under 5).
 
+### F19. One hotel near Central Park, without the gym asked for
+
+The search priced its 4 batches of 50 within 3 km of Central Park, where almost nothing
+fit a $1,044 budget, and never widened; cheap low-rated hostels also counted toward
+"enough hotels". Now each radius may use at most `RATE_REQUESTS_PER_RADIUS` (2) of the
+now 6 batches while wider radii remain, and only hotels the picks can use (unrated or
+rated 5+) count toward `MIN_AFFORDABLE_HOTELS`. Gym and wifi are soft amenities: hotels
+listing them are priced first and rank higher, but one without them can still be picked.
+
+### F18. The departure area went by too fast and didn't show what was weighed
+
+Trends only sent the airports it kept, so nothing on the map said why others were left
+out, and each airport's 1.2 s on screen was shorter than its 1.4 s camera move (the camera
+never settled). Now `flight_trends` sends a `candidates` event per side (the 400 km radius
+and every nearby airport with its verdict and reason, from `_verdict`, which mirrors the
+selection rules), the map zooms to that radius and holds it while each airport drops in
+(2.4 s kept, 1.5 s skipped), and the panel's log keeps only the agent's main points (its
+sentences, one "Skipped near …" summary per side); per-airport detail is on the map and in
+a status line. The fare chart is a line per airport weighed (`chart.series[].kind`).
+
+### F17. The map only showed the final answer
+
+The frontend now plays the agent's progress events (F14) on the map and in a comments
+panel (`frontend/src/live/`, see the frontend README). **Why the results wait:** the
+backend often finishes in 15 s, but playback holds each step on screen for a minimum time
+so a person can follow it (~45 s, with 2× and Skip). Don't "fix" the delay by showing the
+results as soon as they arrive; change the `dwell` times in `live/reduce.ts` instead.
+
 ---
 
 ## Frontend and tooling notes

@@ -1,6 +1,7 @@
 // In-browser stand-in for the trip API, used until the backend routes and .env exist.
 // It follows the real graph's card order and answer rules (clarify.py, state.py
 // compute_missing) but never reads the trip text: every required field is asked.
+import type { AgentEvent } from './api.ts'
 import type { Answer, Card, Pause, TripResponse } from './types.ts'
 
 const QUESTIONS: Record<string, Omit<Card, 'field'>> = {
@@ -100,7 +101,8 @@ export async function startTrip(_text: string): Promise<TripResponse> {
   return respond(id)
 }
 
-export async function resumeTrip(id: string, resume: unknown, onStep?: (node: string) => void): Promise<TripResponse> {
+export async function resumeTrip(id: string, resume: unknown, onStep?: (node: string) => void,
+  onEvent?: (event: AgentEvent) => void): Promise<TripResponse> {
   await wait()
   const t = trips.get(id)
   if (!t) throw new Error('Trip not found. Start over.')
@@ -117,9 +119,78 @@ export async function resumeTrip(id: string, resume: unknown, onStep?: (node: st
     // The planning steps, in the order the real graph streams them
     const steps = t.c.mode === 'drive' ? ['extract', 'hotel_search', 'planning']
       : ['extract', 'flight_trends', 'flight_search', 'hotel_search', 'planning']
-    for (const step of steps) { await wait(); onStep?.(step) }
+    // Each step's progress events (a scripted run, see mockEvents), then the step's end
+    let seq = 0
+    for (const step of steps) {
+      for (const event of mockEvents(t.c, step)) onEvent?.({ seq: ++seq, node: step, ...event })
+      await wait()
+      onStep?.(step)
+    }
   }
   return respond(id)
+}
+
+// A scripted planning run for the live map, matching the sample results below (Chicago →
+// Miami, landing at FLL): airports weighed, each search, the pick, then a South Beach hotel
+// area that falls back to downtown. The real events come from backend/services/agent/events.py.
+type MockEvent = { type: string; [field: string]: unknown }
+function mockEvents(c: Record<string, unknown>, step: string): MockEvent[] {
+  const airport = (code: string, lon: number, lat: number, role: string, drive_min: number, saves_each_way: number | null = null) =>
+    ({ code, name: null, lat, lon, role, drive_min, avg_fare: null, saves_each_way })
+  const candidate = (code: string, name: string, lon: number, lat: number, distance_km: number | null, avg_fare: number | null,
+    verdict: string, reason: string) => ({ code, name, lat, lon, distance_km, avg_fare, verdict, reason })
+  const search = (id: string, from: string, to: string, kind: string, result: Record<string, unknown>): MockEvent[] => [
+    { type: 'flight_search', id, status: 'started', from, to, kind, depart_date: '2027-03-12', return_date: null },
+    { type: 'flight_search', id, ...result }]
+  const origin = c.origin_place as { city: string; state: string; latitude: number; longitude: number } | undefined
+  if (step === 'flight_trends') return [
+    { type: 'stage', status: 'started' },
+    { type: 'places', origin: { name: origin ? `${origin.city}, ${origin.state}` : 'Chicago, IL', lat: origin?.latitude ?? 41.88, lon: origin?.longitude ?? -87.63 },
+      destination: { name: 'Miami, FL', lat: 25.77, lon: -80.19 } },
+    { type: 'candidates', side: 'origin', radius_km: 400, center: { name: 'Chicago, IL', lat: 41.88, lon: -87.63 }, home_fare: 182.5, candidates: [
+      candidate('ORD', 'Chicago', -87.9, 41.98, null, 182.5, 'home', '32 min drive'),
+      candidate('MDW', 'Chicago', -87.75, 41.79, null, 182.5, 'home', '20 min drive'),
+      candidate('MKE', 'Milwaukee', -87.9, 42.95, 120, 191.0, 'skipped', 'not cheaper ($191 vs $183)'),
+      candidate('RFD', 'Rockford', -89.1, 42.2, 120, null, 'skipped', 'no recent fare history')] },
+    { type: 'airports', side: 'origin', airports: [airport('ORD', -87.9, 41.98, 'home', 32), airport('MDW', -87.75, 41.79, 'home', 20)] },
+    { type: 'candidates', side: 'destination', radius_km: 400, center: { name: 'Miami, FL', lat: 25.77, lon: -80.19 }, home_fare: 182.5, candidates: [
+      candidate('MIA', 'Miami', -80.29, 25.79, null, 182.5, 'home', '15 min drive'),
+      candidate('FLL', 'Fort Lauderdale', -80.15, 26.07, 34, 141.2, 'alternative', 'at least 20% cheaper'),
+      candidate('PBI', 'West Palm Beach', -80.1, 26.68, 105, 168.0, 'skipped', 'only 8% cheaper')] },
+    { type: 'airports', side: 'destination', airports: [airport('MIA', -80.29, 25.79, 'home', 15), airport('FLL', -80.15, 26.07, 'alternative', 34, 41.3)] },
+    { type: 'say', text: 'Fort Lauderdale (FLL) averages $41 less each way. Checking it too.' },
+    { type: 'say', text: 'Skipped near Chicago, IL: Milwaukee (not cheaper ($191 vs $183)), Rockford (no recent fare history).' },
+    { type: 'say', text: 'Skipped near Miami, FL: West Palm Beach (only 8% cheaper).' },
+  ]
+  if (step === 'flight_search') return [
+    { type: 'stage', status: 'started' },
+    ...search('s1', 'ORD', 'MIA', 'home', { status: 'empty' }),
+    ...search('s2', 'MDW', 'MIA', 'home', { status: 'empty' }),
+    ...search('s3', 'ORD', 'FLL', 'alternative', { status: 'done', offers: 12, cheapest: 248.3 }),
+    { type: 'flight_pick', offer_id: 'off_sample', from: 'ORD', to: 'FLL', total: 248.3, stops: 0, tags: ['cheapest'], depart_date: '2027-03-12', return_date: null },
+    { type: 'say', text: 'Recommended: $248 from ORD to FLL, nonstop.' },
+  ]
+  if (step === 'hotel_search') {
+    const hotels = results(c).hotel_options!.picks!
+    return [
+      { type: 'stage', status: 'started' },
+      { type: 'say', text: 'Looking for hotels near South Beach.' },
+      { type: 'hotel_center', name: 'South Beach', lat: 25.78, lon: -80.13, source: 'area' },
+      { type: 'hotel_ring', radius_km: 3, status: 'searching' },
+      { type: 'hotel_ring', radius_km: 3, status: 'done', listed: 60, priced: 50, fit: 0 },
+      { type: 'say', text: 'Few hotels fit within 3 km; widening to 8 km.' },
+      { type: 'hotel_ring', radius_km: 8, status: 'searching' },
+      { type: 'hotel_ring', radius_km: 8, status: 'done', listed: 140, priced: 100, fit: 0 },
+      { type: 'say', text: 'Nothing near South Beach fits the budget, so looking near the city center.' },
+      { type: 'hotel_center', name: 'Miami, FL', lat: 25.77, lon: -80.19, source: 'city', because: 'over_budget' },
+      { type: 'hotel_ring', radius_km: 10, status: 'searching' },
+      { type: 'hotel_ring', radius_km: 10, status: 'done', listed: 200, priced: 50, fit: hotels.length },
+      { type: 'say', text: `Found ${hotels.length} hotels for the stay.` },
+      { type: 'hotels', sandbox: true, picks: hotels.map((h) => ({ hotel_id: h.hotel_id, name: h.name, lat: h.latitude, lon: h.longitude,
+        role: h.role, total_price: h.total_price })) },
+    ]
+  }
+  return []
 }
 
 // Trimmed sample results in the shapes of state.py FlightTrends / FlightOffers / HotelOptions.

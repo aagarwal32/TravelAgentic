@@ -78,8 +78,9 @@ export type FlightTrends = {
   // Other airports trends weighed: the alternative (suggested), a near miss and the busiest nearby hub
   options?: { route: string; side: 'departure' | 'arrival'; airports: string[]; distance_km: number
     avg_fare: number | null; savings_each_way: number | null; suggested: boolean; kind?: 'alternative' | 'near_miss' | 'hub' }[]
-  chart?: { x: string[]; series: { label: string; values: (number | null)[]; home: boolean }[]; years: string; note: string }
+  chart?: { x: string[]; series: { label: string; values: (number | null)[]; home: boolean; kind?: 'home' | 'alternative' | 'near_miss' | 'hub' }[]; years: string; note: string }
   budget_check?: { typical_trip_total: number | null; fits: boolean | null }
+  search_airports?: { origin: string[]; destination: string[] } // home market's main airport first
   // Estimated minutes from each city to each searched airport: { destination: { FLL: 34 } }
   drive_minutes?: { origin: Record<string, number>; destination: Record<string, number> }
 }

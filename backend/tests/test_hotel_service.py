@@ -398,6 +398,35 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual([hotel["hotel_id"] for hotel in found["hotels"]], ["outer"])
         self.assertEqual((found["priced"], found["radius_km"], found["cheapest"]["hotel_id"]), (3, 12, "outer"))
 
+    def test_a_dense_center_leaves_rates_requests_for_the_wider_radii(self):
+        # Central Park: many hotels within 3 km, all over budget; cheaper ones 8 km out
+        inner = [{"id": f"in{i}", "latitude": 0.001 * i, "longitude": 0} for i in range(6)]
+        outer = inner + [{"id": "out", "latitude": 0.05, "longitude": 0}]
+        self.request.side_effect = [{"data": inner},
+                                    {"data": [{"hotelId": "in0", "price": 900}, {"hotelId": "in1", "price": 950}]},
+                                    {"data": [{"hotelId": "in2", "price": 990}]},
+                                    {"data": outer},
+                                    {"data": [{"hotelId": "in4", "price": 980}]},
+                                    {"data": [{"hotelId": "out", "price": 400}]}]
+        with patch.object(hotels, "PRICE_CANDIDATE_LIMIT", 2), patch.object(hotels, "MIN_AFFORDABLE_HOTELS", 1):
+            found = hotels.search_hotels_with_prices({"latitude": 0, "longitude": 0}, CHECKIN, CHECKOUT, 2,
+                                                     max_total=500, near_area=True)
+        radii = [call.kwargs["params"]["radius"] for call in self.request.call_args_list if "params" in call.kwargs]
+        self.assertEqual(radii, [3_000, 8_000])   # 2 rates requests at 3 km (in4, in5 left), then it widened
+        self.assertEqual([hotel["hotel_id"] for hotel in found["hotels"]], ["out"])
+
+    def test_low_rated_cheap_hotels_dont_stop_the_search(self):
+        listed = [{"id": "hostel", "latitude": 0.001, "longitude": 0, "rating": 3.1, "reviewCount": 400},
+                  {"id": "good", "latitude": 0.002, "longitude": 0, "rating": 8.4, "reviewCount": 900}]
+        self.request.side_effect = [{"data": listed},
+                                    {"data": [{"hotelId": "hostel", "price": 200}]},
+                                    {"data": [{"hotelId": "good", "price": 420}]}]
+        with patch.object(hotels, "PRICE_CANDIDATE_LIMIT", 1), patch.object(hotels, "MIN_AFFORDABLE_HOTELS", 1):
+            found = hotels.search_hotels_with_prices({"latitude": 0, "longitude": 0}, CHECKIN, CHECKOUT, 2,
+                                                     mode="fly", max_total=500)
+        # The 3.1-rated hostel fits the budget but the picks would leave it out: keep pricing
+        self.assertEqual(sorted(hotel["hotel_id"] for hotel in found["hotels"]), ["good", "hostel"])
+
     def test_over_budget_search_reports_the_cheapest_quote_and_stops_at_the_rate_cap(self):
         listed = [{"id": f"h{i}", "latitude": 0.001 * i, "longitude": 0} for i in range(10)]
         self.request.side_effect = [{"data": listed},

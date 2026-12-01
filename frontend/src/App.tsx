@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { resumeTrip, startTrip, type OnStep } from './api.ts'
+import { resumeTrip, startTrip, type OnEvent, type OnStep } from './api.ts'
 import { BoardingPass } from './BoardingPass.tsx'
 import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts'
 import { geocode, km, type LngLat } from './map/geo.ts'
@@ -8,6 +8,9 @@ import { TripMap, type Scene } from './map/TripMap.tsx'
 import { QuestionCard } from './QuestionCard.tsx'
 import { Results } from './Results.tsx'
 import { Searching } from './Searching.tsx'
+import { LivePanel } from './live/LivePanel.tsx'
+import { candidateKeys, expand, type Item } from './live/reduce.ts'
+import { usePlayback } from './live/usePlayback.ts'
 import { money } from './format.ts'
 import { recommendedOffer, type Answer, type Option, type Place, type TripResponse } from './types.ts'
 
@@ -43,8 +46,14 @@ export default function App() {
   const [editing, setEditing] = useState<EditField | null>(null)
   const [editAnswer, setEditAnswer] = useState<Answer | null>(null)
   const [steps, setSteps] = useState<string[]>([]) // agent steps finished during the current request
+  // The agent's progress events for the current request, played back on the map at a
+  // readable pace (src/live); the results wait until playback ends
+  const [liveItems, setLiveItems] = useState<Item[]>([])
+  const playback = usePlayback(liveItems, !loading)
   const [hotelFocus, setHotelFocus] = useState(false)
-  const [activeHotel, setActiveHotel] = useState<string | null>(null)
+  const [activeHotel, setActiveHotel] = useState<string | null>(null) // hovered
+  const [pinnedHotel, setPinnedHotel] = useState<string | null>(null) // clicked: stays highlighted
+  const [shownFlight, setShownFlight] = useState<string | null>(null) // the route on the map; null = recommended
 
   const pause = trip?.pause ?? null
   const c = trip?.constraints ?? {}
@@ -53,7 +62,7 @@ export default function App() {
 
   // isSearch: this answer is known to start planning; otherwise the first planning step
   // streamed back (e.g. after an edit restates a complete trip) switches to the search view
-  async function run(call: (onStep: OnStep, signal: AbortSignal) => Promise<TripResponse>, isSearch = false) {
+  async function run(call: (onStep: OnStep, signal: AbortSignal, onEvent: OnEvent) => Promise<TripResponse>, isSearch = false) {
     current.current.abort?.abort()
     const abort = new AbortController()
     const id = current.current.id + 1
@@ -62,14 +71,22 @@ export default function App() {
     setLoading(true)
     setSearching(isSearch)
     setSteps([])
+    setLiveItems([])
+    setShownFlight(null)
+    setPinnedHotel(null)
     setError(null)
+    const onEvent: OnEvent = (event) => {
+      if (!live()) return
+      setLiveItems((items) => [...items, ...expand(event, candidateKeys(items))])
+      setSearching(true)
+    }
     const onStep: OnStep = (node) => {
       if (!live()) return
       setSteps((done) => [...done, node])
       if (PLANNING.has(node)) setSearching(true)
     }
     try {
-      const next = await call(onStep, abort.signal)
+      const next = await call(onStep, abort.signal, onEvent)
       if (!live()) return
       setTrip(next)
       setAnswers({})
@@ -98,12 +115,12 @@ export default function App() {
     e?.preventDefault()
     if (loading) return
     if (!trip) {
-      if (request.trim()) run((onStep, signal) => startTrip(request.trim(), onStep, signal))
+      if (request.trim()) run((onStep, signal, onEvent) => startTrip(request.trim(), onStep, signal, onEvent))
     } else if (pause?.type === 'required_question') {
       const a = answers[pause.card.field]
-      if (a) run((onStep, signal) => resumeTrip(trip.id, a, onStep, signal))
+      if (a) run((onStep, signal, onEvent) => resumeTrip(trip.id, a, onStep, signal, onEvent))
     } else if (pause?.type === 'optional_cards') {
-      run((onStep, signal) => resumeTrip(trip.id, { answers }, onStep, signal), true)
+      run((onStep, signal, onEvent) => resumeTrip(trip.id, { answers }, onStep, signal, onEvent), true)
     }
   }
 
@@ -112,7 +129,7 @@ export default function App() {
   function reset() {
     current.current.abort?.abort()
     current.current = { id: current.current.id + 1, abort: null }
-    setLoading(false); setSearching(false); setSteps([])
+    setLoading(false); setSearching(false); setSteps([]); setLiveItems([]); setShownFlight(null); setPinnedHotel(null)
     setTrip(null); setRequest(''); setError(null); setAnswers({}); setEditing(null); setActiveHotel(null)
   }
 
@@ -142,12 +159,17 @@ export default function App() {
   const origin = useMemo(() => coords(c.origin_place), [originKey])
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const destination = useMemo(() => coords(c.destination_place), [destKey])
-  const done = !!trip && !pause
-  const flight = recommendedOffer(trip?.results.flight_offers)
+  // Planning is shown until the playback ends, even once the results are in
+  const replaying = playback.playing
+  const done = !!trip && !pause && !replaying
+  // Only once playback ends: the boarding pass and map shouldn't give the answer away early
+  const flight = done ? recommendedOffer(trip?.results.flight_offers) : undefined
+  // The route on the map: the recommended flight, or the card the user clicked
+  const routeFlight = (shownFlight && trip?.results.flight_offers?.shortlist?.find((o) => o.offer_id === shownFlight)) || flight
   // Once flights are found, the arc runs between the real airports
   const airports = trip?.results.flight_offers?.airports
-  const fromAirport = flight && airports?.[flight.outbound.origin]
-  const toAirport = flight && airports?.[flight.outbound.destination]
+  const fromAirport = routeFlight && airports?.[routeFlight.outbound.origin]
+  const toAirport = routeFlight && airports?.[routeFlight.outbound.destination]
   const fromKey = fromAirport?.join(), toKey = toAirport?.join()
   // eslint-disable-next-line react-hooks/exhaustive-deps -- recompute only when the airports change
   const routeStart = useMemo(() => (done && fromAirport) || origin, [done, fromKey, origin])
@@ -161,7 +183,7 @@ export default function App() {
   // airport is more than a few km away, labelled with the backend's drive estimate.
   const drive = trip?.results.flight_trends?.drive_minutes
   const groundLegs = useMemo(() => {
-    if (!done || !flight) return []
+    if (!done || !routeFlight) return []
     const stay: LngLat | undefined = hotels.length
       ? [hotels.reduce((sum, h) => sum + h.coords[0], 0) / hotels.length, hotels.reduce((sum, h) => sum + h.coords[1], 0) / hotels.length]
       : destination
@@ -170,23 +192,23 @@ export default function App() {
       if (from && to && km(from, to) > 3)
         legs.push({ from, to, arrive, label: minutes != null ? `≈ ${Math.round(minutes)} min drive` : 'Drive' })
     }
-    add(origin, fromAirport, drive?.origin?.[flight.outbound.origin], false)
-    add(toAirport, stay, drive?.destination?.[flight.outbound.destination], true)
+    add(origin, fromAirport, drive?.origin?.[routeFlight.outbound.origin], false)
+    add(toAirport, stay, drive?.destination?.[routeFlight.outbound.destination], true)
     return legs
   // eslint-disable-next-line react-hooks/exhaustive-deps -- airports compared by value
-  }, [done, flight?.offer_id, hotels, origin, destination, fromKey, toKey, drive])
+  }, [done, routeFlight?.offer_id, hotels, origin, destination, fromKey, toKey, drive])
   function onHotelClick(id: string) {
-    setActiveHotel(id)
+    setPinnedHotel(id)
     document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
   const scene: Scene = {
-    phase: !trip ? 'idle' : searching ? 'searching' : done ? 'results' : 'intake',
+    phase: !trip ? 'idle' : searching || replaying ? 'searching' : done ? 'results' : 'intake', live: playback.active ? playback.state : undefined,
     origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: done ? 500 : 440, onChoose,
-    hotels, hotelFocus, activeHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
+    hotels, hotelFocus, activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
   }
 
   // An edit restarts the trip from a sentence restating it (see editTrip.ts)
-  const restart = (next: Record<string, unknown>) => run((onStep, signal) => startTrip(describeTrip(next), onStep, signal))
+  const restart = (next: Record<string, unknown>) => run((onStep, signal, onEvent) => startTrip(describeTrip(next), onStep, signal, onEvent))
   function onEdit(field: EditField | 'mode') {
     if (loading) return
     if (field === 'mode') restart({ ...c, mode: c.mode === 'drive' ? 'fly' : 'drive' })
@@ -199,7 +221,7 @@ export default function App() {
   // Clicking a "Which Greenville?" pin picks it, like its button
   function onChoose(label: string) {
     const option = placeCard?.options?.find((o) => o.label === label)
-    if (option && trip && !loading) run((onStep, signal) => resumeTrip(trip.id, { value: option.value }, onStep, signal))
+    if (option && trip && !loading) run((onStep, signal, onEvent) => resumeTrip(trip.id, { value: option.value }, onStep, signal, onEvent))
   }
   const onHighlight = (o: Option | null) => setHighlight(o?.label ?? null)
   const fly = c.mode !== 'drive'
@@ -272,16 +294,18 @@ export default function App() {
                         className="rounded-full px-5 py-3 text-sm text-slate-300 transition hover:bg-white/10 hover:text-white">Cancel</button>
                     </div>
                   </motion.form>
-                ) : searching || (loading && editing) ? (
+                ) : searching || replaying || (loading && editing) ? (
                   <motion.div key="searching" {...swap}>
-                    <Searching fly={fly} city={(c.destination_place as Place | undefined)?.city} done={steps} />
+                    {playback.active
+                      ? <LivePanel playback={playback} fly={fly} city={(c.destination_place as Place | undefined)?.city} />
+                      : <Searching fly={fly} city={(c.destination_place as Place | undefined)?.city} done={steps} />}
                   </motion.div>
                 ) : pause?.type === 'required_question' ? (
                   <motion.form key={`q${step}`} {...swap} onSubmit={submit}
                     className={`glass grid gap-5 rounded-3xl p-6 transition ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
                     {pause.error && <ErrorNote>{pause.error}</ErrorNote>}
                     <QuestionCard card={pause.card} onChange={(a) => setAnswer(pause.card.field, a)}
-                      onPick={(a) => !loading && run((onStep, signal) => resumeTrip(trip.id, a, onStep, signal))} onHighlight={onHighlight} />
+                      onPick={(a) => !loading && run((onStep, signal, onEvent) => resumeTrip(trip.id, a, onStep, signal, onEvent))} onHighlight={onHighlight} />
                     {(pause.card.input !== 'choice' || pause.card.allow_text) && (
                       <PrimaryButton disabled={loading || !answers[pause.card.field]}>{loading ? 'Thinking…' : 'Continue'}</PrimaryButton>
                     )}
@@ -299,7 +323,9 @@ export default function App() {
                     <PrimaryButton disabled={loading}>{Object.keys(answers).length ? 'Plan my trip' : 'Skip and plan my trip'}</PrimaryButton>
                   </motion.form>
                 ) : (
-                  <motion.div key="results" {...swap}><Results trip={trip} activeHotel={activeHotel} onHotelHover={setActiveHotel} onHotelsInView={setHotelFocus}
+                  <motion.div key="results" {...swap}><Results trip={trip} activeHotel={activeHotel} selectedHotel={pinnedHotel} onHotelHover={setActiveHotel}
+                    onHotelSelect={(id) => setPinnedHotel((pinned) => (pinned === id ? null : id))}
+                    shownFlight={routeFlight?.offer_id} onShowFlight={setShownFlight} onHotelsInView={setHotelFocus}
                     onAddNights={() => { onEdit('return'); document.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' }) }} /></motion.div>
                 )}
               </AnimatePresence>

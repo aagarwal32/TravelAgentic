@@ -212,6 +212,7 @@ With `?stream=true` the answer is newline-delimited JSON, in this order of kinds
   | `stage` | a planning node started or was skipped |
   | `say` | one status sentence, from a code template (never the AI) |
   | `places` | the two cities |
+  | `candidates` | per side, the search radius (400 km) and every airport weighed, yours first: position, distance, usual fare, `verdict` (home, alternative, near miss, hub or skipped) and a short `reason` ("32% cheaper, but IND is cheaper", "no recent fare history") |
   | `airports` | each side's search airports: position, role (home, alternative, near miss, hub), drive minutes, average fare |
   | `flight_search` | one Duffel search: `started`, then `done` (offers, cheapest), `empty` or `failed` |
   | `flight_pick` | the recommended offer (`recommended_offer_id`) |
@@ -523,7 +524,8 @@ radius and percentage thresholds; dollars are rounded only for presentation.
 `suggested: false`: the closest other candidate within 150 km that is cheaper than
 home but misses the 20% rule, and is at least 10% cheaper or saves at least $75 for
 the trip (fare savings × travelers × directions). It needs a home fare. It is
-searched by flight search but not charted or used for candidate dates; the reply
+searched by flight search and charted (every airport weighed gets a line in
+`chart.series`, with its `kind`), but not used for candidate dates; the reply
 mentions it only when live prices confirm it. Colorado Springs → Denver (18.3%,
 115 km) and Santa Barbara → Los Angeles (18.8%, 125 km) are near misses.
 

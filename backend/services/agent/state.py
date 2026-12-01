@@ -227,7 +227,8 @@ class RouteOption(TypedDict):
     distance_km: float               # from the place's center to the closest of them
     avg_fare: Optional[float]
     savings_each_way: Optional[float]   # vs the home route; None if either has no data
-    # True: the alternative (>= 20% cheaper), suggested and charted. False: a near miss
+    # True: the alternative (>= 20% cheaper), suggested; its seasons pick the candidate
+    # dates. Every option is charted (ChartSeries.kind). False: a near miss
     # (within 150 km, 10-20% cheaper or >= $75 saved per trip) or the hub, only searched;
     # the reply mentions them when live prices beat the home airports.
     suggested: bool
@@ -244,6 +245,9 @@ class ChartSeries(TypedDict):
     label: str                       # "From Chicago (ORD/MDW)"
     values: list[Optional[float]]    # Q1..Q4 averages over all years; None = no data
     home: bool                       # the route the user asked for
+    # "home", or the option's kind: every airport weighed is charted (one line each) when
+    # its route has any quarterly fare; only the alternative also picks candidate dates
+    kind: Literal["home", "alternative", "near_miss", "hub"]
 
 
 class FareChart(TypedDict):

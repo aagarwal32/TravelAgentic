@@ -52,4 +52,27 @@ node src/editTrip.check.ts   # boarding-pass edits restate the trip correctly
 node src/bookingLinks.check.ts  # Google Flights / Booking.com links
 node src/api.check.ts        # reading the trip stream: steps, progress events, errors
 node src/format.check.ts     # date labels show the year outside the current year
+node src/live/live.check.ts  # live map playback of a recorded stream (src/live/fixtures)
 ```
+
+## Live planning map
+
+While the agent plans, `src/live/` plays its progress events on the map and in the
+"Working on it" panel. Each side zooms into its 400 km search radius and every airport
+weighed drops in one at a time, yours first: kept ones in their role's color, skipped
+ones grey with ✕, the latest with its reason ("32% cheaper, but IND is cheaper"). Each
+search then draws its arc (dashed while searching, then a price or a grey ✕), the
+recommended route brightens, the camera flies to the hotel area and its search rings
+grow, and the center moves to the city on a fallback. The panel shows the steps, one
+status line for what's on the map right now, and "What I decided": only the agent's
+main points, written by the backend.
+
+- `reduce.ts`: events → playback items (each airport and hotel is its own item) → map
+  state, comments and camera moves. Pure, so `live.check.ts` replays a recorded stream.
+- `usePlayback.ts`: shows one item at a time for its `dwell` time (~45 s for a typical
+  trip), however fast the backend answered; the results appear when playback ends.
+  "2× speed" and "Skip to results" are in the panel; reduced motion skips to the end.
+- The mock backend plays a scripted run (Chicago → Miami, landing at FLL, with a South
+  Beach hotel area that falls back to downtown), so the map works without API keys.
+- To record a real stream for `src/live/fixtures/`, save the `?stream=true` response
+  lines of a planning request (DevTools → Network → the request → Response).

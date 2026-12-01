@@ -178,11 +178,12 @@ so list them in increasing order.
 | `AREA_RADIUS_STEPS_KM` | Total radii around a `hotel_area` (3, 8, 15 km). |
 | `AREA_MAX_KM` | How far a `hotel_area` may be from the destination's center (80 km). |
 | `AREA_DETAILS_TRIES` | Suggestions checked for coordinates per area lookup (2). |
-| `MIN_AFFORDABLE_HOTELS` | Stop pricing when this many unique hotels have a quote within budget (5). |
+| `MIN_AFFORDABLE_HOTELS` | Stop pricing when this many unique hotels have a quote within budget (5). Hotels with a trusted rating under 5 don't count (`COUNT_RATING_FLOOR`): the picks leave them out. |
 | `SEARCH_LIST_LIMIT` | Hotels listed per radius by `search_hotels_with_prices` (1000), still one call. |
 | `HOTEL_LIST_LIMIT` | Default list size for `search_hotels_near` on its own (50). |
 | `PRICE_CANDIDATE_LIMIT` | Hotels sent in a single rates request (50). Check the provider's request cap before increasing it. |
-| `MAX_RATE_REQUESTS` | Rates requests allowed per search (4, so at most 200 hotels priced). |
+| `MAX_RATE_REQUESTS` | Rates requests allowed per search (6, so at most 300 hotels priced). |
+| `RATE_REQUESTS_PER_RADIUS` | Rates requests one radius may use while wider radii remain (2), so a dense center (Central Park) can't spend them all before the search widens to where prices drop. |
 
 To try widening, pass `mode="fly"` or `mode="drive"` to
 `search_hotels_with_prices` without a `radius_m` override. An override such as
@@ -190,9 +191,11 @@ To try widening, pass `mode="fly"` or `mode="drive"` to
 
 Each radius makes one list call and sorts the hotels by distance. The search then
 prices the closest hotels not yet quoted, 50 per rates request, until 5 fit the
-budget. It lists the next radius only when the current one runs out of hotels, and
-stops after `MAX_RATE_REQUESTS` rates requests. So in a city with many hotels the
-search usually stays in the first circle, and the closest affordable hotels win.
+budget. It lists the next radius when the current one runs out of hotels or has used
+`RATE_REQUESTS_PER_RADIUS` (2) rates requests while wider radii remain, and stops after
+`MAX_RATE_REQUESTS` (6) in all. So a dense, pricey center (Central Park) still widens
+to where hotels fit, while a sparse city usually stays in the first circle and the
+closest affordable hotels win.
 
 Pass `amenities` (words from `AMENITY_TAGS`, e.g. `["parking", "pool"]`) to match
 the user's wishes. Hard amenities (`HARD_AMENITIES`: pet friendly and accessible,

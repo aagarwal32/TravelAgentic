@@ -58,4 +58,4 @@ export const startTrip = (text: string, onStep?: OnStep, signal?: AbortSignal, o
   useMock ? mock.startTrip(text) : post('/trips', { text }, onStep, signal, onEvent)
 
 export const resumeTrip = (id: string, resume: unknown, onStep?: OnStep, signal?: AbortSignal, onEvent?: OnEvent) =>
-  useMock ? mock.resumeTrip(id, resume, onStep) : post(`/trips/${encodeURIComponent(id)}/resume`, { resume }, onStep, signal, onEvent)
+  useMock ? mock.resumeTrip(id, resume, onStep, onEvent) : post(`/trips/${encodeURIComponent(id)}/resume`, { resume }, onStep, signal, onEvent)

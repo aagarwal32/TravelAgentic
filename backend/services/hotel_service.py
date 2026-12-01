@@ -38,7 +38,16 @@ SEARCH_LIST_LIMIT = 1_000
 # Maximum hotels to quote in one rates request. Check LiteAPI's cap before raising it.
 PRICE_CANDIDATE_LIMIT = 50
 # Maximum rates requests per search, so an over-budget search can't price every hotel.
-MAX_RATE_REQUESTS = 4
+MAX_RATE_REQUESTS = 6
+# Rates requests one radius may use while wider radii remain, so a dense center (hundreds
+# of hotels within 3 km of Central Park, most over budget) can't spend them all before the
+# search widens to where prices drop
+RATE_REQUESTS_PER_RADIUS = 2
+# Hotels with a trusted rating under this don't count toward MIN_AFFORDABLE_HOTELS: the
+# picks leave them out (hotel_search.RATING_FLOOR and MIN_REVIEWS_FOR_RATING), so cheap
+# low-rated hostels mustn't stop the search early
+COUNT_RATING_FLOOR = 5.0
+COUNT_MIN_REVIEWS = 20
 # Amenities that are never relaxed: a hotel without them is removed before pricing.
 # Every other requested amenity only ranks hotels (more matches are priced first).
 HARD_AMENITIES = ("pet friendly", "accessible")
@@ -581,7 +590,9 @@ def search_hotels_with_prices(
     closest), PRICE_CANDIDATE_LIMIT per rates request, until MIN_AFFORDABLE_HOTELS fit. Only when a radius runs out of hotels does the search
     list the next one (mode's RADIUS_STEPS_KM, or AREA_RADIUS_STEPS_KM when near_area: city
     is then a named place from find_area, as {"latitude", "longitude"}). An explicit
-    radius_m means one radius; omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all.
+    radius_m means one radius; omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all,
+    and RATE_REQUESTS_PER_RADIUS per radius while wider ones remain. Only hotels the picks can use
+    (unrated or rated COUNT_RATING_FLOOR+) count toward MIN_AFFORDABLE_HOTELS.
     max_total applies to the entire stay and every room, not per person/night.
 
     on_progress, if given, is called as each radius starts ({"radius_km", "status":
@@ -626,9 +637,17 @@ def search_hotels_with_prices(
         return [hotel for hotel in quoted.values()
                 if budget is None or Decimal(str(hotel["total_price"])) <= budget]
 
-    for search_radius in radii:
-        if len(affordable()) >= MIN_AFFORDABLE_HOTELS or rate_requests >= MAX_RATE_REQUESTS:
+    def pickable() -> int:
+        """Affordable hotels the picks can use: unrated, too few reviews, or rated well enough."""
+        return sum(1 for hotel in affordable()
+                   if not isinstance(hotel.get("rating"), (int, float)) or (hotel.get("review_count") or 0) < COUNT_MIN_REVIEWS
+                   or hotel["rating"] >= COUNT_RATING_FLOOR)
+
+    for index, search_radius in enumerate(radii):
+        if pickable() >= MIN_AFFORDABLE_HOTELS or rate_requests >= MAX_RATE_REQUESTS:
             break
+        # Leave rates requests for the wider radii still to come
+        radius_cap = rate_requests + (RATE_REQUESTS_PER_RADIUS if index < len(radii) - 1 else MAX_RATE_REQUESTS)
         radius_km = search_radius / METERS_PER_KM
         if on_progress:
             on_progress({"radius_km": radius_km, "status": "searching"})
@@ -645,7 +664,8 @@ def search_hotels_with_prices(
         # Most matched amenities first; nearby is in distance order and the sort is stable,
         # so hotels with the same matches stay closest first.
         waiting.sort(key=lambda hotel: -len(hotel["matched_amenities"]))
-        while waiting and len(affordable()) < MIN_AFFORDABLE_HOTELS and rate_requests < MAX_RATE_REQUESTS:
+        while (waiting and pickable() < MIN_AFFORDABLE_HOTELS
+               and rate_requests < min(MAX_RATE_REQUESTS, radius_cap)):
             batch = {hotel["hotel_id"]: hotel for hotel in waiting[:PRICE_CANDIDATE_LIMIT]}
             waiting = waiting[PRICE_CANDIDATE_LIMIT:]
             considered.update(batch)
