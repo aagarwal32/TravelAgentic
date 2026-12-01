@@ -53,6 +53,8 @@ export type FlightTrends = {
   home?: { route: string; avg_fare: number | null; has_data: boolean }
   chart?: { x: string[]; series: { label: string; values: (number | null)[]; home: boolean }[]; years: string; note: string }
   budget_check?: { typical_trip_total: number | null; fits: boolean | null }
+  // Estimated minutes from each city to each searched airport: { destination: { FLL: 34 } }
+  drive_minutes?: { origin: Record<string, number>; destination: Record<string, number> }
 }
 
 export type HotelPick = {

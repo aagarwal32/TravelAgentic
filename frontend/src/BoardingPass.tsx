@@ -16,7 +16,7 @@ export function BoardingPass({ c, flight, onEdit }: {
   // place's airport list is closest-first (Seattle's first is Boeing Field, not SEA).
   const code = (p: Place | undefined, airport?: string) =>
     airport ?? (p ? p.city.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() : '···')
-  const city = (p: Place | undefined, typed: unknown) => (p ? `${p.city}, ${p.state}` : typeof typed === 'string' ? typed : 'Somewhere')
+  const city = (p: Place | undefined, typed: unknown) => (p ? [p.city, p.state].filter(Boolean).join(', ') : typeof typed === 'string' ? typed : 'Somewhere')
 
   const depart = c.depart_date ? day(c.depart_date as string)
     : c.flexible_start ? dayRange(c.flexible_start as string, c.flexible_end as string) : null

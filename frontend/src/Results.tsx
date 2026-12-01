@@ -64,7 +64,8 @@ export function Results({ trip, activeHotel, onHotelHover, onHotelsInView, onAdd
       {offers && (
         <motion.section {...rise(i++)} aria-label="Flights" className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <SectionTitle>Flights</SectionTitle>
-          {flights.length ? flights.map((o) => <FlightCard key={o.offer_id} offer={o} travelers={travelers} />)
+          {flights.length ? flights.map((o) => <FlightCard key={o.offer_id} offer={o} travelers={travelers} drive={trends?.drive_minutes}
+              from={(trip.constraints.origin_place as Place | undefined)?.city} to={to?.city} />)
             : <Empty>{offers.reason ?? 'No flights found for these dates.'}</Empty>}
         </motion.section>
       )}
@@ -166,9 +167,20 @@ function FareInsight({ trends }: { trends: FlightTrends }) {
 const cardLink = 'glass block rounded-3xl p-5 transition focus-visible:outline-none focus-visible:ring-4'
 const external = { target: '_blank', rel: 'noopener noreferrer' }
 
-function FlightCard({ offer, travelers }: { offer: FlightOffer; travelers: number }) {
+// A drive this long is worth pointing out: the flight leaves from or lands somewhere
+// noticeably far from the city (e.g. Fort Lauderdale for Miami)
+const NOTABLE_DRIVE_MIN = 20
+
+function FlightCard({ offer, travelers, drive, from, to }: {
+  offer: FlightOffer; travelers: number; drive?: FlightTrends['drive_minutes']; from?: string; to?: string
+}) {
   const [expired] = useState(() => Date.parse(offer.expires_at) < Date.now())
   const tags = offer.tags.filter((t) => TAG[t])
+  const leave = drive?.origin?.[offer.outbound.origin], land = drive?.destination?.[offer.outbound.destination]
+  const drives = [
+    leave != null && leave >= NOTABLE_DRIVE_MIN && `Leaves from ${offer.outbound.origin} · ≈ ${Math.round(leave)} min from ${from ?? 'home'}`,
+    land != null && land >= NOTABLE_DRIVE_MIN && `Lands at ${offer.outbound.destination} · ≈ ${Math.round(land)} min drive to ${to ?? 'the city'}`,
+  ].filter(Boolean)
   return (
     <a href={googleFlightsUrl(offer, travelers)} {...external}
       aria-label={`Book ${offer.outbound.origin} to ${offer.outbound.destination}, ${money(offer.total_amount)}, on Google Flights (opens in a new tab)`}
@@ -183,6 +195,7 @@ function FlightCard({ offer, travelers }: { offer: FlightOffer; travelers: numbe
         <Leg slice={offer.outbound} />
         {offer.inbound && <Leg slice={offer.inbound} />}
       </div>
+      {drives.map((d) => <p key={String(d)} className="mt-3 text-xs text-amber-200/90">{d}</p>)}
       <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3">
         <span className="text-sm text-sky-200 transition group-hover:text-white">Book on Google Flights <span aria-hidden>↗</span></span>
         <span className="font-mono text-xl font-semibold text-white">{money(offer.total_amount)}</span>

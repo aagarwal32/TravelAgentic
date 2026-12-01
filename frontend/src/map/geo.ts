@@ -36,4 +36,8 @@ export function geocode(label: string): Promise<LngLat | null> {
   return cache.get(q)!
 }
 
+// Rough distance in km; enough to tell whether two points are worth a line between them
+export const km = (a: LngLat, b: LngLat) =>
+  Math.hypot((a[1] - b[1]) * 111, (a[0] - b[0]) * 111 * Math.cos(rad((a[1] + b[1]) / 2)))
+
 export const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches

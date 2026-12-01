@@ -53,9 +53,15 @@ function accepts(cd: Card, a: Answer): boolean {
   return cd.input !== 'text'
 }
 
+// A few real city centers so the mock map looks right; anything else lands on Greenville, SC
+const CITIES: Record<string, [number, number]> = {
+  chicago: [-87.63, 41.88], austin: [-97.74, 30.27], miami: [-80.19, 25.77], seattle: [-122.33, 47.61],
+}
+
 // shortcut: typed cities get no real state; the real backend resolves them from its places table
 function place(text: string, id = `us--${text.toLowerCase().replace(/\W+/g, '-')}`) {
-  return { id, city: text, state: id.split('-')[1].toUpperCase(), latitude: 34.85, longitude: -82.4, airports: ['GSP'] }
+  const [longitude, latitude] = CITIES[text.trim().toLowerCase()] ?? [-82.4, 34.85]
+  return { id, city: text, state: id.split('-')[1].toUpperCase(), latitude, longitude, airports: ['GSP'] }
 }
 
 function save(c: Record<string, unknown>, field: string, a: Answer) {
@@ -120,19 +126,20 @@ function results(c: Record<string, unknown>): TripResponse['results'] {
     status: 'ok', checkin: '2027-03-12', checkout: '2027-03-15', rooms: 1, hotel_budget: 900, over_budget: false,
     picks: [
       { role: 'cheapest' as const, hotel_id: 'lp1', name: 'Downtown Inn', total_price: 312.4, per_night: 104.13, rating: 7.9, distance_km: 1.2,
-        latitude: 34.846, longitude: -82.398, address: '1 Main St' },
+        latitude: 25.774, longitude: -80.193, address: '1 Main St' },
       { role: 'better_value' as const, hotel_id: 'lp2', name: 'Riverside Hotel', total_price: 389, per_night: 129.67, rating: 8.8, distance_km: 0.6,
-        latitude: 34.852, longitude: -82.404, address: '2 River St' },
+        latitude: 25.781, longitude: -80.188, address: '2 River St' },
     ],
   }
   if (c.mode === 'drive') return { hotel_options }
   return {
-    flight_trends: { status: 'ok', home: { route: 'Chicago, IL → Greenville, SC', avg_fare: 182.5, has_data: true },
-      budget_check: { typical_trip_total: 365, fits: true } },
-    flight_offers: { status: 'ok', cheapest_total: 248.3, airports: { ORD: [-87.9, 41.98], GSP: [-82.22, 34.9] }, shortlist: [{
+    flight_trends: { status: 'ok', home: { route: 'Chicago, IL → Miami, FL', avg_fare: 182.5, has_data: true },
+      budget_check: { typical_trip_total: 365, fits: true },
+      drive_minutes: { origin: { ORD: 32 }, destination: { FLL: 34 } } },
+    flight_offers: { status: 'ok', cheapest_total: 248.3, airports: { ORD: [-87.9, 41.98], FLL: [-80.15, 26.07] }, shortlist: [{
       offer_id: 'off_sample', total_amount: 248.3, per_person: 248.3, currency: 'USD', expires_at: '2027-03-01T12:30:00Z',
       from_alternative_airport: false, tags: ['cheapest'],
-      outbound: { origin: 'ORD', destination: 'GSP', depart_at: '2027-03-12T08:05:00', arrive_at: '2027-03-12T11:02:00',
+      outbound: { origin: 'ORD', destination: 'FLL', depart_at: '2027-03-12T08:05:00', arrive_at: '2027-03-12T11:02:00',
         duration_min: 117, stops: 0, carriers: ['United Airlines'] },
       inbound: null }] },
     hotel_options,

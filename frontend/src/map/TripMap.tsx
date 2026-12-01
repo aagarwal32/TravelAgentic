@@ -16,6 +16,8 @@ export type Scene = {
   activeHotel?: string | null // hovered hotel, highlighted on the map
   onHotelHover?: (id: string | null) => void
   onHotelClick?: (id: string) => void
+  // The drive between an airport and the city (or its hotels), drawn dashed
+  groundLegs?: { from: LngLat; to: LngLat; label: string; arrive: boolean }[]
 }
 
 const FOG = {
@@ -43,7 +45,7 @@ export function TripMap({ scene }: { scene: Scene }) {
   const [drawn, setDrawn] = useState(0)
 
   const { phase, origin, destination, choices, highlight, panelWidth, onChoose,
-    hotels, hotelFocus, activeHotel, onHotelHover, onHotelClick } = scene
+    hotels, hotelFocus, activeHotel, onHotelHover, onHotelClick, groundLegs } = scene
   const arc = useMemo(() => (origin && destination ? greatCircle(origin, destination) : null), [origin, destination])
   const padding = useMemo(() => {
     const side = window.innerWidth >= 1024 ? panelWidth + 64 : 40
@@ -81,14 +83,21 @@ export function TripMap({ scene }: { scene: Scene }) {
       map.flyTo({ center: destination, zoom: 13.2, pitch: 62, bearing: -20, padding, duration: duration * 1.4, essential: true })
     else if (choices?.length) fit(choices.map((c) => c.coords), 20, 6)
     else if (phase === 'results' && hotelFocus && hotels?.length) {
-      // Close-up of the hotels in 3D; one hotel alone gets a little city around it
-      const lngs = hotels.map((h) => h.coords[0]), lats = hotels.map((h) => h.coords[1])
+      // Close-up of the hotels in 3D; one hotel alone gets a little city around it. When
+      // the flight lands away from them (FLL for Miami), the airport joins the frame so
+      // the drive from landing to the hotels is visible.
+      const airport = groundLegs?.find((g) => g.arrive)?.from
+      const points = [...hotels.map((h) => h.coords), ...(airport ? [airport] : [])]
+      const lngs = points.map((p) => p[0]), lats = points.map((p) => p[1])
       map.fitBounds([[Math.min(...lngs) - 0.004, Math.min(...lats) - 0.004], [Math.max(...lngs) + 0.004, Math.max(...lats) + 0.004]],
         { padding, pitch: 58, bearing: -18, maxZoom: 15.5, duration, essential: true })
     }
-    else if (origin && destination) fit([origin, destination], phase === 'results' ? 45 : 30, 8)
+    else if (origin && destination)
+      // Results also frame the drives at each end, so landing and the hotels show together
+      fit([origin, destination, ...(phase === 'results' ? groundLegs ?? [] : []).flatMap((g) => [g.from, g.to])],
+        phase === 'results' ? 45 : 30, 8)
     else if (origin || destination) map.flyTo({ center: (origin ?? destination)!, zoom: 4.2, pitch: 25, padding, duration, essential: true })
-  }, [loaded, phase, origin, destination, choices, padding, hotelFocus, hotels])
+  }, [loaded, phase, origin, destination, choices, padding, hotelFocus, hotels, groundLegs])
 
   // Idle: the globe turns slowly. Searching: orbit the destination city.
   useFrames(loaded && !held && phase === 'idle', (dt) => {
@@ -141,6 +150,22 @@ export function TripMap({ scene }: { scene: Scene }) {
               layout={{ 'line-cap': 'round', 'line-join': 'round' }} />
           </Source>
         )}
+        {phase === 'results' && !!groundLegs?.length && (
+          <Source id="ground" type="geojson" data={{ type: 'FeatureCollection', features: groundLegs.map((g) => ({
+            type: 'Feature' as const, properties: {}, geometry: { type: 'LineString' as const, coordinates: [g.from, g.to] } })) }}>
+            <Layer id="ground-line" type="line" slot="top"
+              paint={{ 'line-color': '#fcd34d', 'line-width': 2.5, 'line-dasharray': [1.5, 1.5], 'line-opacity': 0.9, 'line-emissive-strength': 1 }}
+              layout={{ 'line-cap': 'round' }} />
+          </Source>
+        )}
+        {/* Drive labels only in the hotel close-up: at country zoom they crowd the pins */}
+        {phase === 'results' && hotelFocus && groundLegs?.filter((g) => g.arrive).map((g) => (
+          <Marker key={g.label + g.from.join()} longitude={(g.from[0] + g.to[0]) / 2} latitude={(g.from[1] + g.to[1]) / 2}>
+            <span className="rounded-full bg-slate-950/80 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-amber-200 ring-1 ring-amber-300/40 backdrop-blur">
+              {g.label}
+            </span>
+          </Marker>
+        ))}
         {origin && <Marker longitude={origin[0]} latitude={origin[1]}><Pin tone="origin" /></Marker>}
         {destination && <Marker longitude={destination[0]} latitude={destination[1]}><Pin tone="destination" /></Marker>}
         {choices?.map((c) => (

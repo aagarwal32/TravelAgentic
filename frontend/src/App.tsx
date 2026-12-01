@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent, type 
 import { resumeTrip, startTrip, type OnStep } from './api.ts'
 import { BoardingPass } from './BoardingPass.tsx'
 import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts'
-import { geocode, type LngLat } from './map/geo.ts'
+import { geocode, km, type LngLat } from './map/geo.ts'
 import { TripMap, type Scene } from './map/TripMap.tsx'
 import { QuestionCard } from './QuestionCard.tsx'
 import { Results } from './Results.tsx'
@@ -136,6 +136,25 @@ export default function App() {
   const picks = trip?.results.hotel_options?.picks
   const hotels = useMemo(() => (picks ?? []).flatMap((h) => h.latitude != null && h.longitude != null
     ? [{ id: h.hotel_id, label: money(h.total_price), coords: [h.longitude, h.latitude] as LngLat }] : []), [picks])
+  // The drives at each end of the flight: home to the departure airport, and the arrival
+  // airport to the hotels (or the city when no hotel has a position). Shown when the
+  // airport is more than a few km away, labelled with the backend's drive estimate.
+  const drive = trip?.results.flight_trends?.drive_minutes
+  const groundLegs = useMemo(() => {
+    if (!done || !cheapest) return []
+    const stay: LngLat | undefined = hotels.length
+      ? [hotels.reduce((sum, h) => sum + h.coords[0], 0) / hotels.length, hotels.reduce((sum, h) => sum + h.coords[1], 0) / hotels.length]
+      : destination
+    const legs: NonNullable<Scene['groundLegs']> = []
+    const add = (from: LngLat | undefined, to: LngLat | undefined, minutes: number | undefined, arrive: boolean) => {
+      if (from && to && km(from, to) > 3)
+        legs.push({ from, to, arrive, label: minutes != null ? `≈ ${Math.round(minutes)} min drive` : 'Drive' })
+    }
+    add(origin, fromAirport, drive?.origin?.[cheapest.outbound.origin], false)
+    add(toAirport, stay, drive?.destination?.[cheapest.outbound.destination], true)
+    return legs
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- airports compared by value
+  }, [done, cheapest?.offer_id, hotels, origin, destination, fromKey, toKey, drive])
   function onHotelClick(id: string) {
     setActiveHotel(id)
     document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -143,7 +162,7 @@ export default function App() {
   const scene: Scene = {
     phase: !trip ? 'idle' : searching ? 'searching' : done ? 'results' : 'intake',
     origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: done ? 500 : 440, onChoose,
-    hotels, hotelFocus, activeHotel, onHotelHover: setActiveHotel, onHotelClick,
+    hotels, hotelFocus, activeHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
   }
 
   // An edit restarts the trip from a sentence restating it (see editTrip.ts)
