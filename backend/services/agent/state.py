@@ -214,6 +214,10 @@ class RouteTrend(TypedDict):
     # (0-1); None without history. Also on RouteOption. Flight search notes it when missing.
     largest_carrier: Optional[str]
     largest_share: Optional[float]
+    # True when the route has fares but not in at least 4 of the newest 8 quarters with one
+    # in the trip's quarter (the same freshness rule alternatives need), so avg_fare may be
+    # an all-year or old average. Only on the home route.
+    limited_history: NotRequired[bool]
 
 
 class RouteOption(TypedDict):
@@ -256,6 +260,13 @@ class SearchAirports(TypedDict):
     destination: list[str]
 
 
+class DriveMinutes(TypedDict):
+    # Approximate one-way drive from each place's center to each search airport, in minutes
+    # (straight-line km x 1.3 at 100 km/h). Flight ranking adds them to flight time.
+    origin: dict[str, int]           # {"ORD": 148, "CMI": 7}
+    destination: dict[str, int]
+
+
 class CandidateDates(TypedDict):
     depart_date: str
     return_date: Optional[str]       # None for one-way
@@ -273,6 +284,7 @@ class FlightTrends(TypedDict):
     options: NotRequired[list[RouteOption]]
     chart: NotRequired[FareChart]
     search_airports: NotRequired[SearchAirports]  # what flight_search should search
+    drive_minutes: NotRequired[DriveMinutes]      # to each search airport
     candidate_dates: NotRequired[list[CandidateDates]]
     budget_check: NotRequired[BudgetCheck]
 
@@ -296,6 +308,9 @@ class FlightMetrics(TypedDict):
     different_return_airport: bool           # round trip: out of BUR, back to LGB
     red_eye: bool                            # in the air between 1 and 4 am local time
     carry_on_included: Optional[bool]        # None when the fare rules don't say
+    # Approximate driving to and from the airports for the whole trip (both ends, both ways),
+    # from flight_trends.drive_minutes; None without it. Ranking compares flight + drive time.
+    drive_min: NotRequired[Optional[int]]
 
 
 class FlightOffer(TypedDict):

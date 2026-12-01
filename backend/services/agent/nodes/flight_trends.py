@@ -21,8 +21,9 @@ from services.fare_trends_service import (
     get_quarterly_fares_for_markets, get_route_fare_for_markets, has_fresh_history,
     quarters_in_window, recent_quarters, select_alternative, select_departure_dates, select_near_miss,
 )
-from services.location_service import (NO_LOCATION_DATA, LocationDataMissing, market_airport_codes,
-                                       nearby_alternative_markets, place_label, search_airport_codes)
+from services.location_service import (NO_LOCATION_DATA, LocationDataMissing, drive_minutes,
+                                       market_airport_codes, nearby_alternative_markets, place_label,
+                                       search_airport_codes)
 
 # Market links flight search can trust: DOT's own Table 1a and the hand-checked fixes,
 # not a Table 6 name match (which maps Teterboro, TEB, into a market).
@@ -210,9 +211,21 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
     if not candidates:
         return empty_result("empty", "no representable return dates within the departure window")
     cost = estimate_flight_cost(home_fare, c.travelers, c.trip_type)
+    search_airports = {
+        key: search_airport_codes(
+            db, place, verified,
+            selected[side].market_id if selected[side] is not None else None,
+            near_misses[side].market_id if near_misses[side] is not None else None,
+            hubs[side].market_id if hubs[side] is not None else None)
+        for key, side, place in (("origin", "departure", origin),
+                                 ("destination", "arrival", destination))
+    }
     return {
         "status": "ok",
         "home": {"route": home_label, "avg_fare": _money(home_fare), "has_data": home_fare is not None,
+                 # e.g. Champaign → Denver: 3 rows, none in Oct-Dec, so $324 is an all-year mean
+                 "limited_history": home_fare is not None and not has_fresh_history(
+                     db, origin_id, destination_id, quarters, recent),
                  **_largest_carrier(db, origin_id, destination_id)},
         "options": options,
         "chart": {
@@ -226,15 +239,9 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
                     "with all-year fallback. Round trips estimate two each-way fares per traveler. "
                     "Distances are straight-line km; hotels and ground transport are excluded.",
         },
-        "search_airports": {
-            key: search_airport_codes(
-                db, place, verified,
-                selected[side].market_id if selected[side] is not None else None,
-                near_misses[side].market_id if near_misses[side] is not None else None,
-                hubs[side].market_id if hubs[side] is not None else None)
-            for key, side, place in (("origin", "departure", origin),
-                                     ("destination", "arrival", destination))
-        },
+        "search_airports": search_airports,
+        "drive_minutes": {key: drive_minutes(db, place, search_airports[key])
+                          for key, place in (("origin", origin), ("destination", destination))},
         "candidate_dates": candidates,
         "budget_check": {"typical_trip_total": _money(cost),
                          "fits": None if cost is None or c.budget is None else cost <= c.budget},

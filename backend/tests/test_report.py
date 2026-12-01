@@ -55,6 +55,17 @@ class ReportTests(unittest.TestCase):
         self.assertIn("https://www.delta.com", text)
         self.assertIn("https://www.google.com/travel/flights?q=x", text)
 
+    def test_limited_home_history_and_drive_time_are_shown(self):
+        text = "\n".join(FORMATTERS["flight_trends"]({"status": "ok", "home": {
+            "route": "Champaign, IL → Denver, CO", "avg_fare": 324.09, "has_data": True, "limited_history": True}}))
+        self.assertIn("$324.09 each way on average (limited history", text)
+        leg = {"origin": "ORD", "destination": "DEN", "depart_at": "2026-12-19T06:05:00",
+               "arrive_at": "2026-12-19T07:40:00", "duration_min": 155, "stops": 0, "carriers": ["United"]}
+        text = "\n".join(FORMATTERS["flight_offers"]({"status": "ok", "shortlist": [{
+            "total_amount": 198.0, "outbound": leg, "inbound": None, "tags": ["fastest"],
+            "metrics": {"drive_min": 300}}]}))
+        self.assertIn("fastest, about 5h00 driving to and from airports", text)
+
     def test_long_chart_labels_are_not_cut_off(self):
         label = "Chicago, IL → Los Angeles, CA"
         text = "\n".join(FORMATTERS["flight_trends"]({"status": "ok", "chart": {

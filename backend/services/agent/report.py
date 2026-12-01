@@ -61,6 +61,8 @@ def format_flight_trends(trends: dict) -> list[str]:
     home = trends.get("home")
     if home:
         fare = f"{_money(home['avg_fare'])} each way on average" if home.get("has_data") else "no fare history"
+        if home.get("limited_history"):
+            fare += " (limited history: few recent quarters, so a rough guide)"
         lines.append(f"  Route: {home['route']}, {fare}")
     for option in trends.get("options") or []:
         kind = option.get("kind") or ("alternative" if option.get("suggested") else "near_miss")
@@ -132,6 +134,8 @@ def format_flight_offers(offers: dict) -> list[str]:
                                                ("airport_change", "airport change"),
                                                ("different_return_airport", "returns to another airport"))
                       if metrics.get(key)]
+            if metrics.get("drive_min"):
+                notes.append(f"about {_duration(metrics['drive_min'])} driving to and from airports")
             if notes:
                 lines.append(f"    {'':>10}  {', '.join(notes).replace('_', ' ')}")
     return lines

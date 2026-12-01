@@ -2,6 +2,7 @@
 from datetime import date, datetime, timedelta, timezone
 from itertools import product
 import re
+from typing import Optional
 
 from pydantic import ValidationError
 
@@ -111,6 +112,35 @@ def _extras(anchor: date, near_ties: list[date], start: date, end: date, prices:
 def _stops(offer: dict) -> int:
     """The most stops on any slice: max_connections limits each slice, like Duffel's own filter."""
     return max(leg["stops"] for leg in (offer["outbound"], offer.get("inbound")) if leg)
+
+
+def _drive_minutes(trends: dict) -> Optional[tuple[dict, dict]]:
+    """(origin, destination) {IATA: minutes} from flight_trends, or None without them."""
+    drive = trends.get("drive_minutes")
+    if not isinstance(drive, dict):
+        return None
+    sides = []
+    for side in ("origin", "destination"):
+        found = drive.get(side)
+        if not isinstance(found, dict):
+            return None
+        sides.append({str(code).strip().upper(): minutes for code, minutes in found.items()
+                      if isinstance(minutes, (int, float)) and minutes >= 0})
+    return sides[0], sides[1]
+
+
+def _add_drive(offer: dict, origin_drive: dict, destination_drive: dict) -> None:
+    """Set metrics.drive_min: to and from the airports, both ends, every leg of the trip.
+
+    Outbound leaves from the origin side and lands on the destination side; the return
+    the other way round. An airport without an estimate counts as 0.
+    """
+    total = 0
+    for leg, leave, land in ((offer.get("outbound"), origin_drive, destination_drive),
+                             (offer.get("inbound"), destination_drive, origin_drive)):
+        if leg:
+            total += leave.get(leg["origin"], 0) + land.get(leg["destination"], 0)
+    offer["metrics"]["drive_min"] = round(total)
 
 
 def _coverage(trends: dict, options: dict, logs: list[dict], found: list[list[dict]]) -> list[CoverageNote]:
@@ -257,6 +287,7 @@ def flight_search(state: TripState) -> dict:
     # else from every offer (any_prices). See the shortlist step for how the limit applies.
     prices, any_prices = {}, {}
     blocked = None
+    drive = _drive_minutes(trends)   # ranking compares flight + drive time when known
 
     def choosing() -> dict:
         return prices or any_prices
@@ -285,6 +316,9 @@ def flight_search(state: TripState) -> dict:
             log["error"] = str(exc)
             found_per_search.append([])
         else:
+            if drive:
+                for offer in found:
+                    _add_drive(offer, *drive)
             found_per_search.append(found)
             offers_by_kind[kind].extend(found)
             within = [offer for offer in found if c.max_connections is None or _stops(offer) <= c.max_connections]

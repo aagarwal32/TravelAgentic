@@ -113,7 +113,12 @@ class FlightTrendsTests(unittest.TestCase):
         assert_contract(self, result, FlightTrends)
         if result["status"] == "ok":
             self.assertEqual(set(result), {"status", "home", "options", "chart", "search_airports",
-                                           "candidate_dates", "budget_check"})
+                                           "drive_minutes", "candidate_dates", "budget_check"})
+            self.assertIs(type(result["home"]["limited_history"]), bool)
+            for side, codes in result["search_airports"].items():
+                # Every search airport is in the fixtures, so each gets a drive estimate
+                self.assertEqual(set(result["drive_minutes"][side]), set(codes))
+                self.assertTrue(all(type(m) is int and m >= 0 for m in result["drive_minutes"][side].values()))
             for value, contract in ((result["home"], RouteTrend), (result["chart"], FareChart),
                                     (result["search_airports"], SearchAirports),
                                     (result["budget_check"], BudgetCheck)):
@@ -323,6 +328,21 @@ class FlightTrendsTests(unittest.TestCase):
             db.commit()
         self.add_fares(4, 2, [(2024, 2), (2024, 3), (2024, 4), (2025, 2)], 60)
         self.assertNotIn(["STL"], [o["airports"] for o in self.run_node()["options"] if o["kind"] != "hub"])
+
+    def test_home_fare_on_thin_history_is_flagged_limited(self):
+        self.real_selection()
+        # The home route has three 2025 quarters: an average, but a rough one
+        result = self.run_node()
+        self.assertTrue(result["home"]["has_data"])
+        self.assertTrue(result["home"]["limited_history"])
+        self.add_fares(1, 2, [(2024, 1), (2024, 2)], 210)
+        self.assertFalse(self.run_node()["home"]["limited_history"])
+
+    def test_drive_minutes_grow_with_distance(self):
+        drive = self.run_node()["drive_minutes"]["origin"]
+        # CMI is in town; the fixture's MDW is farther (1.3 x straight-line km at 100 km/h)
+        self.assertLess(drive["CMI"], 30)
+        self.assertGreater(drive["MDW"], drive["CMI"] + 30)
 
     def test_the_busiest_nearby_market_is_searched_as_the_hub(self):
         self.real_selection()

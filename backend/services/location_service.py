@@ -38,7 +38,9 @@ ALTERNATIVE_MARKET_RADIUS_KM = 400  # city to nearest eligible airport, straight
 # bigger one (Hawthorne, HHR, has 0/day in the Los Angeles market).
 MIN_AIRPORT_PASSENGERS = 100
 ROAD_DISTANCE_FACTOR = 1.3  # rough detour allowance, not a measured road distance
-ASSUMED_DRIVING_SPEED_KMH = 80
+# Calibrated on Urbana, IL: 1.3 x km / 100 km/h gives IND ~2.2 h and ORD ~2.5 h, close to
+# real drives (about 1.5-2 h and 2.5 h); 80 km/h overstated both. Ratios matter most.
+ASSUMED_DRIVING_SPEED_KMH = 100
 MAX_CHOICES = 5           # most places shown on a "Which Greenville?" card
 NO_LOCATION_DATA = ("The location tables (us_places, airports) are missing or empty. Load them "
                     "from backend/ with: python -m scripts.ingest_locations (see docs/data.md)")
@@ -285,17 +287,32 @@ class NearbyMarket(NamedTuple):
 
 
 def approximate_drive_hours(straight_line_km: float) -> float:
-    """Rough drive-time estimate: straight-line km * 1.3 / 80 km/h.
+    """Rough drive-time estimate: straight-line km * 1.3 / 100 km/h.
 
     This is a documented heuristic, not a route calculation, road mileage, or a
     ground-transport price. Display it as approximate and keep straight-line
     distance separately labelled. Traffic, road access and geography can differ
     substantially. FlightTrends has no drive-time field; its distance_km remains
-    the straight-line measurement, with this estimate available to diagnostics.
+    the straight-line measurement; drive_minutes uses this estimate for flight ranking.
     """
     if not isfinite(straight_line_km) or straight_line_km < 0:
         raise ValueError("straight_line_km must be finite and nonnegative")
     return straight_line_km * ROAD_DISTANCE_FACTOR / ASSUMED_DRIVING_SPEED_KMH
+
+
+def drive_minutes(db: Session, place: Place, codes: list[str]) -> dict[str, int]:
+    """{IATA: approximate one-way drive minutes from the place's center} for known airports.
+
+    Flight ranking adds these to flight time so "fastest" and "best balance" compare
+    door to door (a nonstop from a hub 2.5 h away vs a connection from the local airport).
+    Unknown codes are left out.
+    """
+    if not codes:
+        return {}
+    rows = db.scalars(select(Airport).where(Airport.iata.in_(codes))).all()
+    return {airport.iata: round(60 * approximate_drive_hours(distance_km(
+                place.latitude, place.longitude, airport.latitude, airport.longitude)))
+            for airport in rows}
 
 
 def _search_eligible_airports(db: Session, verified_airport_markets: Mapping[str, int]) -> list[Airport]:

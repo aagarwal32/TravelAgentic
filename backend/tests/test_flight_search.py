@@ -155,6 +155,24 @@ class FlightSearchTests(unittest.TestCase):
         self.assertEqual([item.kwargs["from_alternative_airport"] for item in self.search.call_args_list],
                          [False, True, True])
 
+    def test_offers_carry_the_drive_to_and_from_the_airports(self):
+        trends = {"status": "ok", "search_airports": {"origin": ["ORD", "MKE"], "destination": ["JFK"]},
+                  "options": [{"side": "departure", "airports": ["MKE"], "suggested": False, "kind": "hub"}],
+                  "drive_minutes": {"origin": {"ORD": 20, "MKE": 120}, "destination": {"JFK": 30}}}
+        self.search.side_effect = lambda origin, *args, **kwargs: [
+            self.offer_from(origin, 420.0, f"off_{origin}")]
+        result = self.run_node(TRIP, flight_trends=trends)
+        drive = {offer["outbound"]["origin"]: offer["metrics"]["drive_min"] for offer in result["shortlist"]}
+        # Both ends, both ways: (20 + 30) x 2 and (120 + 30) x 2
+        self.assertEqual(drive, {"ORD": 100, "MKE": 300})
+        fastest = next(offer for offer in result["shortlist"] if "fastest" in offer["tags"])
+        self.assertEqual(fastest["outbound"]["origin"], "ORD")
+
+    def test_without_drive_minutes_offers_have_no_drive_time(self):
+        self.search.return_value = [self.offer]
+        result = self.run_node(TRIP, flight_trends={**FULL_TRENDS, "drive_minutes": "bad"})
+        self.assertNotIn("drive_min", result["shortlist"][0]["metrics"])
+
     def test_hub_offers_are_always_kept(self):
         trends = {"status": "ok", "search_airports": {"origin": ["ORD", "MKE"], "destination": ["JFK"]},
                   "options": [{"side": "departure", "airports": ["MKE"], "suggested": False, "kind": "hub"}]}
