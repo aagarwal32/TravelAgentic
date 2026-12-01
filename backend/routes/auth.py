@@ -1,3 +1,4 @@
+from hashlib import sha256
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
@@ -5,6 +6,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from core.auth_limits import RateLimiter, get_auth_limiter
 from core.security import (
     SESSION_COOKIE, authenticate_user, create_access_token, get_current_user, get_password_hash,
     oauth2_scheme, revoke_tokens, token_expiry,
@@ -18,6 +20,25 @@ from services.account_mail import Mailer, deliver_link, get_mailer
 from services.email_verification import consume_link, new_link, request_link
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+AuthLimiter = Annotated[RateLimiter, Depends(get_auth_limiter)]
+
+
+def check_quota(limiter: RateLimiter, action: str, key: str, limit: int) -> None:
+    retry = limiter.consume((action, key), limit)
+    if retry:
+        raise HTTPException(429, "Too many attempts. Please try again later.",
+                            headers={"Retry-After": str(retry)})
+
+
+def ip_quota(action: str, limit: int):
+    def check_ip(request: Request, limiter: AuthLimiter) -> None:
+        # Uvicorn resolves trusted proxy hops once, before creating this request.
+        client = request.client.host if request.client else "unknown"
+        check_quota(limiter, action, client, limit)
+    return check_ip
+
+
+login_ip_quota = ip_quota("login-ip", settings.AUTH_LOGIN_IP_LIMIT)
 
 
 @router.get("/config")
@@ -34,7 +55,10 @@ def me(request: Request, response: Response, current_user: Annotated[User, Depen
     return current_user
 
 
-def password_user(form: Annotated[OAuth2PasswordRequestForm, Depends()], db: Session = Depends(get_db)) -> User:
+def password_user(_ip: Annotated[None, Depends(login_ip_quota)], form: Annotated[OAuth2PasswordRequestForm, Depends()],
+                  limiter: AuthLimiter, db: Session = Depends(get_db)) -> User:
+    identifier = form.username.lower() if "@" in form.username else form.username
+    check_quota(limiter, "login-id", sha256(identifier.encode()).hexdigest(), settings.AUTH_LOGIN_IDENTIFIER_LIMIT)
     user = authenticate_user(db, form.username, form.password)
     if not user:
         raise HTTPException(
@@ -101,7 +125,9 @@ def logout(request: Request, response: Response, bearer: Annotated[str | None, D
     response.headers["Cache-Control"] = "no-store"
 
 
-@router.post("/google", response_model=UserResponse, dependencies=[Depends(require_same_origin)])
+@router.post("/google", response_model=UserResponse, dependencies=[
+    Depends(require_same_origin), Depends(ip_quota("google-ip", settings.AUTH_GOOGLE_IP_LIMIT)),
+])
 def google_session(
     body: GoogleSignInRequest, request: Request, response: Response, db: Session = Depends(get_db),
 ) -> User:
@@ -110,7 +136,8 @@ def google_session(
     return start_session(request, response, user)
 
 
-@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED,
+             dependencies=[Depends(ip_quota("signup-ip", settings.AUTH_SIGNUP_IP_LIMIT))])
 def register(
     request: UserRegisterRequest, tasks: BackgroundTasks, mailer: Annotated[Mailer, Depends(get_mailer)],
     db: Session = Depends(get_db),

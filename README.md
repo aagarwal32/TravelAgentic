@@ -136,7 +136,7 @@ The local database is also not committed; everyone builds their own from the dat
 From `backend/`, with the virtual environment active:
 
 ```bash
-fastapi dev main.py
+fastapi dev main.py --no-proxy-headers
 ```
 
 Open http://localhost:8000/docs to see the API. The server reloads when you save a file, and creates any missing database tables on startup.
@@ -189,9 +189,12 @@ See [Google Identity Services setup](https://developers.google.com/identity/gsi/
 
 The Google button uses popup sign-in. A matching verified password account requires its
 existing password once before the Google identity is linked. Behind an HTTPS
-reverse proxy, preserve the public Host header and configure Uvicorn to trust
-forwarded scheme headers from that proxy so origin checks and secure cookies
-use the public HTTPS origin.
+reverse proxy, preserve the public Host header and have the proxy set the forwarded
+scheme and append the connecting client IP to `X-Forwarded-For`. For the FastAPI
+CLI, enable proxy headers with an explicit `--forwarded-allow-ips` list of trusted
+proxy IPs or CIDRs. The `python main.py` launcher reads the same list from
+`FORWARDED_ALLOW_IPS` in the backend settings and defaults to an empty list.
+This supplies the client IP for auth throttling and the HTTPS scheme for secure cookies.
 
 ## Docs
 

@@ -1,6 +1,6 @@
 from typing import List, Literal, Optional
 from pydantic_settings import BaseSettings
-from pydantic import AnyHttpUrl, SecretStr, field_validator
+from pydantic import AnyHttpUrl, PositiveInt, SecretStr, field_validator
 
 # reads from .env
 class Settings(BaseSettings):
@@ -11,6 +11,12 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_ID: Optional[str] = None
 
     AUTH_PUBLIC_URL: AnyHttpUrl = AnyHttpUrl("http://localhost:5173")
+    AUTH_RATE_WINDOW_SECONDS: PositiveInt = 900
+    AUTH_LOGIN_IP_LIMIT: PositiveInt = 60
+    AUTH_LOGIN_IDENTIFIER_LIMIT: PositiveInt = 10
+    AUTH_SIGNUP_IP_LIMIT: PositiveInt = 20
+    AUTH_GOOGLE_IP_LIMIT: PositiveInt = 60
+    FORWARDED_ALLOW_IPS: str = ""
     EMAIL_BACKEND: Literal["console", "smtp"] = "console"
     EMAIL_FROM: str = "TravelAgentic <no-reply@localhost>"
     SMTP_HOST: str = "localhost"

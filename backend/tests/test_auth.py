@@ -24,12 +24,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 # Supply required application settings when no .env is present.
 with patch.dict(os.environ, {
     "SECRET_KEY": "test-only-secret-key-at-least-32-bytes-long", "DATABASE_URL": "sqlite://",
 }):
     import models  # noqa: F401  registers every model on Base.metadata
+    from core.auth_limits import MemoryRateLimiter, get_auth_limiter
     from core.config import settings
     from core.security import SESSION_COOKIE, get_current_user
     from db.database import Base, get_db
@@ -70,6 +72,8 @@ class AuthTests(unittest.TestCase):
                 db.close()
 
         app.dependency_overrides[get_db] = test_db
+        limiter = MemoryRateLimiter(900)
+        app.dependency_overrides[get_auth_limiter] = lambda: limiter
         self.addCleanup(app.dependency_overrides.clear)
         # Not used as a context manager, so the startup hook (create_tables) doesn't run
         self.client = TestClient(app)
@@ -111,6 +115,24 @@ class AuthTests(unittest.TestCase):
         for changes in ({"password": "short"}, {"email": "not-an-email"}, {"username": "ab"}):
             with self.subTest(changes=changes):
                 self.assertEqual(self.register(**changes).status_code, 422)
+
+    def test_validation_errors_keep_submitted_values_private(self):
+        app.dependency_overrides[get_current_user] = lambda: models.User(id=1)
+        marker = "Qx!9"
+        responses = [
+            self.register(password=marker),
+            self.client.post(REGISTER, json={"password": marker}),  # missing fields expose the whole body
+            self.client.get("/api/hotels/test", params={"adults": marker}),
+        ]
+        for response in responses:
+            with self.subTest(path=response.request.url.path):
+                self.assertEqual(response.status_code, 422)
+                self.assertNotIn(marker, response.text)
+
+    def test_registration_rejects_email_shaped_username(self):
+        self.assertEqual(self.register(username="Other@Example.org").status_code, 422)
+        with self.session() as db:
+            self.assertEqual(db.query(models.User).count(), 0)
 
     def test_register_limits_match_database_columns(self):
         # The users table allows 25 characters; longer values would crash on Postgres
@@ -217,6 +239,75 @@ class AuthTests(unittest.TestCase):
             self.assertEqual((failed.status_code, failed.content), (202, missing.content))
 
     # login
+
+    def test_legacy_login_selects_exactly_one_password_match(self):
+        from core.security import get_password_hash
+
+        identifier = "shared@example.org"
+        with self.session.begin() as db:
+            db.add_all([
+                models.User(id=1, username=identifier, email="first@example.org", email_verified=True,
+                            hashed_password=get_password_hash("first-password")),
+                models.User(id=2, username="second", email=identifier, email_verified=True,
+                            hashed_password=get_password_hash("second-password")),
+            ])
+        for user_id, password in ((1, "first-password"), (2, "second-password")):
+            with self.subTest(user_id=user_id):
+                response = self.login(identifier, password)
+                self.assertEqual(response.status_code, 200)
+                me = self.client.get(ME, headers={"Authorization": "Bearer " + response.json()["access_token"]})
+                self.assertEqual(me.json()["id"], user_id)
+
+        with self.session.begin() as db:
+            db.get(models.User, 2).hashed_password = db.get(models.User, 1).hashed_password
+        ambiguous = self.login(identifier, "first-password")
+        self.assertEqual(ambiguous.status_code, 401)
+        self.assertEqual(ambiguous.json(), self.login(identifier, "wrong-password").json())
+
+    def test_login_throttles_one_identifier_across_both_routes_and_ips(self):
+        with (patch.object(settings, "AUTH_LOGIN_IDENTIFIER_LIMIT", 10),
+              patch.object(auth, "authenticate_user", return_value=None) as authenticate):
+            for _ in range(10):
+                self.assertEqual(self.login("Shared@Example.org").status_code, 401)
+            other = TestClient(app, client=("192.0.2.8", 1234))
+            blocked = other.post("/api/auth/session", headers={"Origin": "http://testserver"},
+                                 data={"username": "shared@example.org", "password": "wrong"})
+            self.assertEqual(blocked.status_code, 429)
+            self.assertTrue(1 <= int(blocked.headers["Retry-After"]) <= 900)
+            self.assertEqual(authenticate.call_count, 10)
+            self.assertEqual(other.post(LOGIN, data=USER).status_code, 401)
+
+    def test_ip_quotas_cover_auth_routes_and_ignore_untrusted_forwarding(self):
+        headers = {"Origin": "http://testserver"}
+        client = TestClient(app, headers=headers)
+        for route, limit in ((LOGIN, settings.AUTH_LOGIN_IP_LIMIT),
+                             (REGISTER, settings.AUTH_SIGNUP_IP_LIMIT),
+                             ("/api/auth/google", settings.AUTH_GOOGLE_IP_LIMIT)):
+            with self.subTest(route=route):
+                for i in range(limit):
+                    response = client.post(route, json={}, headers={"X-Forwarded-For": f"192.0.2.{i + 1}"})
+                    self.assertEqual(response.status_code, 422)
+                if route == LOGIN:
+                    blocked = client.post("/api/auth/session", data=USER)
+                elif route == REGISTER:
+                    blocked = client.post(route, json=USER)
+                else:
+                    blocked = client.post(route, json={"credential": "sample", "password": "link-password"})
+                self.assertEqual(blocked.status_code, 429)
+                self.assertIn("Retry-After", blocked.headers)
+        with self.session() as db:
+            self.assertEqual(db.query(models.User).count(), 0)
+
+    def test_trusted_proxy_uses_nearest_untrusted_client_ip(self):
+        proxy = ProxyHeadersMiddleware(app, trusted_hosts="10.0.0.0/24")
+        client = TestClient(proxy, client=("10.0.0.1", 1234))
+        for i in range(settings.AUTH_SIGNUP_IP_LIMIT + 1):
+            response = client.post(REGISTER, json={}, headers={
+                "X-Forwarded-For": f"192.0.2.{i + 1}, 198.51.100.1, 10.0.0.2",
+            })
+            self.assertEqual(response.status_code, 422 if i < settings.AUTH_SIGNUP_IP_LIMIT else 429)
+        other = client.post(REGISTER, json={}, headers={"X-Forwarded-For": "198.51.100.2, 10.0.0.2"})
+        self.assertEqual(other.status_code, 422)
 
     def test_login_with_username_or_email_in_any_case(self):
         self.register_verified()
@@ -411,6 +502,8 @@ class GoogleAuthTests(unittest.TestCase):
                 yield db
 
         app.dependency_overrides[get_db] = test_db
+        limiter = MemoryRateLimiter(900)
+        app.dependency_overrides[get_auth_limiter] = lambda: limiter
         self.addCleanup(app.dependency_overrides.clear)
         self.client = TestClient(app, headers={"Origin": "http://testserver"})
         self.enterContext(patch.object(settings, "GOOGLE_CLIENT_ID", "test-web-client"))
@@ -534,6 +627,25 @@ class GoogleAuthTests(unittest.TestCase):
         self.assertEqual(self.client.get(ME).status_code, 401)
         with self.session() as db:
             self.assertEqual(db.query(models.User).count(), 0)
+
+
+class RateLimiterTests(unittest.TestCase):
+    def test_concurrent_attempts_and_rolling_expiry(self):
+        now = 0
+        limiter = MemoryRateLimiter(15, clock=lambda: now)
+        key = ("login-ip", "192.0.2.1")
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            delays = list(workers.map(lambda _: limiter.consume(key, 2), range(8)))
+        self.assertEqual(sorted(delays), [0, 0] + [15] * 6)
+        now = 14.9
+        self.assertEqual(limiter.consume(key, 2), 1)
+        now = 15
+        self.assertEqual(limiter.consume(key, 2), 0)
+        now = 18
+        self.assertEqual(limiter.consume(key, 2), 0)
+        now = 30
+        self.assertEqual(limiter.consume(key, 2), 0)
+        self.assertEqual(limiter.consume(key, 2), 3)
 
 
 if __name__ == "__main__":

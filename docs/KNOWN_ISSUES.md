@@ -62,24 +62,37 @@ payment details), so there's no "buy this offer on the airline's site" link. The
 links to prefilled searches instead (see N1). Real checkout would need a booking flow,
 or Duffel Links (a hosted checkout — with the live key that means real charges).
 
-### O9. Usernames can conflict with email login, and validation errors echo passwords
+### O9. Registration accepts whitespace in usernames
 
-`backend/schemas/user.py` limits username length but allows email-shaped and blank-space
-usernames. Registration enforces uniqueness separately for username and email.
-`backend/core/security.py` searches both columns and checks the first match, so a valid
-identifier can refer to two accounts. React also trims usernames while the API stores
-them as submitted. On invalid password length, the registration API's 422 response
-includes the submitted password in its validation details.
-
-### O11. Authentication attempts lack application-level throttling
-
-`backend/routes/auth.py` has no application-level throttling on password sign-in,
-registration, or Google sign-in and linking. Infrastructure-level limits need separate
-verification.
+React trims usernames while the API stores them as submitted, including whitespace-only
+names that satisfy the length limits.
 
 ---
 
 ## Fixed
+
+### F26. Request validation echoed submitted values (formerly part of O9)
+
+FastAPI's default 422 response could include a password on its own or inside the
+entire registration body. The application-wide request validation handler returns
+public field labels and fixed messages. Raw input, validator context and arbitrary
+nested keys stay out of the response.
+
+### F27. An email and another account's username could share a login (formerly part of O9)
+
+Registration rejects email-shaped usernames. For existing collisions, both password
+login routes compare every candidate and authenticate only a unique password match
+with a verified email. An ambiguous password gets the usual 401. Existing accounts
+need no migration.
+
+### F28. Authentication attempts lacked application-level throttling (formerly O11)
+
+Bearer and cookie login share limits of 60 attempts per IP and 10 per identifier
+in a rolling 15-minute window. Signup allows 20 per IP and Google sign-in and linking
+share 60 per IP. A blocked request returns 429 with the seconds to wait in
+`Retry-After`. Each process keeps its own counters, which reset on restart.
+The [backend environment example](../backend/.env.example) lists the settings.
+See the [server setup](../README.md) for trusted proxy configuration.
 
 ### F25. Password signup and account recovery (formerly O8)
 

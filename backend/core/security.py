@@ -77,17 +77,22 @@ def revoke_tokens(db: Session, tokens: set[str]) -> None:
 
 # authentication
 def authenticate_user(db: Session, identifier: str, password: str) -> User | None:
-    user = (
+    candidates = (
         db.query(User)
         .filter((User.username == identifier) | (User.email == identifier.lower()))
-        .first()
+        .all()
     )
-    if not user or user.hashed_password is None:
-        # run hash comparison anyways to prevent timing attacks
+    if not candidates:
+        # Keep a password comparison even for an unknown identifier.
         verify_password(password, DUMMY_HASH)
+    matches = []
+    for candidate in candidates:
+        verified = verify_password(password, candidate.hashed_password or DUMMY_HASH)
+        if verified and candidate.hashed_password is not None:
+            matches.append(candidate)
+    if len(matches) != 1:
         return None
-    if not verify_password(password, user.hashed_password):
-        return None
+    user = matches[0]
     if not user.email_verified:
         raise HTTPException(403, "Check your email to verify your account, or request a new verification link.")
     return user
