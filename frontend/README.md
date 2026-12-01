@@ -9,6 +9,22 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
+## Sign in
+
+With the real backend, the app opens on a sign-in screen (`SignIn.tsx`, calls in
+`auth.ts`): password sign-in with a username or email, account creation, and **Continue
+with Google** when `GOOGLE_CLIENT_ID` is set in `backend/.env` (the app reads it from
+`GET /api/auth/config`). The session is the backend's HTTP-only cookie; a 401 from the trip
+routes returns to the sign-in screen. The open trip is remembered per user in this browser,
+so a refresh reopens it. The mock backend signs in as a demo user.
+
+- **Google:** add `http://localhost:5173` (the Vite dev origin) to the OAuth client's
+  **Authorized JavaScript origins** in Google Cloud, next to `http://localhost` and
+  `http://localhost:8000`, and open the app at `localhost`, not `127.0.0.1`.
+- The sign-in routes check that the request's Origin matches its Host. The Vite proxy keeps
+  the browser's Host (`changeOrigin: false` in `vite.config.ts`), so they match in dev.
+  `API_TARGET=http://localhost:8767 npm run dev` points the proxy at another backend.
+
 ## Backend connection
 
 `src/api.ts` calls the FastAPI trip routes (`backend/routes/trips.py`) when

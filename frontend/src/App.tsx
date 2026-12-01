@@ -1,6 +1,8 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { resumeTrip, startTrip, type OnEvent, type OnStep } from './api.ts'
+import { getTrip, resumeTrip, SignedOut, startTrip, type OnEvent, type OnStep } from './api.ts'
+import { me, signOut, type User } from './auth.ts'
+import { SignIn } from './SignIn.tsx'
 import { BoardingPass } from './BoardingPass.tsx'
 import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts'
 import { geocode, km, type LngLat } from './map/geo.ts'
@@ -34,6 +36,9 @@ const coords = (p: unknown): LngLat | undefined => {
 
 export default function App() {
   const [trip, setTrip] = useState<TripResponse | null>(null)
+  // undefined while checking the session; null = signed out (the sign-in screen shows)
+  const [user, setUser] = useState<User | null | undefined>(undefined)
+  const [authNotice, setAuthNotice] = useState<string | null>(null)
   const [request, setRequest] = useState('')
   const [answers, setAnswers] = useState<Record<string, Answer>>({})
   const [loading, setLoading] = useState(false)
@@ -89,10 +94,12 @@ export default function App() {
       const next = await call(onStep, abort.signal, onEvent)
       if (!live()) return
       setTrip(next)
+      remember(next.id)
       setAnswers({})
       setEditing(null)
       setStep((n) => n + 1)
     } catch (e) {
+      if (e instanceof SignedOut) { setUser(null); setAuthNotice(e.message); return }
       if (live() && !abort.signal.aborted) setError(e instanceof Error ? e.message : 'Something went wrong.')
     } finally {
       if (live()) {
@@ -126,11 +133,41 @@ export default function App() {
 
   // Also cancels a request in flight (the backend stops after its current step), so the
   // old trip can't come back when its reply arrives
+  // The open trip is remembered per user in this browser, so a refresh reopens it (the server
+  // keeps it; GET /api/trips/{id}). Storage can be unavailable (private mode): then it's skipped.
+  const tripKey = (u: User) => `travelagentic.trip.${u.id}`
+  function remember(id: string | null) {
+    if (!user) return
+    try { if (id) localStorage.setItem(tripKey(user), id); else localStorage.removeItem(tripKey(user)) } catch { /* not saved */ }
+  }
+  async function reopen(u: User) {
+    let id: string | null = null
+    try { id = localStorage.getItem(tripKey(u)) } catch { /* nothing saved */ }
+    if (!id) return
+    const saved = await getTrip(id).catch(() => null)
+    if (saved) { setTrip(saved); setStep((n) => n + 1) }
+  }
+  function signedIn(u: User) {
+    setUser(u)
+    setAuthNotice(null)
+    reopen(u)
+  }
+  async function leave() {
+    reset()
+    await signOut().catch(() => {})
+    setUser(null)
+  }
+  useEffect(() => {
+    me().then((u) => (u ? signedIn(u) : setUser(null)), () => setUser(null))
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on load
+  }, [])
+
   function reset() {
     current.current.abort?.abort()
     current.current = { id: current.current.id + 1, abort: null }
     setLoading(false); setSearching(false); setSteps([]); setLiveItems([]); setShownFlight(null); setPinnedHotel(null)
     setTrip(null); setRequest(''); setError(null); setAnswers({}); setEditing(null); setActiveHotel(null)
+    remember(null)
   }
 
   // Cycle the hero's example trips
@@ -242,16 +279,27 @@ export default function App() {
           <span className="grid size-7 place-items-center rounded-full bg-sky-300 text-slate-950 shadow-[0_0_20px_rgba(56,189,248,0.6)]">✈</span>
           travelagentic
         </button>
-        {trip && (
-          <button type="button" onClick={reset}
-            className="glass rounded-full px-4 py-2 text-sm text-slate-200 transition hover:text-white">
-            New trip
-          </button>
+        {user && (
+          <div className="flex items-center gap-2">
+            {trip && (
+              <button type="button" onClick={reset}
+                className="glass rounded-full px-4 py-2 text-sm text-slate-200 transition hover:text-white">
+                New trip
+              </button>
+            )}
+            <span className="hidden text-sm text-slate-300 sm:inline">{user.first_name || user.username}</span>
+            <button type="button" onClick={leave}
+              className="rounded-full px-3 py-2 text-sm text-slate-400 transition hover:bg-white/10 hover:text-white">
+              Sign out
+            </button>
+          </div>
         )}
       </header>
 
       <AnimatePresence mode="wait">
-        {!trip ? (
+        {user === undefined ? null : user === null ? (
+          <SignIn key="sign-in" onSignedIn={signedIn} notice={authNotice} />
+        ) : !trip ? (
           <motion.main key="hero" {...swap} className="relative z-10 flex min-h-dvh flex-col items-center justify-end px-4 pb-[12vh] text-center">
             <p className="mb-3 text-[11px] font-semibold tracking-[0.35em] text-sky-200/80 uppercase">Your AI travel agent</p>
             <h1 className="font-display text-6xl leading-[0.95] text-white drop-shadow-[0_4px_30px_rgba(0,0,0,0.6)] sm:text-8xl">

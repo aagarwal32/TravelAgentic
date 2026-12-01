@@ -190,14 +190,24 @@ graph's structure is sent. Git ignores the generated image.
 
 ## Using the graph from a route
 
-`routes/trips.py` serves the graph over HTTP: `POST /api/trips {text}` starts a trip
-(`start_state(text, model)`, a new thread id) and `POST /api/trips/{id}/resume {resume}`
-answers the card it paused on (`Command(resume=answer)`). Both return `{id, pause,
-constraints, results, message}`; `pause` is the card or optional stack to show, or null
-once planning is done. Trips are saved with LangGraph's `SqliteSaver` in the
-`DATABASE_URL` file (in memory for any other database). The graph runs in a worker
-thread: a second request on a running trip gets 409, and closing a stream stops the run
-after its current step.
+`routes/trips.py` serves the graph over HTTP. Every route needs a signed-in user (the
+session cookie from `/api/auth/session` or `/google`, or a bearer token) and sees only
+that user's trips; another user's trip id is a 404.
+
+| Route | What it does |
+|---|---|
+| `POST /api/trips {text}` | Starts a trip: a `chats` row (title = the text) and the graph thread `chat-<id>` (`start_state(text, model)`) |
+| `POST /api/trips/{id}/resume {resume}` | Answers the card it paused on (`Command(resume=answer)`) |
+| `GET /api/trips` | The user's trips, newest first: id, title, destination, status (`asking`, `planning`, `stopped`, `done`) |
+| `GET /api/trips/{id}` | A saved trip, as the two routes above return it (the frontend reopens it after a refresh) |
+| `DELETE /api/trips/{id}` | Deletes the trip and its saved graph state |
+
+Starting and resuming return `{id, pause, constraints, results, message}`; `pause` is the
+card or optional stack to show, or null once planning is done. Graph state is saved with
+LangGraph's `SqliteSaver` in the `DATABASE_URL` file (in memory for any other database).
+Each user keeps their newest `MAX_SAVED_TRIPS` (20); starting another deletes the oldest
+and its saved state. The graph runs in a worker thread: a second request on a running trip
+gets 409, and closing a stream stops the run after its current step.
 
 ### Live progress events
 

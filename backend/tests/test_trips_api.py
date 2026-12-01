@@ -1,4 +1,4 @@
-"""Trip route tests with a tiny stand-in graph: no AI, Duffel, LiteAPI or database calls."""
+"""Trip route tests with a tiny stand-in graph and an in-memory database: no AI, Duffel or LiteAPI calls."""
 
 import json
 import os
@@ -14,11 +14,19 @@ from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 with patch.dict(os.environ, {
     "SECRET_KEY": "test-only-secret-key-at-least-32-bytes-long", "DATABASE_URL": "sqlite://",
 }):
+    import models  # noqa: F401  registers every model on Base.metadata
+    from core.security import get_current_user
+    from db.database import Base, get_db
     from main import app
+    from models.chat import Chat
+    from models.user import User
     from routes import trips
     from services.agent.events import emit
     from services.agent.llm import LLMError
@@ -69,7 +77,73 @@ class TripRouteTests(unittest.TestCase):
         start = patch.object(trips, "start_state", lambda text, model: {"constraints": {}})
         start.start()
         self.addCleanup(start.stop)
+        # A fresh database with two users; requests are signed in as the first
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        self.addCleanup(engine.dispose)
+        self.Session = sessionmaker(bind=engine)
+        with self.Session() as db:
+            db.add_all([User(username="alice", email="alice@example.com"), User(username="bob", email="bob@example.com")])
+            db.commit()
+        def test_db():
+            db = self.Session()
+            try:
+                yield db
+            finally:
+                db.close()
+        self.signed_in = 1
+        app.dependency_overrides[get_db] = test_db
+        app.dependency_overrides[get_current_user] = lambda: self.Session().get(User, self.signed_in)
+        self.addCleanup(app.dependency_overrides.clear)
         self.client = TestClient(app)
+
+    def start(self, text="Chicago to Austin"):
+        return self.client.post("/api/trips", json={"text": text}).json()
+
+    def test_trips_need_a_signed_in_user(self):
+        app.dependency_overrides.pop(get_current_user)
+        for method, path in (("post", "/api/trips"), ("get", "/api/trips"), ("get", "/api/trips/1"),
+                             ("delete", "/api/trips/1"), ("post", "/api/trips/1/resume")):
+            with self.subTest(path=path):
+                r = getattr(self.client, method)(path, **({"json": {"text": "x", "resume": {}}} if method == "post" else {}))
+                self.assertEqual(r.status_code, 401)
+
+    def test_a_trip_belongs_to_its_user(self):
+        trip = self.start()
+        self.signed_in = 2   # bob can't see, resume or delete alice's trip
+        self.assertEqual(self.client.get(f"/api/trips/{trip['id']}").status_code, 404)
+        self.assertEqual(self.client.post(f"/api/trips/{trip['id']}/resume", json={"resume": {"value": "fly"}}).status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/trips/{trip['id']}").status_code, 404)
+        self.assertEqual(self.client.get("/api/trips").json(), [])
+
+    def test_saved_trips_are_listed_reopened_and_deleted(self):
+        first = self.start("Chicago to Austin")
+        second = self.start("Seattle to Greenville")
+        listed = self.client.get("/api/trips").json()
+        self.assertEqual([(t["id"], t["title"], t["status"]) for t in listed],
+                         [(second["id"], "Seattle to Greenville", "asking"), (first["id"], "Chicago to Austin", "asking")])
+        # Reopening returns the trip as the other routes do, paused on its card
+        self.assertEqual(self.client.get(f"/api/trips/{first['id']}").json(), first)
+        # Deleting removes the row and its saved graph state
+        self.assertEqual(self.client.delete(f"/api/trips/{first['id']}").status_code, 204)
+        self.assertEqual(self.client.get(f"/api/trips/{first['id']}").status_code, 404)
+        self.assertFalse(trips.graph.get_state(trips._config(trips._thread(int(first["id"])))).values)
+
+    def test_a_failed_run_is_listed_as_stopped(self):
+        with patch.object(trips.graph, "stream", side_effect=LLMError("ANTHROPIC_API_KEY is not set")):
+            self.client.post("/api/trips", json={"text": "Chicago to Austin"})
+        # The fake graph never ran, so the thread holds nothing: give it a pending step
+        trip_id = self.client.get("/api/trips").json()[0]["id"]
+        trips.graph.update_state(trips._config(trips._thread(int(trip_id))), {"constraints": {}}, as_node="ask")
+        self.assertEqual(self.client.get("/api/trips").json()[0]["status"], "stopped")
+
+    def test_only_the_newest_trips_are_kept(self):
+        with patch.object(trips, "MAX_SAVED_TRIPS", 2):
+            ids = [self.start(f"trip {n}")["id"] for n in range(3)]
+            self.assertEqual([t["id"] for t in self.client.get("/api/trips").json()], [ids[2], ids[1]])
+        self.assertFalse(trips.graph.get_state(trips._config(trips._thread(int(ids[0])))).values)
+        with self.Session() as db:
+            self.assertIsNone(db.get(Chat, int(ids[0])))
 
     def test_pause_then_resume_to_results(self):
         r = self.client.post("/api/trips", json={"text": "Chicago to Austin"})
@@ -91,7 +165,7 @@ class TripRouteTests(unittest.TestCase):
         self.assertEqual(r.status_code, 409)
 
     def test_unknown_trip_is_404(self):
-        r = self.client.post("/api/trips/nope/resume", json={"resume": {"value": "fly"}})
+        r = self.client.post("/api/trips/999/resume", json={"resume": {"value": "fly"}})
         self.assertEqual(r.status_code, 404)
 
     def test_empty_text_is_rejected(self):

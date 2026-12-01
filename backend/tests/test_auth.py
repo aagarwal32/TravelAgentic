@@ -151,6 +151,12 @@ class AuthTests(unittest.TestCase):
             r = self.client.get(ME, headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(r.status_code, 401)
 
+    def test_config_gives_the_public_google_client_id(self):
+        with patch.object(settings, "GOOGLE_CLIENT_ID", "abc.apps.googleusercontent.com"):
+            self.assertEqual(self.client.get("/api/auth/config").json(), {"google_client_id": "abc.apps.googleusercontent.com"})
+        with patch.object(settings, "GOOGLE_CLIENT_ID", None):
+            self.assertEqual(self.client.get("/api/auth/config").json(), {"google_client_id": None})
+
     def test_swagger_login_url_matches_route(self):
         spec = self.client.get("/openapi.json").json()
         flow = spec["components"]["securitySchemes"]["OAuth2PasswordBearer"]["flows"]["password"]

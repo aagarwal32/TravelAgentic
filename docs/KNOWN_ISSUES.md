@@ -187,6 +187,18 @@ that also fit the user's wishes left nothing else. `pick_hotels` now fills up to
 `MIN_PICKS` (3) with `other` picks: the next cheapest that fit the budget, never ones
 the cheapest rule passed over (cheaper but rated under 5).
 
+### F20. Trips weren't tied to users, couldn't be reopened, and piled up
+
+`feat/login-signup` is merged into this branch. The trip routes now need a signed-in user
+and only show that user's trips (C1); each trip is a `chats` row whose graph thread is
+`chat-<id>`, so `GET /api/trips` and `GET /api/trips/{id}` list and reopen them (the app
+reopens the last one after a refresh, C8); and each user keeps their newest 20, older ones
+deleted with their saved state (C9). The React app has its own sign-in screen (password
+and Google). **Older saved trips** from before this change use random thread ids no chat
+points to; remove them once with
+`sqlite3 backend/database.db "DELETE FROM checkpoints WHERE thread_id NOT LIKE 'chat-%'; DELETE FROM writes WHERE thread_id NOT LIKE 'chat-%';"`
+(backend stopped).
+
 ### F19. One hotel near Central Park, without the gym asked for
 
 The search priced its 4 batches of 50 within 3 km of Central Park, where almost nothing

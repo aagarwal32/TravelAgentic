@@ -4,6 +4,11 @@ import type { TripResponse } from './types.ts'
 // The in-browser mock is the default; VITE_USE_MOCK=false uses the FastAPI trip routes.
 const useMock = import.meta.env?.VITE_USE_MOCK !== 'false'
 
+// The trip routes need a signed-in user; a 401 means the session is missing or expired
+export class SignedOut extends Error {
+  constructor() { super('Your session ended. Sign in again to keep planning.') }
+}
+
 // Called with each agent step's name as it finishes ("flight_search", "hotel_search", ...)
 export type OnStep = (node: string) => void
 
@@ -23,6 +28,7 @@ async function post(path: string, body: unknown, onStep?: OnStep, signal?: Abort
     body: JSON.stringify(body),
     signal,
   })
+  if (res.status === 401) throw new SignedOut()
   if (!res.ok || !res.body) {
     const detail = await res.json().then((d) => d.detail, () => null)
     throw new Error(typeof detail === 'string' ? detail : `Request failed (${res.status})`)
@@ -59,3 +65,12 @@ export const startTrip = (text: string, onStep?: OnStep, signal?: AbortSignal, o
 
 export const resumeTrip = (id: string, resume: unknown, onStep?: OnStep, signal?: AbortSignal, onEvent?: OnEvent) =>
   useMock ? mock.resumeTrip(id, resume, onStep, onEvent) : post(`/trips/${encodeURIComponent(id)}/resume`, { resume }, onStep, signal, onEvent)
+
+// A saved trip, as the routes above return it (reopened after a page refresh), or null when
+// it no longer exists (deleted, or another account's)
+export async function getTrip(id: string): Promise<TripResponse | null> {
+  if (useMock) return null
+  const res = await fetch(`/api/trips/${encodeURIComponent(id)}`, { cache: 'no-store' })
+  if (res.status === 401) throw new SignedOut()
+  return res.ok ? res.json() : null
+}

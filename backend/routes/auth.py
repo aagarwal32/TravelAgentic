@@ -17,6 +17,13 @@ from core.config import settings
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+@router.get("/config")
+def config() -> dict:
+    """Public sign-in settings for the frontend: the Google web client ID (null when Google
+    sign-in is off). The client ID is public by design; no secret is involved."""
+    return {"google_client_id": settings.GOOGLE_CLIENT_ID or None}
+
+
 @router.get("/me", response_model=UserResponse)
 def me(request: Request, response: Response, current_user: Annotated[User, Depends(get_current_user)]) -> User:
     response.headers["Cache-Control"] = "no-store"
