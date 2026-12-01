@@ -65,7 +65,7 @@ export function SignIn({ onSignedIn, notice }: { onSignedIn: (user: User) => voi
       <div className="glass grid w-full max-w-md gap-5 rounded-[28px] p-7">
         <div>
           <p className="text-[11px] font-semibold tracking-[0.35em] text-sky-200/80 uppercase">Your AI travel agent</p>
-          <h1 className="mt-1 font-display text-5xl leading-none text-white">{title}</h1>
+          <h1 className="mt-1 text-4xl font-semibold leading-tight tracking-tight text-white">{title}</h1>
           {link && <p className="mt-2 text-sm text-slate-300">Enter the password for <b className="text-white">{link.username}</b> to sign in with Google from now on.</p>}
         </div>
         {notice && !link && <p role="status" className="rounded-2xl border border-sky-300/25 bg-sky-300/10 px-4 py-3 text-sm text-sky-100">{notice}</p>}

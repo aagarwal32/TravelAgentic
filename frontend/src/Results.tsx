@@ -61,8 +61,8 @@ export function Results({ trip, activeHotel, selectedHotel, onHotelHover, onHote
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
       <motion.header {...rise(i++)} className="px-1">
         <p className="text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Your trip is ready</p>
-        <h2 className="font-display text-4xl leading-tight text-white">
-          {to ? <>Off to <em className="text-sky-200">{to.city}</em></> : 'Your trip'}
+        <h2 className="text-3xl font-semibold leading-tight tracking-tight text-white">
+          {to ? <>Off to <span className="text-sky-200">{to.city}</span></> : 'Your trip'}
         </h2>
         {hotels?.checkin && <p className="text-sm text-slate-300">{day(hotels.checkin)} → {day(hotels.checkout)}</p>}
       </motion.header>

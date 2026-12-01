@@ -21,7 +21,7 @@ export function Searching({ fly, city, done }: { fly: boolean; city?: string; do
   return (
     <div className="glass rounded-3xl p-6" role="status" aria-live="polite">
       <p className="text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Working on it</p>
-      <h2 className="mt-1 font-display text-3xl text-white">Exploring {city ?? 'your trip'}…</h2>
+      <h2 className="mt-1 text-2xl font-semibold tracking-tight text-white">Exploring {city ?? 'your trip'}…</h2>
       <ol className="mt-5 grid gap-3">
         {steps.map((s, i) => (
           <li key={s.node} className="flex items-center gap-3 text-sm">

@@ -91,7 +91,7 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
 
   return (
     <fieldset className="grid gap-3">
-      <legend id={id} className={compact ? 'mb-3 text-sm font-medium text-slate-200' : 'mb-4 font-display text-3xl leading-tight text-white'}>
+      <legend id={id} className={compact ? 'mb-3 text-sm font-medium text-slate-200' : 'mb-4 text-2xl font-semibold leading-snug tracking-tight text-white'}>
         {card.text}
       </legend>
       {body}

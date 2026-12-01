@@ -3,6 +3,9 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import { getTrip, resumeTrip, SignedOut, startTrip, type OnEvent, type OnStep } from './api.ts'
 import { me, signOut, type User } from './auth.ts'
 import { SignIn } from './SignIn.tsx'
+import { Nav } from './Nav.tsx'
+import { Account, Explore } from './pages.tsx'
+import { usePage } from './router.ts'
 import { BoardingPass } from './BoardingPass.tsx'
 import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts'
 import { geocode, km, type LngLat } from './map/geo.ts'
@@ -39,6 +42,8 @@ export default function App() {
   // undefined while checking the session; null = signed out (the sign-in screen shows)
   const [user, setUser] = useState<User | null | undefined>(undefined)
   const [authNotice, setAuthNotice] = useState<string | null>(null)
+  const [page, go] = usePage()
+  const onAgent = page === 'agent' || (page === 'login' && !!user)
   const [request, setRequest] = useState('')
   const [answers, setAnswers] = useState<Record<string, Answer>>({})
   const [loading, setLoading] = useState(false)
@@ -99,7 +104,7 @@ export default function App() {
       setEditing(null)
       setStep((n) => n + 1)
     } catch (e) {
-      if (e instanceof SignedOut) { setUser(null); setAuthNotice(e.message); return }
+      if (e instanceof SignedOut) { setUser(null); setAuthNotice(e.message); go('login'); return }
       if (live() && !abort.signal.aborted) setError(e instanceof Error ? e.message : 'Something went wrong.')
     } finally {
       if (live()) {
@@ -121,6 +126,12 @@ export default function App() {
   function submit(e?: FormEvent) {
     e?.preventDefault()
     if (loading) return
+    if (!user) {
+      // Guests can look around; planning needs an account. The typed trip stays in the prompt.
+      setAuthNotice('Log in or create an account to plan a trip with the agent.')
+      go('login')
+      return
+    }
     if (!trip) {
       if (request.trim()) run((onStep, signal, onEvent) => startTrip(request.trim(), onStep, signal, onEvent))
     } else if (pause?.type === 'required_question') {
@@ -147,15 +158,18 @@ export default function App() {
     const saved = await getTrip(id).catch(() => null)
     if (saved) { setTrip(saved); setStep((n) => n + 1) }
   }
-  function signedIn(u: User) {
+  function signedIn(u: User, fromLogin = false) {
     setUser(u)
     setAuthNotice(null)
-    reopen(u)
+    if (fromLogin) go('agent')
+    // A trip typed before logging in is kept in the prompt; otherwise reopen the last one
+    if (!request.trim()) reopen(u)
   }
   async function leave() {
     reset()
     await signOut().catch(() => {})
     setUser(null)
+    go('agent')
   }
   useEffect(() => {
     me().then((u) => (u ? signedIn(u) : setUser(null)), () => setUser(null))
@@ -238,11 +252,14 @@ export default function App() {
     setPinnedHotel(id)
     document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
-  const scene: Scene = {
+  const agentScene: Scene = {
     phase: !trip ? 'idle' : searching || replaying ? 'searching' : done ? 'results' : 'intake', live: playback.active ? playback.state : undefined,
     origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: done ? 500 : 440, onChoose,
     hotels, hotelFocus, activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
   }
+  // Other pages leave the trip as it is and let the globe idle behind them
+  const scene: Scene = onAgent ? agentScene : { phase: 'idle', panelWidth: 440 }
+  const tripShown = !!trip && onAgent
 
   // An edit restarts the trip from a sentence restating it (see editTrip.ts)
   const restart = (next: Record<string, unknown>) => run((onStep, signal, onEvent) => startTrip(describeTrip(next), onStep, signal, onEvent))
@@ -269,41 +286,25 @@ export default function App() {
       {/* Shade under the panel so text stays readable over bright city lights */}
       <div aria-hidden className={`pointer-events-none fixed inset-0 transition-opacity duration-700
         bg-[radial-gradient(ellipse_at_center,transparent_40%,rgba(3,4,12,0.85)_100%)]
-        ${trip ? 'lg:bg-[linear-gradient(90deg,rgba(3,4,12,0.85)_0%,rgba(3,4,12,0.35)_38%,transparent_60%)]' : ''}`} />
+        ${tripShown ? 'lg:bg-[linear-gradient(90deg,rgba(3,4,12,0.85)_0%,rgba(3,4,12,0.35)_38%,transparent_60%)]' : ''}`} />
       {/* Hero: fade the globe out behind the headline and prompt */}
       <div aria-hidden className={`pointer-events-none fixed inset-x-0 bottom-0 h-[70vh] bg-gradient-to-t from-[#03040c] via-[#03040c]/85 to-transparent
-        transition-opacity duration-700 ${trip ? 'opacity-0' : 'opacity-100'}`} />
+        transition-opacity duration-700 ${tripShown ? 'opacity-0' : 'opacity-100'}`} />
 
-      <header className="fixed inset-x-0 top-0 z-20 flex items-center justify-between px-6 py-5">
-        <button type="button" onClick={reset} className="flex items-center gap-2 text-sm font-semibold tracking-wide text-white">
-          <span className="grid size-7 place-items-center rounded-full bg-sky-300 text-slate-950 shadow-[0_0_20px_rgba(56,189,248,0.6)]">✈</span>
-          travelagentic
-        </button>
-        {user && (
-          <div className="flex items-center gap-2">
-            {trip && (
-              <button type="button" onClick={reset}
-                className="glass rounded-full px-4 py-2 text-sm text-slate-200 transition hover:text-white">
-                New trip
-              </button>
-            )}
-            <span className="hidden text-sm text-slate-300 sm:inline">{user.first_name || user.username}</span>
-            <button type="button" onClick={leave}
-              className="rounded-full px-3 py-2 text-sm text-slate-400 transition hover:bg-white/10 hover:text-white">
-              Sign out
-            </button>
-          </div>
-        )}
-      </header>
+      <Nav page={page} go={go} user={user} onNewTrip={trip ? reset : undefined} />
 
       <AnimatePresence mode="wait">
-        {user === undefined ? null : user === null ? (
-          <SignIn key="sign-in" onSignedIn={signedIn} notice={authNotice} />
+        {(page === 'login' && !user) || (page === 'account' && user === null) ? (
+          <SignIn key="sign-in" onSignedIn={(u) => signedIn(u, true)} notice={authNotice} />
+        ) : page === 'account' ? (
+          user ? <Account key="account" user={user} onSignOut={leave} /> : null
+        ) : page === 'explore' ? (
+          <Explore key="explore" />
         ) : !trip ? (
           <motion.main key="hero" {...swap} className="relative z-10 flex min-h-dvh flex-col items-center justify-end px-4 pb-[12vh] text-center">
             <p className="mb-3 text-[11px] font-semibold tracking-[0.35em] text-sky-200/80 uppercase">Your AI travel agent</p>
-            <h1 className="font-display text-6xl leading-[0.95] text-white drop-shadow-[0_4px_30px_rgba(0,0,0,0.6)] sm:text-8xl">
-              Where to <em className="text-sky-200">next?</em>
+            <h1 className="text-5xl font-semibold leading-[1.02] tracking-tight text-white drop-shadow-[0_4px_30px_rgba(0,0,0,0.6)] sm:text-7xl">
+              Where to <span className="text-emerald-300">next?</span>
             </h1>
             <p className="mt-4 max-w-md text-slate-300">Describe a trip in your own words. I'll find flights, fares and hotels that fit your budget.</p>
             <form onSubmit={submit} className="glass mt-8 flex w-full max-w-2xl items-end gap-2 rounded-[28px] p-2 pl-5">
@@ -327,7 +328,7 @@ export default function App() {
         ) : (
           <motion.main key="panel" {...swap}
             className={`fixed inset-x-3 bottom-3 z-10 max-h-[62dvh] overflow-y-auto rounded-3xl [scrollbar-width:none]
-              lg:inset-x-auto lg:top-20 lg:bottom-6 lg:left-6 lg:max-h-none lg:rounded-none ${done ? 'lg:w-[500px]' : 'lg:w-[440px]'}`}>
+              lg:inset-x-auto lg:top-24 lg:bottom-6 lg:left-6 lg:max-h-none lg:rounded-none ${done ? 'lg:w-[500px]' : 'lg:w-[440px]'}`}>
             <div className="grid grid-cols-[minmax(0,1fr)] gap-4 pb-6">
               <BoardingPass c={c} flight={flight} onEdit={loading ? undefined : onEdit} />
               <AnimatePresence mode="wait">
@@ -362,7 +363,7 @@ export default function App() {
                   <motion.form key={`o${step}`} {...swap} onSubmit={submit} className="glass grid gap-6 rounded-3xl p-6">
                     <div>
                       <p className="text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Optional</p>
-                      <h2 className="font-display text-3xl text-white">Anything else?</h2>
+                      <h2 className="text-2xl font-semibold tracking-tight text-white">Anything else?</h2>
                       <p className="text-sm text-slate-400">Answer what matters to you. Skip the rest.</p>
                     </div>
                     {pause.cards.map((card) => (

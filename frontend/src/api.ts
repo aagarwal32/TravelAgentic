@@ -74,3 +74,13 @@ export async function getTrip(id: string): Promise<TripResponse | null> {
   if (res.status === 401) throw new SignedOut()
   return res.ok ? res.json() : null
 }
+
+// The signed-in user's saved trips, newest first (GET /api/trips)
+export type TripSummary = { id: string; title: string | null; destination: string | null
+  status: 'asking' | 'planning' | 'stopped' | 'done'; updated_at: string | null }
+export async function listTrips(): Promise<TripSummary[]> {
+  if (useMock) return []
+  const res = await fetch('/api/trips', { cache: 'no-store' })
+  if (res.status === 401) throw new SignedOut()
+  return res.ok ? res.json() : []
+}

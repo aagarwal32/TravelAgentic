@@ -11,12 +11,19 @@ npm run dev        # http://localhost:5173
 
 ## Sign in
 
-With the real backend, the app opens on a sign-in screen (`SignIn.tsx`, calls in
-`auth.ts`): password sign-in with a username or email, account creation, and **Continue
+The floating navigation bar (`Nav.tsx`) has the pages: **Agent** (`/`, the planner),
+**Explore** (`/explore`, a placeholder for now), and on the right **Login** (`/login`) or,
+once signed in, **Account** (`/account`: your details and saved-trip count, and Sign out).
+Pages live in `pages.tsx`; `router.ts` keeps them in step with the URL and the back button.
+
+Anyone can view every page and type a trip; planning it needs an account, so "Plan trip"
+sends a guest to Login (what they typed is kept). The Login page (`SignIn.tsx`, calls in
+`auth.ts`) has password sign-in with a username or email, account creation, and **Continue
 with Google** when `GOOGLE_CLIENT_ID` is set in `backend/.env` (the app reads it from
 `GET /api/auth/config`). The session is the backend's HTTP-only cookie; a 401 from the trip
-routes returns to the sign-in screen. The open trip is remembered per user in this browser,
-so a refresh reopens it. The mock backend signs in as a demo user.
+routes returns to Login. The open trip is remembered per user in this browser, so a
+refresh reopens it. The mock backend signs in as a demo user. The whole app uses Inter;
+numbers use its tabular figures (`font-mono` in `index.css`).
 
 - **Google:** add `http://localhost:5173` (the Vite dev origin) to the OAuth client's
   **Authorized JavaScript origins** in Google Cloud, next to `http://localhost` and

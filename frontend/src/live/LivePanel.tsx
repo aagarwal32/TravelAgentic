@@ -21,7 +21,7 @@ export function LivePanel({ playback, fly, city }: { playback: Playback; fly: bo
     <div className="glass grid gap-4 rounded-3xl p-6" role="status" aria-live="polite">
       <div>
         <p className="text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Working on it</p>
-        <h2 className="mt-1 font-display text-3xl text-white">Exploring {city ?? 'your trip'}…</h2>
+        <h2 className="mt-1 text-2xl font-semibold tracking-tight text-white">Exploring {city ?? 'your trip'}…</h2>
       </div>
       <ol className="grid gap-2">
         {steps.map((s, i) => {

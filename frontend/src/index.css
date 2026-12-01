@@ -1,10 +1,13 @@
 @import "tailwindcss";
 
+/* One neutral typeface everywhere. "font-mono" (prices, times, airport codes) is Inter with
+   tabular figures, so numbers line up without a code-style font. */
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Instrument Serif", ui-serif, Georgia, serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-mono: "Inter", ui-sans-serif, system-ui, sans-serif;
 }
+
+.font-mono { font-variant-numeric: tabular-nums; }
 
 /* Frosted panel floating over the night globe */
 @utility glass {
