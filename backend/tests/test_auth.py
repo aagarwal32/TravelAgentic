@@ -4,6 +4,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from http.cookies import SimpleCookie
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -14,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import unittest
 from unittest.mock import patch
 
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -25,8 +27,10 @@ with patch.dict(os.environ, {
 }):
     import models  # noqa: F401  registers every model on Base.metadata
     from core.config import settings
+    from core.security import SESSION_COOKIE, get_current_user
     from db.database import Base, get_db
     from main import app
+    from routes import auth
 
 REGISTER = "/api/auth/register"
 LOGIN = "/api/auth/login"
@@ -164,12 +168,60 @@ class AuthTests(unittest.TestCase):
         result = self.client.post("/api/auth/session", data=data, headers={"Origin": "https://testserver"})
         self.assertEqual(result.json()["username"], USER["username"])
         self.assertNotIn("access_token", result.json())
-        for flag in ["HttpOnly", "Secure", "SameSite=lax", "Max-Age=1800", "Path=/api/auth"]:
+        for flag in ["HttpOnly", "Secure", "SameSite=lax", "Max-Age=1800"]:
             self.assertIn(flag, result.headers["set-cookie"])
+        self.assertEqual(SimpleCookie(result.headers["set-cookie"])[SESSION_COOKIE]["path"], "/api")
         self.assertEqual(self.client.get(ME).json(), result.json())
         self.assertEqual(self.client.get(ME, headers={"Authorization": "Bearer invalid"}).status_code, 401)
         with patch("jwt.api_jwt.datetime", wraps=datetime) as clock:
             clock.now.return_value = datetime.now(timezone.utc) + timedelta(hours=1)
+            self.assertEqual(self.client.get(ME).status_code, 401)
+
+    def test_cookie_authenticates_protected_route_outside_auth(self):
+        self.register()
+        test_app = FastAPI()
+        test_app.include_router(auth.router, prefix=settings.API_PREFIX)
+        test_app.dependency_overrides[get_db] = app.dependency_overrides[get_db]
+
+        @test_app.get("/api/trips")
+        def trips(user: models.User = Depends(get_current_user)):
+            return {"owner": user.id}
+
+        origin = "https://testserver"
+        with TestClient(test_app, base_url=origin + "/planner", root_path="/planner") as client:
+            signed_in = client.post("api/auth/session", data=USER, headers={"Origin": origin})
+            self.assertEqual(signed_in.status_code, 200)
+            cookie = SimpleCookie(signed_in.headers["set-cookie"])[SESSION_COOKIE]
+            self.assertEqual(cookie["path"], "/planner/api")
+            self.assertEqual(client.get("api/trips").json(), {"owner": signed_in.json()["id"]})
+            self.assertEqual(client.post("api/auth/logout", headers={"Origin": origin}).status_code, 204)
+            self.assertEqual(client.get("api/trips").status_code, 401)
+
+    def test_logout_requires_origin_and_clears_current_and_legacy_cookies(self):
+        self.register()
+        origin = "https://testserver"
+        self.client.base_url = origin
+        signed_in = self.client.post("/api/auth/session", data=USER, headers={"Origin": origin})
+        self.assertEqual(signed_in.status_code, 200)
+        cookie = SimpleCookie(signed_in.headers["set-cookie"])[SESSION_COOKIE]
+        self.client.cookies.set(SESSION_COOKIE, cookie.value, domain="testserver.local", path="/api/auth")
+        for headers in ({}, {"Origin": "https://other.example"}):
+            denied = self.client.post("/api/auth/logout", headers=headers)
+            self.assertEqual(denied.status_code, 403)
+            self.assertNotIn("set-cookie", denied.headers)
+        self.assertEqual(self.client.get(ME).status_code, 200)
+
+        for _ in range(2):
+            result = self.client.post("/api/auth/logout", headers={"Origin": origin})
+            self.assertEqual(result.status_code, 204)
+            self.assertEqual(result.content, b"")
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            expired = [SimpleCookie(header)[SESSION_COOKIE] for header in result.headers.get_list("set-cookie")]
+            self.assertIn(cookie["path"], [entry["path"] for entry in expired])
+            for entry in expired:
+                self.assertEqual(entry["max-age"], "0")
+                for flag in ("httponly", "secure", "samesite"):
+                    self.assertEqual(entry[flag], cookie[flag])
             self.assertEqual(self.client.get(ME).status_code, 401)
 
     def test_standalone_routes_and_google_unavailable(self):

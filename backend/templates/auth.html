@@ -44,6 +44,7 @@
         <button class="primary" type="submit">Link account and sign in</button>
         <button type="button" class="text-button" id="cancel">Cancel</button>
       </form>
+      <button type="button" class="text-button" id="sign-out" hidden>Sign out</button>
       <p id="error" role="alert" hidden></p>
       <p class="switch" id="switch">{{ 'Already have an account?' if signup else 'New here?' }}
         <a href="{{ url_for('login_page' if signup else 'signup_page').path }}">{{ 'Sign in' if signup else 'Create an account' }}</a>

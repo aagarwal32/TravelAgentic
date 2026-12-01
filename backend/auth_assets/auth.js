@@ -5,11 +5,13 @@ const signingUp = location.pathname === signup;
 const byId = (id) => document.getElementById(id);
 const account = byId("account");
 const linking = byId("link-account");
+const signOut = byId("sign-out");
 const heading = byId("heading");
 let googleCredential = null;
 let signedIn = false;
 let busy = false;
 let expiryTimer;
+let sessionVersion = 0;
 
 function message(id, text = "") {
   const el = byId(id);
@@ -18,6 +20,7 @@ function message(id, text = "") {
 }
 
 function showAccountForm() {
+  signOut.hidden = true;
   googleCredential = null;
   linking.reset();
   linking.hidden = true;
@@ -30,14 +33,17 @@ function showAccountForm() {
 }
 
 async function restoreSession() {
+  const version = sessionVersion;
   const response = await fetch(api + "/me", { cache: "no-store" });
   if (response.status === 401) {
-    if (signedIn) location.replace(login + "?expired=1");
+    if (signedIn && !signOut.disabled && version === sessionVersion) location.replace(login + "?expired=1");
     return false;
   }
   if (!response.ok) throw new Error("Could not check your session. Please try again.");
   const user = await response.json();
+  if (version !== sessionVersion) return false;
   signedIn = true;
+  signOut.hidden = false;
   googleCredential = null;
   account.reset();
   linking.reset();
@@ -50,7 +56,9 @@ async function restoreSession() {
   const expires = Number(response.headers.get("X-Session-Expires")) * 1000;
   const serverTime = Date.parse(response.headers.get("Date")) || Date.now();
   expiryTimer = setTimeout(() => {
-    restoreSession().catch(() => location.replace(login + "?expired=1"));
+    restoreSession().catch(() => {
+      if (signedIn && !signOut.disabled && version === sessionVersion) location.replace(login + "?expired=1");
+    });
   }, Math.max(1000, expires - serverTime));
   return true;
 }
@@ -88,6 +96,24 @@ async function submit(operation) {
     buttons.forEach((button) => { button.disabled = false; });
   }
 }
+
+signOut.addEventListener("click", async () => {
+  signOut.disabled = true;
+  message("error");
+  try {
+    await post("/logout");
+    // Ignore session checks that started before the cookie was cleared.
+    sessionVersion++;
+    clearTimeout(expiryTimer);
+    signedIn = false;
+    showAccountForm();
+    byId("identifier").focus();
+  } catch {
+    message("error", "Could not sign out. Please try again.");
+  } finally {
+    signOut.disabled = false;
+  }
+});
 
 account.addEventListener("submit", (event) => {
   event.preventDefault();

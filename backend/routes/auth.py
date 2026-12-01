@@ -47,12 +47,16 @@ def require_same_origin(request: Request) -> None:
         raise HTTPException(403, "Sign in from the TravelAgentic page.")
 
 
+def session_cookie_path(request: Request) -> str:
+    return request.scope.get("root_path", "") + settings.API_PREFIX
+
+
 def start_session(request: Request, response: Response, user: User) -> User:
     response.set_cookie(
         SESSION_COOKIE, create_access_token({"sub": str(user.id)}),
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         httponly=True, secure=request.url.scheme == "https", samesite="lax",
-        path=request.scope.get("root_path", "") + settings.API_PREFIX + "/auth",
+        path=session_cookie_path(request),
     )
     response.headers["Cache-Control"] = "no-store"
     return user
@@ -61,6 +65,18 @@ def start_session(request: Request, response: Response, user: User) -> User:
 @router.post("/session", response_model=UserResponse, dependencies=[Depends(require_same_origin)])
 def password_session(request: Request, response: Response, user: Annotated[User, Depends(password_user)]) -> User:
     return start_session(request, response, user)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_same_origin)])
+def logout(request: Request, response: Response) -> None:
+    path = session_cookie_path(request)
+    # Browsers that signed in before the path change may also have the narrower cookie.
+    for cookie_path in (path + "/auth", path):
+        response.delete_cookie(
+            SESSION_COOKIE, path=cookie_path, httponly=True,
+            secure=request.url.scheme == "https", samesite="lax",
+        )
+    response.headers["Cache-Control"] = "no-store"
 
 
 @router.post("/google", response_model=UserResponse, dependencies=[Depends(require_same_origin)])
