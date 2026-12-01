@@ -264,9 +264,16 @@ skip those questions.
 
 ### N5. Mapbox
 
-- Set the Standard style's night preset with the `config` map option, not
+- Set the Standard style's starting light preset with the `config` map option, not
   `setConfigProperty` in `onLoad`: that waits for the full first load (which never came
-  in a backgrounded tab during testing) and shows daylight first.
+  in a backgrounded tab during testing) and shows the other preset first. Later changes
+  (sunrise or sunset in the US, or the Account page's Map appearance) go through
+  `setConfigProperty` once the style has loaded (`TripMap.tsx`, `map/theme.ts`).
+- The idle globe fits the lower 48 between the nav and the prompt (`US_BOUNDS`,
+  `idlePadding`) and drifts a few degrees (`DRIFT` in `TripMap.tsx`): the app only plans
+  US trips, so it doesn't spin the whole world. By day the sky around the globe
+  (`space-color`), the page background and the edge shading are light, so there's no dark
+  ring around it.
 - Map pins for "Which Greenville?" options use the coordinates the backend sends on each
   option (F12); Mapbox Geocoding v6 is only a fallback for options without them.
 - Free tier is 50,000 map loads a month; the app creates one map per page load.

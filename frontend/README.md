@@ -76,6 +76,7 @@ node src/bookingLinks.check.ts  # Google Flights / Booking.com links
 node src/api.check.ts        # reading the trip stream: steps, progress events, errors
 node src/format.check.ts     # date labels show the year outside the current year
 node src/live/live.check.ts  # live map playback of a recorded stream (src/live/fixtures)
+node src/map/theme.check.ts  # day/night map by US Central time, and the Account override
 ```
 
 ## Live planning map

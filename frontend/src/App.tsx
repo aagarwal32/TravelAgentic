@@ -6,6 +6,7 @@ import { SignIn } from './SignIn.tsx'
 import { Nav } from './Nav.tsx'
 import { Account, Explore } from './pages.tsx'
 import { usePage } from './router.ts'
+import { useMapTheme } from './map/theme.ts'
 import { BoardingPass } from './BoardingPass.tsx'
 import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts'
 import { geocode, km, type LngLat } from './map/geo.ts'
@@ -43,6 +44,8 @@ export default function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined)
   const [authNotice, setAuthNotice] = useState<string | null>(null)
   const [page, go] = usePage()
+  const [mapTheme, setMapTheme, mapPreset] = useMapTheme() // day/night by US time, or the Account choice
+  const day = mapPreset === 'day'
   const onAgent = page === 'agent' || (page === 'login' && !!user)
   const [request, setRequest] = useState('')
   const [answers, setAnswers] = useState<Record<string, Answer>>({})
@@ -281,15 +284,18 @@ export default function App() {
   const fly = c.mode !== 'drive'
 
   return (
-    <div className="min-h-dvh overflow-hidden bg-[#03040c] font-sans text-slate-100 antialiased">
-      <TripMap scene={scene} />
-      {/* Shade under the panel so text stays readable over bright city lights */}
-      <div aria-hidden className={`pointer-events-none fixed inset-0 transition-opacity duration-700
-        bg-[radial-gradient(ellipse_at_center,transparent_40%,rgba(3,4,12,0.85)_100%)]
-        ${tripShown ? 'lg:bg-[linear-gradient(90deg,rgba(3,4,12,0.85)_0%,rgba(3,4,12,0.35)_38%,transparent_60%)]' : ''}`} />
-      {/* Hero: fade the globe out behind the headline and prompt */}
-      <div aria-hidden className={`pointer-events-none fixed inset-x-0 bottom-0 h-[70vh] bg-gradient-to-t from-[#03040c] via-[#03040c]/85 to-transparent
-        transition-opacity duration-700 ${tripShown ? 'opacity-0' : 'opacity-100'}`} />
+    <div className={`min-h-dvh overflow-hidden font-sans text-slate-100 antialiased ${day ? 'bg-[#a9c6ea]' : 'bg-[#03040c]'}`}>
+      <TripMap scene={scene} preset={mapPreset} />
+      {/* Shade under the panel so text stays readable over the map: deep at night, light by day */}
+      <div aria-hidden className={`pointer-events-none fixed inset-0 transition-opacity duration-700 ${day
+        ? `bg-[radial-gradient(ellipse_at_center,transparent_55%,rgba(15,23,42,0.3)_100%)] ${tripShown
+          ? 'lg:bg-[linear-gradient(90deg,rgba(15,23,42,0.55)_0%,rgba(15,23,42,0.15)_38%,transparent_60%)]' : ''}`
+        : `bg-[radial-gradient(ellipse_at_center,transparent_40%,rgba(3,4,12,0.85)_100%)] ${tripShown
+          ? 'lg:bg-[linear-gradient(90deg,rgba(3,4,12,0.85)_0%,rgba(3,4,12,0.35)_38%,transparent_60%)]' : ''}`}`} />
+      {/* Hero: fade the globe out behind the headline and prompt (shorter and lighter by day) */}
+      <div aria-hidden className={`pointer-events-none fixed inset-x-0 bottom-0 bg-gradient-to-t transition-opacity duration-700
+        ${day ? 'h-[50vh] from-slate-950/70 via-slate-950/30 to-transparent' : 'h-[70vh] from-[#03040c] via-[#03040c]/85 to-transparent'}
+        ${tripShown ? 'opacity-0' : 'opacity-100'}`} />
 
       <Nav page={page} go={go} user={user} onNewTrip={trip ? reset : undefined} />
 
@@ -297,7 +303,7 @@ export default function App() {
         {(page === 'login' && !user) || (page === 'account' && user === null) ? (
           <SignIn key="sign-in" onSignedIn={(u) => signedIn(u, true)} notice={authNotice} />
         ) : page === 'account' ? (
-          user ? <Account key="account" user={user} onSignOut={leave} /> : null
+          user ? <Account key="account" user={user} onSignOut={leave} mapTheme={mapTheme} onMapTheme={setMapTheme} /> : null
         ) : page === 'explore' ? (
           <Explore key="explore" />
         ) : !trip ? (

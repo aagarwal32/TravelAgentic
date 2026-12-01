@@ -2,6 +2,7 @@ import { motion } from 'motion/react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { listTrips } from './api.ts'
 import type { User } from './auth.ts'
+import { DAY_START_HOUR, NIGHT_START_HOUR, type MapTheme } from './map/theme.ts'
 
 const page = { initial: { opacity: 0, y: 16 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: -12 }, transition: { duration: 0.35 } }
 
@@ -22,8 +23,13 @@ export function Explore() {
   )
 }
 
-// The signed-in user's details; more can be added here later
-export function Account({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+const THEMES: { value: MapTheme; label: string }[] = [{ value: 'auto', label: 'Auto' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]
+const hour = (h: number) => `${((h + 11) % 12) + 1} ${h < 12 ? 'am' : 'pm'}`
+
+// The signed-in user's details and settings; more can be added here later
+export function Account({ user, onSignOut, mapTheme, onMapTheme }: {
+  user: User; onSignOut: () => void; mapTheme: MapTheme; onMapTheme: (theme: MapTheme) => void
+}) {
   const [trips, setTrips] = useState<number | null>(null)
   useEffect(() => {
     let live = true
@@ -55,6 +61,24 @@ export function Account({ user, onSignOut }: { user: User; onSignOut: () => void
             </div>
           ))}
         </dl>
+        <section aria-labelledby="map-look" className="grid gap-3">
+          <div>
+            <h2 id="map-look" className="text-sm font-semibold text-white">Map appearance</h2>
+            <p className="text-xs text-slate-400">
+              Auto shows a daytime map from {hour(DAY_START_HOUR)} to {hour(NIGHT_START_HOUR)} US Central time, and night otherwise.
+              Saved in this browser.
+            </p>
+          </div>
+          <div role="radiogroup" aria-labelledby="map-look" className="inline-flex justify-self-start rounded-full border border-white/10 bg-white/5 p-1 text-sm">
+            {THEMES.map((t) => (
+              <button key={t.value} type="button" role="radio" aria-checked={mapTheme === t.value} onClick={() => onMapTheme(t.value)}
+                className="rounded-full px-4 py-1.5 text-slate-300 transition hover:text-white aria-checked:bg-white/15 aria-checked:text-white
+                  focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/50">
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </section>
         <button type="button" onClick={onSignOut}
           className="justify-self-start rounded-full border border-white/15 px-5 py-2 text-sm text-slate-200 transition hover:border-rose-300/50 hover:text-white">
           Sign out

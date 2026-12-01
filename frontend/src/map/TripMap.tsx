@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import MapGL, { Layer, Marker, Source, type MapRef } from 'react-map-gl/mapbox'
 import { circle, ROLE_LABEL, VERDICT_LABEL, type LiveState, type Verdict } from '../live/reduce.ts'
 import { greatCircle, MAPBOX_TOKEN, prefersReducedMotion, type LngLat } from './geo.ts'
+import type { Preset } from './theme.ts'
 
 export type Scene = {
   phase: 'idle' | 'intake' | 'searching' | 'results'
@@ -28,10 +29,23 @@ const ROLE_COLOR: Record<Verdict, string> = { home: 'bg-sky-300', alternative: '
 const drop = { initial: { opacity: 0, y: -28, scale: 0.6 }, animate: { opacity: 1, y: 0, scale: 1 },
   transition: { type: 'spring' as const, stiffness: 260, damping: 18 } }
 
-const FOG = {
-  color: 'rgb(12, 14, 34)', 'high-color': 'rgb(38, 64, 160)', 'horizon-blend': 0.04,
-  'space-color': 'rgb(3, 4, 12)', 'star-intensity': 0.75,
+// The sky around the globe for each light preset: night has stars, day a blue horizon
+const FOG: Record<Preset, Record<string, string | number>> = {
+  night: { color: 'rgb(12, 14, 34)', 'high-color': 'rgb(38, 64, 160)', 'horizon-blend': 0.04,
+    'space-color': 'rgb(3, 4, 12)', 'star-intensity': 0.75 },
+  // Day: a light sky all the way out, so there's no dark ring around the globe
+  day: { color: 'rgb(226, 236, 250)', 'high-color': 'rgb(150, 190, 245)', 'horizon-blend': 0.12,
+    'space-color': 'rgb(169, 198, 234)', 'star-intensity': 0 },
 }
+
+// The app plans US trips only, so the idle globe rests on the lower 48 (fitted between the
+// nav and the prompt, so the country fills the view rather than the oceans) and drifts a
+// few degrees back and forth instead of spinning the world
+const US_BOUNDS: [LngLat, LngLat] = [[-124.8, 24.4], [-66.9, 49.4]]
+const idlePadding = () => ({ top: 84, left: 16, right: 16, bottom: Math.round(window.innerHeight * 0.36) })
+const DRIFT = { lng: 2.5, lat: 0.6, lngPeriod: 140_000, latPeriod: 200_000 } // degrees and ms
+const drift = (t: number): LngLat => [DRIFT.lng * Math.sin((2 * Math.PI * t) / DRIFT.lngPeriod),
+  DRIFT.lat * Math.sin((2 * Math.PI * t) / DRIFT.latPeriod)]
 
 // Runs fn(dt) every frame while active; used for the idle spin and the search orbit.
 function useFrames(active: boolean, fn: (dt: number) => void) {
@@ -46,7 +60,7 @@ function useFrames(active: boolean, fn: (dt: number) => void) {
   }, [active])
 }
 
-export function TripMap({ scene }: { scene: Scene }) {
+export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Preset }) {
   const ref = useRef<MapRef>(null)
   const [loaded, setLoaded] = useState(false)
   const [held, setHeld] = useState(false) // the user is dragging: pause automatic motion
@@ -61,6 +75,12 @@ export function TripMap({ scene }: { scene: Scene }) {
     const side = window.innerWidth >= 1024 ? panelWidth + 64 : 40
     return { left: side, right: 64, top: 96, bottom: window.innerWidth >= 1024 ? 96 : window.innerHeight * 0.64 }
   }, [panelWidth])
+
+  // Day or night: switch the preset on the loaded style (US time of day, or the Account setting)
+  useEffect(() => {
+    const map = ref.current?.getMap()
+    if (loaded && map?.setConfigProperty) map.setConfigProperty('basemap', 'lightPreset', preset)
+  }, [loaded, preset])
 
   // Draw the arc from origin to destination whenever the route changes
   useEffect(() => {
@@ -99,8 +119,7 @@ export function TripMap({ scene }: { scene: Scene }) {
       return
     }
     // Idle: lift the globe above the hero text
-    if (phase === 'idle') map.flyTo({ center: [-96, 28], zoom: 1.7, pitch: 0, bearing: 0,
-      padding: { top: 0, left: 0, right: 0, bottom: window.innerHeight * 0.4 }, duration, essential: true })
+    if (phase === 'idle') map.fitBounds(US_BOUNDS, { padding: idlePadding(), pitch: 0, bearing: 0, duration, essential: true })
     else if (phase === 'searching' && destination)
       map.flyTo({ center: destination, zoom: 13.2, pitch: 62, bearing: -20, padding, duration: duration * 1.4, essential: true })
     else if (choices?.length) fit(choices.map((c) => c.coords), 20, 6)
@@ -122,12 +141,17 @@ export function TripMap({ scene }: { scene: Scene }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a live focus runs once per key
   }, [loaded, phase, origin, destination, choices, padding, hotelFocus, hotels, groundLegs, focus?.key])
 
-  // Idle: the globe turns slowly. Searching: orbit the destination city.
+  // Searching (without a live focus): orbit the destination city.
+  // Idle: drift slowly over the US. Moved by the change in drift each frame, so it carries on
+  // from wherever a drag left it.
+  const idleTime = useRef(0)
   useFrames(loaded && !held && phase === 'idle', (dt) => {
     const map = ref.current?.getMap()
     if (!map || map.isEasing()) return
-    const c = map.getCenter()
-    map.setCenter([c.lng + dt * 0.004, c.lat])
+    const before = drift(idleTime.current)
+    idleTime.current += dt
+    const after = drift(idleTime.current), c = map.getCenter()
+    map.setCenter([c.lng + after[0] - before[0], c.lat + after[1] - before[1]])
   })
   useFrames(loaded && !held && phase === 'searching' && !focus, (dt) => {
     const map = ref.current?.getMap()
@@ -173,12 +197,13 @@ export function TripMap({ scene }: { scene: Scene }) {
         mapboxAccessToken={MAPBOX_TOKEN}
         mapStyle="mapbox://styles/mapbox/standard"
         projection="globe"
-        fog={FOG}
-        initialViewState={{ longitude: -96, latitude: 28, zoom: 1.7, padding: { top: 0, left: 0, right: 0, bottom: window.innerHeight * 0.4 } }}
+        fog={FOG[preset]}
+        initialViewState={{ bounds: US_BOUNDS, fitBoundsOptions: { padding: idlePadding() } }}
         style={{ width: '100%', height: '100%' }}
         attributionControl={false}
-        // Night preset from the first frame (no daylight flash); shown once the style is in
-        config={{ basemap: { lightPreset: 'night', showPointOfInterestLabels: false, showPlaceLabels: false } }}
+        // The light preset from the first frame (no flash of the other one); later changes go
+        // through setConfigProperty below. Shown once the style is in.
+        config={{ basemap: { lightPreset: preset, showPointOfInterestLabels: false, showPlaceLabels: false } }}
         onStyleData={() => setLoaded(true)}
         onDragStart={() => setHeld(true)}
         onDragEnd={() => setTimeout(() => setHeld(false), 2500)}
