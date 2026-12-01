@@ -1,5 +1,9 @@
 # SIGAIDA Agentic Travel Planner Project
 
+> [!WARNING]
+> **⚠️ Before changing code, read [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md)**: open
+> problems (including a live Duffel key in the shared `.env`) and fixes that must not be undone.
+
 ## Project Details
 
 TravelAgentic is an AI-powered travel planner that helps budget-conscious college students find the cheapest way to get where they're going. A user describes a trip in their own words, such as "Chicago to New York in March for under $500", and the app fills in any missing details with quick question cards: dates, budget, number of travelers, whether to fly or drive, and optional preferences like layovers, activities, and hotel wishes. It then shows real flight prices from the Duffel API (skipped for road trips) and real hotel prices from LiteAPI, along with which seasons tend to be cheaper for the route based on historical airfare data. TravelAgentic finds and compares options; it doesn't book them.

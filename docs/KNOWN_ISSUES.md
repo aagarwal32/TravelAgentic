@@ -1,0 +1,179 @@
+# ⚠️ Known issues and gotchas — read before changing the code
+
+Everything found while building and testing the frontend against the real agent
+(2026-11-30, real Claude, Duffel and LiteAPI keys). **Open** items are still true today
+and will bite you; **Fixed** items explain why the code looks the way it does — don't
+undo those fixes without reading why they exist.
+
+Contents: [Open](#open) · [Fixed](#fixed) · [Frontend and tooling notes](#frontend-and-tooling-notes)
+
+---
+
+## Open
+
+### O1. The shared `.env` uses a LIVE Duffel key
+
+`backend/core/config.py` says to use a test-mode Duffel key in development and the live
+key only for the pre-demo run. The current `backend/.env` has a `duffel_live_` key. Every
+flying trip makes real Duffel searches (free, no booking), up to
+`MAX_SEARCHES_PER_TRIP` per trip and `DUFFEL_DAILY_SEARCH_LIMIT` (50) per day.
+**Test with driving trips** (no Duffel calls) or the frontend's mock backend
+(`VITE_USE_MOCK=true`) unless you need live flights.
+
+### O2. Should a hub ~3 hours away be searched at all?
+
+Chicago → Austin searched Houston (IAH, ≈ 182 min from Austin) as the destination's hub.
+It came back $39 cheaper and cost about 6.7 hours of driving round trip. Since fix F9 it
+no longer drives the hotels or the map, and the frontend labels it "Other airport" with
+the drive time, but whether it should be searched is a call for the flights code owner
+(`services/agent/nodes/flight_search.py`, `flight_trends.py`).
+
+### O3. Editing a boarding-pass field restarts the trip
+
+The agent only accepts an answer to the card it's currently asking
+(`extract.py` `ANSWER_KEYS`), so the frontend applies an edit by restating the whole trip
+as one sentence (`frontend/src/editTrip.ts`) and starting a new run. Each edit costs a
+Claude call, re-asks skipped optional questions, and — after results — runs the Duffel
+searches again. A real fix needs an "edit any field" path in the graph.
+
+### O4. Saved trips only persist with a SQLite `DATABASE_URL`
+
+`routes/trips.py` saves conversations with LangGraph's `SqliteSaver` in the same file as
+`DATABASE_URL`. Any other database (e.g. Postgres) silently falls back to in-memory, so a
+restart loses trips in progress. Moving off SQLite needs `langgraph-checkpoint-postgres`.
+
+### O5. Drive times are estimates
+
+`flight_trends.drive_minutes` and `metrics.drive_min` come from distances, not live
+traffic. The frontend shows them with "≈"; don't present them as exact.
+
+### O6. Hotel prices are LiteAPI sandbox prices
+
+A `sand_` LiteAPI key returns real-looking but **unbookable** prices
+(`hotel_options.sandbox: true`, shown as "Sandbox prices"). Booking.com shows the real
+price, which can differ.
+
+### O7. You can't send users to buy the exact offer
+
+Duffel and LiteAPI sell only through their own APIs (create an order with passenger and
+payment details), so there's no "buy this offer on the airline's site" link. The frontend
+links to prefilled searches instead (see N1). Real checkout would need a booking flow,
+or Duffel Links (a hosted checkout — with the live key that means real charges).
+
+---
+
+## Fixed
+
+### F1. Hotel check-in could be the day after the flight left
+
+A flight leaving 10:18 pm Feb 12 and landing 1:11 am Feb 13 checked into the hotel on
+Feb 13, leaving no room for that night. `_flight_stay` (`hotel_search.py`) now checks in
+the day before when the flight lands before `EARLY_ARRIVAL_HOUR` (6 am local).
+
+### F2. Trips in progress were lost on restart
+
+Conversations lived in an `InMemorySaver`. Now saved in SQLite (see O4). Verified by
+restarting the server mid-trip.
+
+### F3. No progress during the 12–14 s planning step
+
+`POST /api/trips` and `/api/trips/{id}/resume` accept `?stream=true` and send
+newline-delimited JSON: `{"node": ...}` as each agent step finishes, then
+`{"trip": ...}` or `{"error", "status"}`. The frontend's search panel ticks off steps
+from these.
+
+### F4. "Duplicate" flights were not a bug
+
+Several offers at the same price were different time combinations;
+`flight_service._flights_key` already keeps one fare per set of flights.
+
+### F5. Dataset downloads failed with `CERTIFICATE_VERIFY_FAILED`
+
+Some Python installs ship without root certificates, and ourairports.com's certificate
+chains to a GoDaddy root that macOS and `certifi` don't trust yet.
+`scripts/download_datasets.py` now uses `certifi`'s bundle and the official OurAirports
+mirror (`https://davidmegginson.github.io/ourairports-data/airports.csv`).
+
+### F6. Results had no coordinates for the map
+
+`HotelPick` now carries `latitude`, `longitude` and `address`; `flight_offers.airports`
+maps each shortlisted airport to `[longitude, latitude]`.
+
+### F7. One-way trips never got hotels
+
+The agent never asked for nights on a one-way trip, and the extraction prompt told the
+AI to drop them, so hotel search was skipped ("no stay length"). Now `ask_optional`
+offers the nights card for one-way trips, the prompt keeps nights ("one-way to Miami for
+3 nights"), and the boarding pass can add them. Return flights are still never searched
+on one-way trips (every return path checks `trip_type == "round_trip"`).
+
+### F8. The map showed landing far from the hotels
+
+Not a data bug: Miami trips can land at FLL, ≈ 34 min from downtown. The hotel close-up
+now frames the landing airport with the hotels and draws the drive between them; flight
+cards note drives of 20 min or more.
+
+### F9. Hotels and the map followed the cheapest flight, even into a far airport
+
+Hotel dates and budget, the boarding pass, the map and the budget bar all used the
+cheapest offer, which could land 3 hours away (see O2). They now use
+`hotel_search.recommended_offer`: flight_search's door-to-door `best_balance` pick, else
+the cheapest. The frontend's `recommendedOffer` (`frontend/src/types.ts`) mirrors it —
+keep the two in step.
+
+---
+
+## Frontend and tooling notes
+
+### N1. Booking links: what works and what doesn't (tested in a browser)
+
+| Link | Result |
+|---|---|
+| Google Flights `?q=Flights from ORD to AUS on … through … for 1 adult` | ✅ route, dates, passengers all applied |
+| Booking.com `searchresults.html?ss=<hotel name>&checkin=…&checkout=…` | ✅ "1 property found" with dates and guests |
+| Booking.com with `, Austin, TX` or the street address appended to `ss` | ❌ 0 properties, dates dropped — **keep the name alone** |
+| Google Hotels `travel/search?q=<name + dates>` | ⚠️ right hotel, dates ignored |
+| Expedia `Hotel-Search?destination=…` | ⚠️ blocked automated browsers with a bot check; untested by hand |
+
+### N2. Airport lists are closest-first, not busiest-first
+
+`Place.airports` for Seattle starts with BFI (Boeing Field), Chicago with MDW. Don't show
+`airports[0]` as "the" airport; the boarding pass shows a city code until flights return,
+then the flight's real airports.
+
+### N3. The agent asks what the first message leaves unclear
+
+"Road trip … for 3 nights" still gets "One-way or round trip?", and a message without a
+date gets "When do you want to leave?". The hero's example chips include both so demos
+skip those questions.
+
+### N4. CSS traps in the glass UI
+
+- A CSS `filter` on a parent (e.g. a `blur` in a motion animation) turns off its
+  children's `backdrop-filter`: the glass stops frosting. Animate opacity/transform only.
+- The `glass` utility sets `box-shadow`, which overrides Tailwind `ring-*`. Use
+  `outline-*` to highlight a glass card.
+- Long text in a CSS grid needs `grid-cols-[minmax(0,1fr)]` or it widens the panel past
+  the screen.
+
+### N5. Mapbox
+
+- Set the Standard style's night preset with the `config` map option, not
+  `setConfigProperty` in `onLoad`: that waits for the full first load (which never came
+  in a backgrounded tab during testing) and shows daylight first.
+- Map pins for "Which Greenville?" options are geocoded in the browser (Mapbox Geocoding
+  v6) because the cards carry only an id and a label.
+- Free tier is 50,000 map loads a month; the app creates one map per page load.
+
+### N6. Local dev gotchas
+
+- Vite allows **one dev server per project** (`vite:command-lock`). For a second copy
+  (e.g. the mock backend while the real one runs), `npx vite build --outDir /tmp/x` and
+  serve that folder.
+- `.env` changes need a server restart (backend and Vite both read them at startup).
+- After pulling, run `pip install -r backend/requirements.txt`: this branch added
+  `langgraph-checkpoint-sqlite` and bumped `langgraph-checkpoint`.
+- Run backend tests from `backend/` with `python -m unittest discover -s tests`
+  (single-module runs can't import `planning_fixtures`).
+- In-app browser panes (Paradev) close or throttle when the window is hidden, which
+  stalls scripted UI tests mid-flow.

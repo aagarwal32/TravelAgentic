@@ -1,5 +1,9 @@
 # Trip-intake agent
 
+> [!WARNING]
+> **⚠️ Before changing code, read [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md)**: open
+> problems (including a live Duffel key in the shared `.env`) and fixes that must not be undone.
+
 The LangGraph agent in `backend/services/agent/` turns a user's trip request into
 validated trip details (`TripConstraints` in `state.py`) before planning starts.
 
