@@ -1,0 +1,204 @@
+"""Chat route tests: a stand-in graph, an in-memory database and stand-in AI calls."""
+
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from test_trips_api import fake_graph
+
+with patch.dict(os.environ, {
+    "SECRET_KEY": "test-only-secret-key-at-least-32-bytes-long", "DATABASE_URL": "sqlite://",
+}):
+    import models  # noqa: F401  registers every model on Base.metadata
+    from core.security import get_current_user
+    from db.database import Base, get_db
+    from main import app
+    from models.chat import Chat, Message
+    from models.user import User
+    from routes import chats, trips
+    from services.agent.llm import LLMError
+    from services.agent.plan_facts import fallback_summary, plan_facts
+
+
+def lines(response) -> list[dict]:
+    return [json.loads(line) for line in response.text.splitlines() if line]
+
+
+class ChatRouteTests(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        self.addCleanup(engine.dispose)
+        self.Session = sessionmaker(bind=engine)
+        with self.Session() as db:
+            db.add_all([User(username="alice", email="alice@example.com"), User(username="bob", email="bob@example.com")])
+            db.commit()
+        self.replies = []   # what each stand-in chat reply got: (instructions, history)
+
+        def reply(model, instructions, history):
+            self.replies.append((instructions, history))
+            yield from ("Where are ", "you leaving from?")
+        for patcher in (patch.object(trips, "graph", fake_graph()),
+                        patch.object(trips, "start_state", lambda text, model: {"constraints": {}}),
+                        patch.object(trips, "sessions", self.Session),
+                        patch.object(trips, "generate", lambda *args: "Here's your plan."),
+                        patch.object(chats, "stream_chat", reply),
+                        patch.object(chats, "generate", lambda *args: "Fly from Chicago to Austin in March")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        def test_db():
+            db = self.Session()
+            try:
+                yield db
+            finally:
+                db.close()
+        self.signed_in = 1
+        app.dependency_overrides[get_db] = test_db
+        app.dependency_overrides[get_current_user] = lambda: self.Session().get(User, self.signed_in)
+        self.addCleanup(app.dependency_overrides.clear)
+        self.client = TestClient(app)
+
+    def start(self, text="Somewhere warm in March"):
+        events = lines(self.client.post("/api/chats", json={"text": text}))
+        return events[0]["chat"]["id"], events
+
+    def test_a_new_chat_streams_the_reply_and_saves_both_messages(self):
+        chat_id, events = self.start()
+        self.assertEqual([e["type"] for e in events], ["chat", "text", "text", "message"])
+        self.assertEqual("".join(e["delta"] for e in events if e["type"] == "text"), "Where are you leaving from?")
+        self.assertEqual(events[-1]["message"]["content"], "Where are you leaving from?")
+        chat = self.client.get(f"/api/chats/{chat_id}").json()
+        self.assertEqual([(m["role"], m["content"]) for m in chat["messages"]],
+                         [("user", "Somewhere warm in March"), ("assistant", "Where are you leaving from?")])
+        self.assertIsNone(chat["trip"])   # no plan yet
+        self.assertEqual(self.client.get("/api/trips").json()[0]["status"], "chatting")
+
+    def test_replies_get_the_conversation_and_never_a_plan_before_one_exists(self):
+        chat_id, _ = self.start()
+        lines(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "From Chicago"}))
+        instructions, history = self.replies[-1]
+        self.assertEqual([turn["role"] for turn in history], ["user", "assistant", "user"])
+        self.assertEqual(history[-1]["content"], "From Chicago")
+        self.assertNotIn(chats.CHAT_PLAN_FACTS, instructions)
+
+    def test_plan_condenses_the_chat_then_plans_and_summarizes(self):
+        chat_id, _ = self.start("Chicago to Austin sometime in March")
+        trip = self.client.post(f"/api/chats/{chat_id}/plan").json()
+        self.assertEqual(trip["pause"]["type"], "required_question")   # the planner asks what's missing
+        trip = self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"value": "fly"}}).json()
+        self.assertEqual(trip["message"], "Here's your plan.")
+        messages = self.client.get(f"/api/chats/{chat_id}").json()["messages"]
+        self.assertEqual([(m["role"], m["kind"]) for m in messages],
+                         [("user", "chat"), ("assistant", "chat"), ("user", "plan"), ("assistant", "summary")])
+        self.assertEqual(messages[2]["content"], "Fly from Chicago to Austin in March")
+        # After planning, replies get the plan's facts
+        with patch.object(chats, "plan_facts", lambda values: {"recommended_flight": {"total_usd": 248.3}}):
+            lines(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "Is that nonstop?"}))
+        self.assertIn('"total_usd":248.3', self.replies[-1][0])
+
+    def test_planning_again_starts_the_plan_over(self):
+        chat_id, _ = self.start()
+        self.client.post(f"/api/chats/{chat_id}/plan")
+        self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"value": "fly"}})
+        again = self.client.post(f"/api/chats/{chat_id}/plan").json()
+        self.assertIsNotNone(again["pause"])   # a fresh run, paused on its first card again
+
+    def test_an_edit_plans_its_own_request_without_condensing(self):
+        chat_id, _ = self.start()
+        with patch.object(chats, "generate", side_effect=AssertionError("no condensing for an edit")):
+            self.client.post(f"/api/chats/{chat_id}/plan", json={"request": "Fly from Chicago to Austin, 3 nights"})
+        plan = [m for m in self.client.get(f"/api/chats/{chat_id}").json()["messages"] if m["kind"] == "plan"]
+        self.assertEqual(plan[-1]["content"], "Fly from Chicago to Austin, 3 nights")
+
+    def test_limits_return_a_message_not_a_crash(self):
+        chat_id, _ = self.start()
+        with patch.object(chats, "MAX_MESSAGES_PER_CHAT", 1), patch.dict(chats.LIMITS, {"messages_per_chat": 1}):
+            r = self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "From Chicago"})
+        self.assertEqual(r.status_code, 429)
+        self.assertIn("Start a new chat", r.json()["detail"])
+        with patch.dict(chats.LIMITS, {"plans_per_chat": 1}):
+            self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan").status_code, 200)
+            r = self.client.post(f"/api/chats/{chat_id}/plan")
+        self.assertEqual(r.status_code, 429)
+        with patch.dict(chats.LIMITS, {"messages_per_day": 1}):
+            r = self.client.post("/api/chats", json={"text": "Another trip"})
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(len(self.client.get("/api/trips").json()), 1)   # no empty chat left behind
+
+    def test_chats_are_private_and_need_sign_in(self):
+        chat_id, _ = self.start()
+        self.signed_in = 2
+        self.assertEqual(self.client.get(f"/api/chats/{chat_id}").status_code, 404)
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "hi"}).status_code, 404)
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan").status_code, 404)
+        app.dependency_overrides.pop(get_current_user)
+        self.assertEqual(self.client.post("/api/chats", json={"text": "hi"}).status_code, 401)
+
+    def test_no_messages_while_the_plan_runs(self):
+        chat_id, _ = self.start()
+        trips._busy.add(trips._thread(int(chat_id)))
+        try:
+            r = self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "hi"})
+        finally:
+            trips._busy.discard(trips._thread(int(chat_id)))
+        self.assertEqual(r.status_code, 409)
+
+    def test_ai_errors_arrive_in_the_stream(self):
+        def broken(*args):
+            raise LLMError("Rate limited by the Anthropic API. Try again shortly.")
+            yield
+        with patch.object(chats, "stream_chat", broken):
+            _, events = self.start()
+        self.assertEqual(events[-1], {"error": "The AI request failed: Rate limited by the Anthropic API. Try again shortly.",
+                                      "status": 502})
+
+
+class HistoryTests(unittest.TestCase):
+    def test_turns_alternate_start_with_the_user_and_mark_plan_requests(self):
+        msgs = [Message(role="assistant", content="Hi!"), Message(role="user", content="Chicago to Austin"),
+                Message(role="user", content="Fly from Chicago to Austin", data={"kind": "plan"}),
+                Message(role="assistant", content="Here's your plan.", data={"kind": "summary"}),
+                Message(role="assistant", content="Anything else?")]
+        self.assertEqual(chats._history(msgs), [
+            {"role": "user", "content": "Chicago to Austin\n\n(Pressed Plan this trip: Fly from Chicago to Austin)"},
+            {"role": "assistant", "content": "Here's your plan.\n\nAnything else?"}])
+
+
+class PlanFactsTests(unittest.TestCase):
+    VALUES = {
+        "constraints": {"origin_place": {"city": "Chicago", "state": "IL"}, "destination_place": {"city": "Austin", "state": "TX"},
+                        "mode": "fly", "travelers": 1, "budget": 1500},
+        "flight_offers": {"status": "ok", "recommended_offer_id": "o1", "coverage": [
+            {"airline": "Delta Air Lines", "market_share": 0.4, "airports": "ORD → AUS"}], "shortlist": [{
+                "offer_id": "o1", "total_amount": 315.13, "tags": ["best_balance"],
+                "outbound": {"origin": "ORD", "destination": "AUS", "depart_at": "2027-03-05T08:00", "stops": 0, "carriers": ["United"]},
+                "inbound": {"origin": "AUS", "destination": "ORD", "depart_at": "2027-03-09T17:00", "stops": 0, "carriers": ["United"]}}]},
+        "hotel_options": {"status": "ok", "sandbox": True, "checkin": "2027-03-05", "checkout": "2027-03-09", "picks": [
+            {"role": "cheapest", "name": "Downtown Inn", "total_price": 412.0, "per_night": 103.0, "rating": 8.1, "distance_km": 1.2}]},
+    }
+
+    def test_facts_hold_only_the_results_numbers(self):
+        facts = plan_facts(self.VALUES)
+        self.assertEqual(facts["recommended_flight"]["total_usd"], 315.13)
+        self.assertEqual(facts["hotels"][0]["total_usd"], 412.0)
+        self.assertEqual(facts["budget_left_usd"], round(1500 - 315.13 - 412.0, 2))
+        self.assertTrue(any("Delta" in note for note in facts["notes"]))
+        self.assertTrue(any("sandbox" in note for note in facts["notes"]))
+        self.assertIsNone(plan_facts({"constraints": {}}))   # nothing planned yet
+
+    def test_fallback_summary_when_the_ai_is_unavailable(self):
+        text = fallback_summary(plan_facts(self.VALUES))
+        self.assertIn("ORD to AUS for $315.13, nonstop", text)
+        self.assertIn("Downtown Inn at $412.00", text)
+        self.assertIn("$772.87 of the budget", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,9 +20,12 @@ from sqlalchemy.sql import func
 
 from core.config import settings
 from core.security import get_current_user
-from db.database import get_db
-from models.chat import Chat
+from db.database import SessionLocal, get_db
+from models.chat import Chat, Message
 from models.user import User
+from services.agent.llm import generate
+from services.agent.plan_facts import facts_text, fallback_summary, plan_facts
+from services.agent.prompts import SUMMARY_PROMPT
 from services.agent.graph import PLANNING_RESULTS, build_graph, start_state
 from services.agent.llm import LLMError
 from services.location_service import LocationDataMissing
@@ -56,7 +59,7 @@ class ResumeRequest(BaseModel):
 
 
 KEEPALIVE_SECONDS = 15   # a ping line while a slow step runs, so proxies keep the stream open
-MAX_SAVED_TRIPS = 20     # per user; starting another deletes the oldest (and its saved graph state)
+MAX_SAVED_TRIPS = 30     # chats per user; starting another deletes the oldest (and its saved graph state)
 TITLE_MAX_CHARS = 80
 GENERIC_ERROR = "Something went wrong while planning your trip. Please try again."
 DONE = object()           # end of a run's queue
@@ -113,7 +116,10 @@ def _run(thread_id: str, graph_input, events: queue.Queue, cancel: threading.Eve
                     events.put({"node": node})
             if cancel.is_set():
                 return
-        events.put({"trip": _trip(thread_id)})
+        trip = _trip(thread_id)
+        if trip["pause"] is None and trip["results"]:
+            trip["message"] = _summarize(thread_id)   # planning finished: a short summary, saved as a message
+        events.put({"trip": trip})
     except LocationDataMissing as e:
         events.put(_error(503, str(e)))
     except LLMError as e:
@@ -127,6 +133,25 @@ def _run(thread_id: str, graph_input, events: queue.Queue, cancel: threading.Eve
         with _busy_lock:
             _busy.discard(thread_id)
         events.put(DONE)
+
+
+# The worker thread's own database sessions (tests point this at their database)
+sessions = SessionLocal
+
+
+def _summarize(thread_id: str) -> str:
+    """A 2-4 sentence summary of the finished plan from its facts only, saved as the chat's
+    next assistant message. Templates stand in if the AI call fails."""
+    facts = plan_facts(graph.get_state(_config(thread_id)).values) or {}
+    try:
+        text = generate(settings.LLM_MODEL, SUMMARY_PROMPT, facts_text(facts))
+    except LLMError:
+        text = fallback_summary(facts)
+    with sessions() as db:
+        db.add(Message(chat_id=int(thread_id.removeprefix("chat-")), role="assistant", content=text,
+                       data={"kind": "summary"}))
+        db.commit()
+    return text
 
 
 def _start(thread_id: str, graph_input) -> tuple[queue.Queue, threading.Event]:
@@ -194,9 +219,10 @@ def _summary(chat: Chat) -> dict:
     place = constraints.get("destination_place") or {}
     return {"id": str(chat.id), "title": chat.title,
             "destination": f"{place['city']}, {place['state']}" if place.get("city") else constraints.get("destination"),
-            # planning: running now; stopped: a run that failed or was abandoned mid-way
-            "status": ("asking" if snapshot.interrupts else "done" if not snapshot.next
-                       else "planning" if _thread(chat.id) in _busy else "stopped"),
+            # chatting: no plan yet; planning: running now; stopped: a run that failed or was abandoned
+            "status": ("chatting" if not snapshot.values else "asking" if snapshot.interrupts
+                       else "done" if not snapshot.next else "planning" if _thread(chat.id) in _busy else "stopped"),
+            "messages": len(chat.messages),
             "updated_at": chat.updated_at.isoformat() if chat.updated_at else None}
 
 
@@ -208,17 +234,26 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 # ?stream=true answers with newline-delimited JSON: progress events ({"seq", "type", ...})
 # while a step works, {"node"} lines as steps finish,
 # {"type": "ping"} every KEEPALIVE_SECONDS while a step runs, then {"trip"} or {"error"}.
-@router.post("")
-def start_trip(body: StartRequest, user: CurrentUser, db: Session = Depends(get_db), stream: bool = False):
-    text = body.text.strip()
-    chat = Chat(user_id=user.id, title=text[:TITLE_MAX_CHARS])
+def new_chat(db: Session, user: User, title: str) -> Chat:
+    """A new chat for this user, keeping only their newest MAX_SAVED_TRIPS (older ones are
+    deleted with their messages and saved graph state)."""
+    chat = Chat(user_id=user.id, title=title[:TITLE_MAX_CHARS])
     db.add(chat)
     db.commit()
-    # Keep each user's newest MAX_SAVED_TRIPS, so saved state doesn't grow forever
     older = db.scalars(select(Chat).where(Chat.user_id == user.id)
                        .order_by(Chat.updated_at.desc(), Chat.id.desc()).offset(MAX_SAVED_TRIPS)).all()
     if older:
         _forget(db, list(older))
+    return chat
+
+
+@router.post("")
+def start_trip(body: StartRequest, user: CurrentUser, db: Session = Depends(get_db), stream: bool = False):
+    """Plan straight from the query box: a new chat whose first message is the request."""
+    text = body.text.strip()
+    chat = new_chat(db, user, text)
+    db.add(Message(chat_id=chat.id, role="user", content=text, data={"kind": "plan"}))
+    db.commit()
     return _reply(_thread(chat.id), start_state(text, settings.LLM_MODEL), stream)
 
 

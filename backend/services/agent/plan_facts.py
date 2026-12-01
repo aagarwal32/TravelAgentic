@@ -1,0 +1,91 @@
+"""A finished plan as a few facts, for the AI summary and the chat about the plan.
+
+Claude never sees prices it could misread or invent: only these numbers, copied from the
+planning results (flight_offers, hotel_options, flight_trends), go into its prompts.
+"""
+import json
+from typing import Optional
+
+from services.agent.nodes.hotel_search import recommended_offer
+
+HOTELS_IN_FACTS = 3
+
+
+def _place(c: dict, key: str) -> Optional[str]:
+    place = c.get(f"{key}_place") or {}
+    return f"{place['city']}, {place['state']}" if place.get("city") else c.get(key)
+
+
+def plan_facts(values: dict) -> Optional[dict]:
+    """The plan's facts, or None when planning hasn't produced results yet."""
+    offers = values.get("flight_offers") or {}
+    hotels = values.get("hotel_options") or {}
+    if not offers and not hotels:
+        return None
+    c = values.get("constraints") or {}
+    facts: dict = {"trip": {k: v for k, v in {
+        "from": _place(c, "origin"), "to": _place(c, "destination"), "mode": c.get("mode"),
+        "depart_date": c.get("depart_date"), "window": [c["flexible_start"], c["flexible_end"]] if c.get("flexible_start") else None,
+        "return_date": c.get("return_date"), "nights": c.get("trip_nights"), "travelers": c.get("travelers"),
+        "budget_usd": c.get("budget")}.items() if v is not None}}
+    flight = recommended_offer(offers)
+    if flight:
+        legs = [leg for leg in (flight["outbound"], flight.get("inbound")) if leg]
+        facts["recommended_flight"] = {
+            "airports": f"{flight['outbound']['origin']} to {flight['outbound']['destination']}",
+            "total_usd": flight["total_amount"], "stops": max(leg["stops"] for leg in legs),
+            "airlines": sorted({carrier for leg in legs for carrier in leg["carriers"]}),
+            "leaves": flight["outbound"]["depart_at"], "returns": flight["inbound"]["depart_at"] if flight.get("inbound") else None,
+            "why": [tag.replace("_", " ") for tag in flight.get("tags", [])]}
+    elif offers:
+        facts["flights"] = offers.get("reason") or "no flights found"
+    picks = hotels.get("picks") or []
+    if picks:
+        facts["hotels"] = [{"name": p.get("name"), "role": p["role"].replace("_", " "), "total_usd": p["total_price"],
+                            "per_night_usd": p["per_night"], "rating": p.get("rating"), "km_from_center": p["distance_km"]}
+                           for p in picks[:HOTELS_IN_FACTS]]
+        facts["stay"] = {"checkin": hotels.get("checkin"), "checkout": hotels.get("checkout")}
+    elif hotels:
+        facts["hotels"] = hotels.get("reason") or "no hotels found"
+    if c.get("budget") is not None:
+        spent = (flight["total_amount"] if flight else 0) + (picks[0]["total_price"] if picks else 0)
+        facts["budget_left_usd"] = round(c["budget"] - spent, 2)
+    notes = [f"{n['airline']} carries {round(n['market_share'] * 100)}% of {n['airports']} but isn't in our results"
+             for n in offers.get("coverage") or []]
+    if offers.get("stops_relaxed"):
+        notes.append("no flight fit the stop limit, so these have the fewest stops found")
+    if (values.get("flight_trends") or {}).get("home", {}).get("limited_history"):
+        notes.append("the route has little recent fare history")
+    if hotels.get("sandbox"):
+        notes.append("hotel prices are sandbox test prices and may differ when booking")
+    area = hotels.get("area") or {}
+    if area and area.get("status") != "used":
+        notes.append(f"no hotels fit near {area.get('name') or area.get('query')}, so these are near the city center")
+    if notes:
+        facts["notes"] = notes
+    return facts
+
+
+def facts_text(facts: dict) -> str:
+    return json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
+
+
+def fallback_summary(facts: dict) -> str:
+    """A summary from templates, for when the AI call fails."""
+    parts = []
+    flight = facts.get("recommended_flight")
+    if flight:
+        stops = "nonstop" if flight["stops"] == 0 else f"{flight['stops']} stop{'s' if flight['stops'] > 1 else ''}"
+        parts.append(f"The recommended flight is {flight['airports']} for ${flight['total_usd']:,.2f}, {stops}.")
+    elif isinstance(facts.get("flights"), str):
+        parts.append(f"No flights: {facts['flights']}.")
+    hotels = facts.get("hotels")
+    if isinstance(hotels, list) and hotels:
+        parts.append(f"The best-priced hotel is {hotels[0]['name']} at ${hotels[0]['total_usd']:,.2f} for the stay.")
+    elif isinstance(hotels, str):
+        parts.append(f"No hotels: {hotels}.")
+    if "budget_left_usd" in facts:
+        left = facts["budget_left_usd"]
+        parts.append(f"That leaves ${left:,.2f} of the budget." if left >= 0 else f"That's ${-left:,.2f} over the budget.")
+    parts.append("Ask me anything about the plan.")
+    return " ".join(parts)

@@ -32,9 +32,11 @@ the drive time, but whether it should be searched is a call for the flights code
 
 The agent only accepts an answer to the card it's currently asking
 (`extract.py` `ANSWER_KEYS`), so the frontend applies an edit by restating the whole trip
-as one sentence (`frontend/src/editTrip.ts`) and starting a new run. Each edit costs a
-Claude call, re-asks skipped optional questions, and — after results — runs the Duffel
-searches again. A real fix needs an "edit any field" path in the graph.
+as one sentence (`frontend/src/editTrip.ts`) and re-planning: `POST /api/chats/{id}/plan`
+with that sentence as `request`, so the edit stays in the same chat. Each edit still costs
+a Claude call, re-asks skipped optional questions, counts as a plan toward the limits,
+and — after results — runs the Duffel searches again. A real fix needs an "edit any
+field" path in the graph.
 
 ### O4. Saved trips only persist with a SQLite `DATABASE_URL`
 
@@ -186,6 +188,27 @@ ahead), and the UI hid the year. Now:
 that also fit the user's wishes left nothing else. `pick_hotels` now fills up to
 `MIN_PICKS` (3) with `other` picks: the next cheapest that fit the budget, never ones
 the cheapest rule passed over (cheaper but rated under 5).
+
+### F22. Hotel cards had no details
+
+`GET /api/hotels/{id}` (`routes/hotels.py`) returns a hotel's details from LiteAPI's
+`/data/hotel` (`get_hotel_details`: plain-text description from `normalizedDescription`,
+photos, amenities, check-in and check-out, room types) plus up to 4 rooms for the stay
+from `/hotels/rates` (`get_room_offers`). Details are cached per process (200 hotels);
+room prices are fetched each time. The fields beyond amenities and times follow LiteAPI's
+documented response; the saved test fixture doesn't include them, so check a real hotel
+once: if a field comes back empty, the card simply leaves that section out.
+
+### F21. Chat with the agent (draft 21, step 5)
+
+`routes/chats.py`: talk a trip over before planning, plan from the conversation (one AI
+call condenses it into a request for the planner, which then asks only what's missing),
+and keep chatting about the plan, whose facts (`services/agent/plan_facts.py`, numbers
+from the results only) go into each reply's instructions. A finished plan gets a short AI
+summary saved as a message (templates if the AI call fails). Limits: 40 messages and 5
+plans per chat, 150 messages and 15 plans per user per UTC day, the newest 12 messages as
+context, 800-token replies, one reply per chat at a time; over a limit is a 429 with a
+sentence saying what to do. The frontend lists chats in a floating panel (`ChatList.tsx`).
 
 ### F20. Trips weren't tied to users, couldn't be reopened, and piled up
 

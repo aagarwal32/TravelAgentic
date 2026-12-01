@@ -1,0 +1,224 @@
+"""Chats with the agent: talk a trip over before planning, plan from the conversation,
+and keep talking about the plan afterwards.
+
+A chat is a `chats` row with `messages`; its plan is the trip graph thread `chat-<id>`
+(routes/trips.py). Every route needs a signed-in user and sees only that user's chats.
+Replies stream as newline-delimited JSON (see send_message). Usage limits keep each
+conversation, and what each user can spend, small (LIMITS below).
+"""
+import json
+import logging
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from sqlalchemy.sql import func
+
+from core.config import settings
+from db.database import get_db
+from models.chat import Chat, Message
+from routes import trips
+from routes.trips import CurrentUser, _busy, _busy_lock, _config, _owned, _thread, _trip
+from services.agent.graph import start_state
+from services.agent.llm import LLMError, generate, stream_chat
+from services.agent.plan_facts import facts_text, plan_facts
+from services.agent.prompts import CHAT_PLAN_FACTS, CHAT_PROMPT, CONDENSE_PROMPT
+
+router = APIRouter(prefix="/chats", tags=["chats"])
+log = logging.getLogger(__name__)
+
+# Usage limits. Messages are the user's own; plans are planning runs (each can make up to
+# 10 Duffel searches plus LiteAPI calls, so they're the scarce ones).
+MAX_MESSAGES_PER_CHAT = 40
+MAX_MESSAGES_PER_DAY = 150      # per user, UTC day
+MAX_PLANS_PER_CHAT = 5
+MAX_PLANS_PER_DAY = 15          # per user, UTC day
+CONTEXT_MESSAGES = 12           # the newest messages sent with each reply (plus the plan's facts)
+CONDENSE_MESSAGES = 30          # the newest messages turned into a planning request
+
+LIMITS = {"messages_per_chat": MAX_MESSAGES_PER_CHAT, "messages_per_day": MAX_MESSAGES_PER_DAY,
+          "plans_per_chat": MAX_PLANS_PER_CHAT, "plans_per_day": MAX_PLANS_PER_DAY}
+
+
+class MessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class PlanIn(BaseModel):
+    # The trip request to plan, e.g. a boarding-pass edit restating the trip; omitted, the
+    # conversation is condensed into one
+    request: str | None = Field(default=None, min_length=1, max_length=2000)
+
+
+def _kind(message: Message) -> str:
+    """"chat", "plan" (a planning request) or "summary" (the agent's summary of a plan)."""
+    return (message.data or {}).get("kind", "chat")
+
+
+def _out(message: Message) -> dict:
+    return {"id": message.id, "role": message.role, "content": message.content, "kind": _kind(message),
+            "created_at": message.created_at.isoformat() if message.created_at else None}
+
+
+def _usage(db: Session, user, chat: Chat | None) -> dict:
+    """What this user has used: messages and plans in this chat and today (UTC)."""
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    rows = db.execute(select(Message.chat_id, Message.data, Message.created_at).join(Chat)
+                      .where(Chat.user_id == user.id, Message.role == "user")).all()
+    used = {"messages_per_chat": 0, "messages_per_day": 0, "plans_per_chat": 0, "plans_per_day": 0}
+    for chat_id, data, created in rows:
+        kind = "plans" if (data or {}).get("kind") == "plan" else "messages"
+        created = created.replace(tzinfo=None) if created and created.tzinfo else created
+        used[f"{kind}_per_chat"] += chat is not None and chat_id == chat.id
+        used[f"{kind}_per_day"] += bool(created and created >= today)
+    return used
+
+
+LIMIT_TEXT = {
+    "messages_per_chat": "This chat has reached its {n}-message limit. Start a new chat to keep going.",
+    "messages_per_day": "You've sent {n} messages today, the daily limit. Come back tomorrow.",
+    "plans_per_chat": "This chat has planned {n} times, the limit. Start a new chat to plan again.",
+    "plans_per_day": "You've planned {n} trips today, the daily limit. Come back tomorrow.",
+}
+
+
+def _check(db: Session, user, chat: Chat | None, kind: str) -> None:
+    used = _usage(db, user, chat)
+    for key in (f"{kind}_per_chat", f"{kind}_per_day"):
+        if used[key] >= LIMITS[key]:
+            raise HTTPException(429, LIMIT_TEXT[key].format(n=LIMITS[key]))
+
+
+def _not_planning(chat: Chat) -> None:
+    if _thread(chat.id) in _busy:
+        raise HTTPException(409, "The agent is still planning this trip. Wait for it to finish.")
+
+
+def _history(messages: list[Message]) -> list[dict]:
+    """Messages as Claude takes them: alternating turns starting with the user's. A planning
+    request reads as the user asking to plan; consecutive turns of one role are joined."""
+    turns: list[dict] = []
+    for m in messages:
+        role = "user" if m.role == "user" else "assistant"
+        text = f"(Pressed Plan this trip: {m.content})" if _kind(m) == "plan" else m.content
+        if turns and turns[-1]["role"] == role:
+            turns[-1]["content"] += f"\n\n{text}"
+        else:
+            turns.append({"role": role, "content": text})
+    while turns and turns[0]["role"] != "user":
+        turns.pop(0)
+    return turns
+
+
+def _instructions(chat: Chat) -> str:
+    """The chat prompt, today's date, and the plan's facts once a plan exists."""
+    parts = [CHAT_PROMPT, f"Today is {datetime.now(timezone.utc).date().isoformat()}."]
+    facts = plan_facts(trips.graph.get_state(_config(_thread(chat.id))).values)
+    if facts:
+        parts.append(f"{CHAT_PLAN_FACTS}\n{facts_text(facts)}")
+    return "\n\n".join(parts)
+
+
+def _stream_reply(chat_id: int, title: str | None, instructions: str, history: list[dict]) -> StreamingResponse:
+    """Stream Claude's reply: {"type": "chat"} first, then {"type": "text", "delta"} pieces,
+    then {"type": "message"} (the saved reply), or {"error", "status"}. One reply per chat
+    at a time: a second request gets a 409 line."""
+    key = f"reply-{chat_id}"
+
+    def lines():
+        with _busy_lock:
+            if key in _busy:
+                yield json.dumps({"error": "The agent is still answering. Wait for it to finish.", "status": 409}) + "\n"
+                return
+            _busy.add(key)
+        try:
+            yield json.dumps({"type": "chat", "chat": {"id": str(chat_id), "title": title}}) + "\n"
+            text = []
+            try:
+                for delta in stream_chat(settings.LLM_MODEL, instructions, history):
+                    text.append(delta)
+                    yield json.dumps({"type": "text", "delta": delta}) + "\n"
+            except LLMError as e:
+                yield json.dumps({"error": f"The AI request failed: {e}", "status": 502}) + "\n"
+                return
+            except Exception:
+                log.exception("chat %s reply failed", chat_id)
+                yield json.dumps({"error": trips.GENERIC_ERROR, "status": 500}) + "\n"
+                return
+            with trips.sessions() as db:
+                reply = Message(chat_id=chat_id, role="assistant", content="".join(text).strip())
+                db.add(reply)
+                db.commit()
+                yield json.dumps({"type": "message", "message": jsonable_encoder(_out(reply))}) + "\n"
+        finally:
+            with _busy_lock:
+                _busy.discard(key)
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+
+def _send(db: Session, user, chat: Chat, text: str) -> StreamingResponse:
+    _not_planning(chat)
+    _check(db, user, chat, "messages")
+    db.add(Message(chat_id=chat.id, role="user", content=text))
+    chat.updated_at = func.now()
+    db.commit()
+    newest = db.scalars(select(Message).where(Message.chat_id == chat.id)
+                        .order_by(Message.created_at.desc(), Message.id.desc()).limit(CONTEXT_MESSAGES)).all()
+    return _stream_reply(chat.id, chat.title, _instructions(chat), _history(list(reversed(newest))))
+
+
+@router.post("")
+def start_chat(body: MessageIn, user: CurrentUser, db: Session = Depends(get_db)):
+    """A new chat that starts with this message (chatting before planning)."""
+    text = body.text.strip()
+    _check(db, user, None, "messages")   # before creating it, so a refused chat isn't left empty
+    return _send(db, user, trips.new_chat(db, user, text), text)
+
+
+@router.get("/{chat_id}")
+def get_chat(chat_id: int, user: CurrentUser, db: Session = Depends(get_db)) -> dict:
+    """The chat's messages, its plan (as the trip routes return it, or null before any
+    planning), and how much of the usage limits it has used."""
+    chat = _owned(db, user, chat_id)
+    has_plan = bool(trips.graph.get_state(_config(_thread(chat.id))).values)
+    return {"id": str(chat.id), "title": chat.title, "messages": [_out(m) for m in chat.messages],
+            "trip": _trip(_thread(chat.id)) if has_plan else None,
+            "usage": _usage(db, user, chat), "limits": LIMITS}
+
+
+@router.post("/{chat_id}/messages")
+def send_message(chat_id: int, body: MessageIn, user: CurrentUser, db: Session = Depends(get_db)):
+    return _send(db, user, _owned(db, user, chat_id), body.text.strip())
+
+
+@router.post("/{chat_id}/plan")
+def plan_chat(chat_id: int, user: CurrentUser, body: PlanIn | None = None, db: Session = Depends(get_db),
+              stream: bool = False):
+    """Plan from the conversation so far: one AI call condenses it into a trip request (or
+    body.request is used as is), then the planner runs on it, asking cards for anything still
+    missing. Planning again starts the plan over. Answers like the trip routes (stream or not)."""
+    chat = _owned(db, user, chat_id)
+    _not_planning(chat)
+    _check(db, user, chat, "plans")
+    request = body.request.strip() if body and body.request else None
+    if request is None:
+        newest = db.scalars(select(Message).where(Message.chat_id == chat.id)
+                            .order_by(Message.created_at.desc(), Message.id.desc()).limit(CONDENSE_MESSAGES)).all()
+        transcript = "\n".join(f"{'Traveler' if m.role == 'user' else 'Agent'}: {m.content}" for m in reversed(newest)
+                               if _kind(m) != "summary")
+        if not transcript:
+            raise HTTPException(400, "Tell the agent about your trip first, or type it in the box above.")
+        try:
+            request = generate(settings.LLM_MODEL, CONDENSE_PROMPT, transcript).strip()
+        except LLMError as e:
+            raise HTTPException(502, f"The AI request failed: {e}") from None
+    db.add(Message(chat_id=chat.id, role="user", content=request, data={"kind": "plan"}))
+    chat.updated_at = func.now()
+    db.commit()
+    trips.graph.checkpointer.delete_thread(_thread(chat.id))   # planning again starts over
+    return trips._reply(_thread(chat.id), start_state(request, settings.LLM_MODEL), stream)

@@ -23,3 +23,7 @@ html { background: #03040c; color-scheme: dark; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* The query box's typed suggestions: each letter lands green, then fades to neutral grey */
+@keyframes ink { from { color: #6ee7b7; } to { color: #94a3b8; } }
+.ink { animation: ink 1.2s ease-out forwards; }

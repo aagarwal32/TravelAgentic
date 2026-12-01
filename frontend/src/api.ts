@@ -77,7 +77,13 @@ export async function getTrip(id: string): Promise<TripResponse | null> {
 
 // The signed-in user's saved trips, newest first (GET /api/trips)
 export type TripSummary = { id: string; title: string | null; destination: string | null
-  status: 'asking' | 'planning' | 'stopped' | 'done'; updated_at: string | null }
+  status: 'chatting' | 'asking' | 'planning' | 'stopped' | 'done'; updated_at: string | null; messages?: number }
+
+export async function deleteTrip(id: string): Promise<void> {
+  if (useMock) return
+  const res = await fetch(`/api/trips/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (res.status === 401) throw new SignedOut()
+}
 export async function listTrips(): Promise<TripSummary[]> {
   if (useMock) return []
   const res = await fetch('/api/trips', { cache: 'no-store' })

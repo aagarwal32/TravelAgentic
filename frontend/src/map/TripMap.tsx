@@ -19,6 +19,8 @@ export type Scene = {
   activeHotel?: string | null // hovered hotel, highlighted on the map
   onHotelHover?: (id: string | null) => void
   onHotelClick?: (id: string) => void
+  // A hotel whose card is open: the camera flies in close to it in 3D
+  focusHotel?: LngLat
   // The drive between an airport and the city (or its hotels), drawn dashed
   groundLegs?: { from: LngLat; to: LngLat; label: string; arrive: boolean }[]
   // While the agent plans: what it has looked at so far (src/live), played back step by step
@@ -67,7 +69,8 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
   const [drawn, setDrawn] = useState(0)
 
   const { phase, origin, destination, choices, highlight, panelWidth, onChoose,
-    hotels, hotelFocus, activeHotel, onHotelHover, onHotelClick, groundLegs } = scene
+    hotels, hotelFocus, activeHotel, onHotelHover, onHotelClick, groundLegs, focusHotel } = scene
+  const focusHotelKey = focusHotel?.join()
   const live = phase === 'searching' ? scene.live : undefined
   const focus = live?.focus
   const arc = useMemo(() => (origin && destination ? greatCircle(origin, destination) : null), [origin, destination])
@@ -123,6 +126,9 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
     else if (phase === 'searching' && destination)
       map.flyTo({ center: destination, zoom: 13.2, pitch: 62, bearing: -20, padding, duration: duration * 1.4, essential: true })
     else if (choices?.length) fit(choices.map((c) => c.coords), 20, 6)
+    else if (phase === 'results' && focusHotel)
+      // An open hotel card: close enough to see the building in 3D
+      map.flyTo({ center: focusHotel, zoom: 17.2, pitch: 65, bearing: -35, padding, duration: duration * 0.9, essential: true })
     else if (phase === 'results' && hotelFocus && hotels?.length) {
       // Close-up of the hotels in 3D; one hotel alone gets a little city around it. When
       // the flight lands away from them (FLL for Miami), the airport joins the frame so
@@ -139,7 +145,7 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
         phase === 'results' ? 45 : 30, 8)
     else if (origin || destination) map.flyTo({ center: (origin ?? destination)!, zoom: 4.2, pitch: 25, padding, duration, essential: true })
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a live focus runs once per key
-  }, [loaded, phase, origin, destination, choices, padding, hotelFocus, hotels, groundLegs, focus?.key])
+  }, [loaded, phase, origin, destination, choices, padding, hotelFocus, hotels, groundLegs, focus?.key, focusHotelKey])
 
   // Searching (without a live focus): orbit the destination city.
   // Idle: drift slowly over the US. Moved by the change in drift each frame, so it carries on

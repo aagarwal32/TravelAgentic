@@ -365,8 +365,49 @@ def search_hotels_near(
     return [{**hotel, "distance_km": round(hotel["distance_km"], 3)} for hotel in hotels[:limit]]
 
 
+DESCRIPTION_MAX_CHARS = 1500
+ROOM_DESCRIPTION_MAX_CHARS = 300
+DETAIL_IMAGES = 6
+DETAIL_ROOMS = 6
+ROOM_AMENITIES_SHOWN = 8
+
+
+def _plain(value, limit: int) -> Optional[str]:
+    """Plain text, whitespace tidied, cut at a word near limit; None when empty. Any HTML
+    tags left in a field are dropped (LiteAPI's normalizedDescription has none)."""
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"<[^>]+>", " ", value)
+    text = re.sub(r"[ \t]+", " ", re.sub(r"\s*\n\s*", "\n", text)).strip()
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
+    return text or None
+
+
+def _room(room: dict) -> Optional[dict]:
+    """One room type from LiteAPI's details: name, size, sleeps, beds, amenities, a photo."""
+    name = room.get("roomName") if isinstance(room.get("roomName"), str) else None
+    if not name:
+        return None
+    size, unit = _number(room.get("roomSizeSquare")), room.get("roomSizeUnit")
+    beds = [f"{bed.get('quantity') or 1} {bed['bedType']}" + (f" ({bed['bedSize']})" if bed.get("bedSize") else "")
+            for bed in room.get("bedTypes") or [] if isinstance(bed, dict) and bed.get("bedType")]
+    photo = next((p.get("url") for p in room.get("photos") or [] if isinstance(p, dict) and p.get("url")), None)
+    return {"name": name.strip(),
+            "description": _plain(room.get("normalizedDescription") or room.get("description"), ROOM_DESCRIPTION_MAX_CHARS),
+            "size": f"{size:g} {unit}" if size and isinstance(unit, str) else None,
+            "sleeps": room.get("maxOccupancy") if isinstance(room.get("maxOccupancy"), int) else None,
+            "beds": beds,
+            "amenities": [a["name"] for a in room.get("roomAmenities") or []
+                          if isinstance(a, dict) and isinstance(a.get("name"), str)][:ROOM_AMENITIES_SHOWN],
+            "photo": photo}
+
+
 def get_hotel_details(hotel_id: str) -> dict:
-    """Return compact hotel details, amenity names, times and policies; {} if absent."""
+    """Return compact hotel details, amenity names, times and policies; {} if absent.
+
+    Also the description (plain text), up to DETAIL_IMAGES photo URLs (the default one
+    first) and up to DETAIL_ROOMS room types, for the hotel card's details."""
     hotel_id = _hotel_id(hotel_id)
     data = _request("GET", "/data/hotel", params={"hotelId": hotel_id}).get("data")
     if not data:
@@ -389,6 +430,13 @@ def get_hotel_details(hotel_id: str) -> dict:
         "parking": data.get("parking"), "parking_policy": " ".join(filter(None, parking_policies)) or None,
         "pets_allowed": data.get("petsAllowed"), "pet_policy": " ".join(pet_policies) or None,
         "photo": data.get("main_photo"),
+        "description": _plain(data.get("normalizedDescription") or data.get("hotelDescription"), DESCRIPTION_MAX_CHARS),
+        "important_information": _plain(data.get("hotelImportantInformation"), DESCRIPTION_MAX_CHARS),
+        "images": list(dict.fromkeys(image["url"] for image in sorted(
+            (i for i in data.get("hotelImages") or [] if isinstance(i, dict) and isinstance(i.get("url"), str)),
+            key=lambda i: (not i.get("defaultImage"), i.get("order") if isinstance(i.get("order"), int) else 999))))[:DETAIL_IMAGES],
+        "rooms": [room for room in (_room(r) for r in data.get("rooms") or [] if isinstance(r, dict)) if room][:DETAIL_ROOMS],
+        "address": data.get("address") if isinstance(data.get("address"), str) else None,
     }
 
 

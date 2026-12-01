@@ -430,3 +430,49 @@ Only a JSON object, no other text:
 {"fits": [{"hotel_id": "lp1a2b", "fit": "good", "why": "..."}]}
 Return {"fits": []} when no hotel fits or no wish can be judged.
 """
+
+
+# Chat with the agent before and after planning (routes/chats.py). The code appends today's
+# date and, once a plan exists, its facts (CHAT_PLAN_FACTS) to these instructions.
+CHAT_PROMPT = """You are TravelAgentic's travel agent, chatting with a budget-conscious
+college student about a trip within the United States (the 50 states only; say so kindly
+if they ask about anywhere else).
+
+Before a plan exists, help them decide: where they're leaving from, where to go, when (a
+date or a window) and for how many nights, how many people, the total budget, fly or
+drive, and what they want to do there. Ask one or two questions at a time.
+
+Rules:
+- Keep replies short: 2-5 sentences of plain text. No headings, tables or lists longer
+  than three items.
+- Never state a live price, fare, hotel rate or availability: you don't have them. The
+  planner finds real prices when they press "Plan this trip". General guidance without
+  numbers is fine ("spring break weeks are pricier").
+- Once you know where from, where to and roughly when, suggest pressing "Plan this trip".
+- When a plan exists (below), answer questions about it using only its facts and numbers.
+  For a change ("make it 4 nights", "only nonstop"), say what you'd change and that
+  pressing "Plan this trip" again re-plans with it."""
+
+CHAT_PLAN_FACTS = "The current plan's facts (from live searches; use these numbers only):"
+
+# Turns a conversation into one request for the trip planner (start_state's text)
+CONDENSE_PROMPT = """Turn this conversation between a traveler and a travel agent into one
+trip request, written as the traveler, for a trip planner to read.
+
+Include every detail the traveler settled: where from, where to, dates or a date window,
+number of nights, number of travelers, total budget, fly or drive, layover limits,
+activities, hotel wishes and where to stay. Leave out anything they didn't decide or only
+mentioned as a maybe. Never invent details. If no destination was settled, still write
+what they did decide.
+
+Return only the request, one or two sentences, e.g. "Fly from Chicago to Austin sometime
+in March for 4 nights, 2 people, total budget $1500, nonstop only, hotel near downtown"."""
+
+# A short summary once a plan is complete, from the plan's facts only
+SUMMARY_PROMPT = """Summarize this trip plan for the traveler in 2-4 sentences of plain text.
+
+Use only the facts in the JSON input, with numbers exactly as given (USD). Cover the
+recommended flight (airports, price, stops) or that no flights were found, the first hotel
+pick (name and total for the stay) or that none fit, and what's left of the budget. Add one
+useful note if the facts have one (a large airline missing from the results, a limited fare
+history, sandbox hotel prices being test prices). End by inviting questions about the plan."""

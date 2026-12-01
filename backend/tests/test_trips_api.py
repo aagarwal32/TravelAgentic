@@ -92,6 +92,12 @@ class TripRouteTests(unittest.TestCase):
             finally:
                 db.close()
         self.signed_in = 1
+        # The worker thread's sessions use the same database, and the plan summary's AI call
+        # is a stand-in
+        for patcher in (patch.object(trips, "sessions", self.Session),
+                        patch.object(trips, "generate", lambda *args: "Here's your plan.")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         app.dependency_overrides[get_db] = test_db
         app.dependency_overrides[get_current_user] = lambda: self.Session().get(User, self.signed_in)
         self.addCleanup(app.dependency_overrides.clear)
@@ -158,7 +164,10 @@ class TripRouteTests(unittest.TestCase):
         self.assertIsNone(done["pause"])
         self.assertEqual(done["constraints"], {"mode": "fly"})
         self.assertEqual(done["results"], {"hotel_options": {"status": "ok"}})
-        self.assertEqual(done["message"], "Your trip details are ready for planning.")
+        self.assertEqual(done["message"], "Here's your plan.")   # the plan's summary, saved as a message
+        with self.Session() as db:
+            self.assertEqual([(m.role, m.content, (m.data or {}).get("kind")) for m in db.get(Chat, int(body["id"])).messages],
+                             [("user", "Chicago to Austin", "plan"), ("assistant", "Here's your plan.", "summary")])
 
         # A finished trip can't be resumed again
         r = self.client.post(f"/api/trips/{body['id']}/resume", json={"resume": {"value": "fly"}})

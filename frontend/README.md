@@ -9,6 +9,31 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
+## Chats
+
+Each trip is a chat with the agent. The floating **Chats** panel on the left
+(`ChatList.tsx`; a drawer on small screens) lists them with search, a filter (All,
+Planned, Chatting) and **New chat**. A new chat opens on the query box, whose example
+trips are typed out letter by letter (green fading to grey, one line each;
+`TypedSuggestion` in `Conversation.tsx`):
+
+- Type a trip and press **Plan trip** to plan it straight away, or press **Chat with the
+  agent first** to talk it over (`chats.ts`, `POST /api/chats`).
+- **Plan this trip** under the message box plans from the conversation: the agent fills
+  in what it learned and asks only what's still missing (or searches at once).
+- The chat shows the conversation, then the plan (questions, the live map, the results)
+  where it was started, then the agent's short summary; you can keep chatting about the
+  plan and plan again. Boarding-pass edits re-plan inside the same chat.
+- Usage limits (per chat and per day) come back as a message saying what to do.
+- Clicking a hotel card opens it in place with the hotel's details (`hotels.ts`,
+  `GET /api/hotels/{id}`): photos, description, amenities (the ones asked for highlighted),
+  check-in and check-out times, the rooms available for your dates with prices, and room
+  types. The map flies in close to that hotel in 3D. Clicking another hotel card (or pin)
+  switches to that one; a click outside or Esc deselects (the map goes back to the hotels,
+  the card stays open); Minimize closes the card.
+- The chat sits in its own padded, translucent container; by day the query box's
+  headline and text are dark, over a light haze, so they read against the light map.
+
 ## Sign in
 
 The floating navigation bar (`Nav.tsx`) has the pages: **Agent** (`/`, the planner),

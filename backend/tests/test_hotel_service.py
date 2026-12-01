@@ -102,6 +102,28 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual(len(result["amenities"]), len(set(result["amenities"])))
         self.assertNotIn("email", result)
 
+    def test_details_carry_description_photos_and_rooms(self):
+        # Shaped like LiteAPI's documented /data/hotel response
+        self.request.return_value = {"data": {
+            "name": "Example Inn", "normalizedDescription": "A quiet inn.\n\n  Near the park.  ",
+            "hotelDescription": "<p>ignored when the plain text is there</p>",
+            "hotelImages": [{"url": "https://img/2.jpg", "order": 2}, {"url": "https://img/1.jpg", "order": 5, "defaultImage": True},
+                            {"url": "https://img/2.jpg", "order": 3}],
+            "rooms": [{"roomName": "King Room", "normalizedDescription": "<b>Spacious</b> room", "roomSizeSquare": 28,
+                       "roomSizeUnit": "m2", "maxOccupancy": 2, "bedTypes": [{"quantity": 1, "bedType": "King bed", "bedSize": "193 cm"}],
+                       "roomAmenities": [{"amenitiesId": 1, "name": "Coffee maker"}], "photos": [{"url": "https://img/room.jpg"}]},
+                      {"roomName": None}]}}
+        result = hotels.get_hotel_details("example")
+        self.assertEqual(result["description"], "A quiet inn.\nNear the park.")
+        self.assertEqual(result["images"], ["https://img/1.jpg", "https://img/2.jpg"])   # default first, no repeats
+        self.assertEqual(result["rooms"], [{"name": "King Room", "description": "Spacious room", "size": "28 m2", "sleeps": 2,
+                                            "beds": ["1 King bed (193 cm)"], "amenities": ["Coffee maker"],
+                                            "photo": "https://img/room.jpg"}])
+        # The HTML description is a fallback, without its tags, and long text is cut at a word
+        self.request.return_value = {"data": {"name": "X", "hotelDescription": "<p>" + "word " * 400 + "</p>"}}
+        text = hotels.get_hotel_details("x")["description"]
+        self.assertTrue(text.endswith("…") and "<" not in text and len(text) <= hotels.DESCRIPTION_MAX_CHARS + 1)
+
     def test_missing_details_are_empty(self):
         self.request.return_value = {"data": None}
         self.assertEqual(hotels.get_hotel_details("none"), {})

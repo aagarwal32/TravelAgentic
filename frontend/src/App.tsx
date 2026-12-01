@@ -1,6 +1,9 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { getTrip, resumeTrip, SignedOut, startTrip, type OnEvent, type OnStep } from './api.ts'
+import { deleteTrip, listTrips, resumeTrip, SignedOut, startTrip, type OnEvent, type OnStep, type TripSummary } from './api.ts'
+import { getChat, planChat, sendMessage, type ChatMessage } from './chats.ts'
+import { ChatList } from './ChatList.tsx'
+import { Composer, MessageBubble, TypedSuggestion } from './Conversation.tsx'
 import { me, signOut, type User } from './auth.ts'
 import { SignIn } from './SignIn.tsx'
 import { Nav } from './Nav.tsx'
@@ -20,11 +23,15 @@ import { usePlayback } from './live/usePlayback.ts'
 import { money } from './format.ts'
 import { recommendedOffer, type Answer, type Option, type Place, type TripResponse } from './types.ts'
 
+// Typed into the empty query box one at a time; short enough to stay on one line
 const EXAMPLES = [
-  'Fly from Chicago to Austin, Feb 12–16 2027, 1 person, $1500',
-  'Round-trip drive from Atlanta to Nashville, Jan 15–18 2027, 2 people, $1200',
-  'Seattle to Greenville sometime in March',
+  'Chicago to Austin, Feb 12–16, $1,500',
+  'Road trip Atlanta → Nashville in January',
+  'NYC for a weekend near Central Park',
+  'Seattle to Denver in March, 2 people',
 ]
+const GREETING = 'Tell me about the trip you have in mind: where you’re starting from, roughly when, and your budget. Or ask me for ideas.'
+const CHAT_LIST_WIDTH = 312 // the floating chats panel and its gap, kept clear on the map (lg screens)
 
 // No CSS filter here: a filter on a parent turns off the glass cards' backdrop blur
 // Agent steps after intake; seeing one means the trip is being planned
@@ -53,7 +60,14 @@ export default function App() {
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [step, setStep] = useState(0) // remounts cards on every response, even a repeated card
-  const [example, setExample] = useState(0)
+  // The open chat: its id (also the plan's id), its messages, and a reply still streaming in.
+  // chatMode: talking with the agent before the chat has a first message.
+  const [chatId, setChatId] = useState<string | null>(null)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [pendingReply, setPendingReply] = useState<string | null>(null)
+  const [chatMode, setChatMode] = useState(false)
+  const [chatList, setChatList] = useState<TripSummary[]>([])
+  const [listOpen, setListOpen] = useState(false) // small screens: the chats drawer
   const [found, setFound] = useState<{ card: unknown; list: NonNullable<Scene['choices']> }>()
   const [highlight, setHighlight] = useState<string | null>(null)
   const [editing, setEditing] = useState<EditField | null>(null)
@@ -65,7 +79,8 @@ export default function App() {
   const playback = usePlayback(liveItems, !loading)
   const [hotelFocus, setHotelFocus] = useState(false)
   const [activeHotel, setActiveHotel] = useState<string | null>(null) // hovered
-  const [pinnedHotel, setPinnedHotel] = useState<string | null>(null) // clicked: stays highlighted
+  const [pinnedHotel, setPinnedHotel] = useState<string | null>(null) // selected: outlined, map close up
+  const [openHotel, setOpenHotel] = useState<string | null>(null) // its card is expanded (one at a time)
   const [shownFlight, setShownFlight] = useState<string | null>(null) // the route on the map; null = recommended
 
   const pause = trip?.pause ?? null
@@ -87,6 +102,7 @@ export default function App() {
     setLiveItems([])
     setShownFlight(null)
     setPinnedHotel(null)
+    setOpenHotel(null)
     setError(null)
     const onEvent: OnEvent = (event) => {
       if (!live()) return
@@ -102,7 +118,9 @@ export default function App() {
       const next = await call(onStep, abort.signal, onEvent)
       if (!live()) return
       setTrip(next)
+      setChatId(next.id)
       remember(next.id)
+      syncChat(next.id)
       setAnswers({})
       setEditing(null)
       setStep((n) => n + 1)
@@ -145,9 +163,59 @@ export default function App() {
     }
   }
 
+  // The chat's saved messages (after a reply or a plan) and the chats list
+  async function syncChat(id: string) {
+    const chat = await getChat(id).catch(() => null)
+    if (chat) setMessages(chat.messages)
+    refreshList()
+  }
+  function refreshList() {
+    if (!user) return
+    listTrips().then(setChatList, (e) => { if (e instanceof SignedOut) { setUser(null); go('login') } })
+  }
+  // Send a message to the agent; its reply streams into a bubble
+  async function chat(text: string) {
+    if (!user) { setAuthNotice('Log in to chat with the agent.'); go('login'); return }
+    setError(null)
+    setMessages((list) => [...list, { id: `local-${Date.now()}`, role: 'user', content: text, kind: 'chat', created_at: null }])
+    setPendingReply('')
+    try {
+      const { chatId: id, reply } = await sendMessage(chatId, text, (delta) => setPendingReply((p) => (p ?? '') + delta))
+      setChatId(id)
+      remember(id)
+      setMessages((list) => [...list, reply])
+      refreshList()
+    } catch (e) {
+      if (e instanceof SignedOut) { setUser(null); setAuthNotice(e.message); go('login'); return }
+      setError(e instanceof Error ? e.message : 'Could not reach the agent.')
+    } finally {
+      setPendingReply(null)
+    }
+  }
+  // Plan from the conversation: the agent condenses it, then asks what's missing
+  function planFromChat() {
+    if (chatId) run((onStep, signal, onEvent) => planChat(chatId, onStep, signal, onEvent))
+  }
+  async function openChat(id: string) {
+    reset()
+    setListOpen(false)
+    const opened = await getChat(id).catch(() => null)
+    if (!opened) { refreshList(); return }
+    setChatId(opened.id)
+    setMessages(opened.messages)
+    setChatMode(!opened.trip)
+    if (opened.trip) { setTrip(opened.trip); setStep((n) => n + 1) }
+    remember(opened.id)
+  }
+  async function removeChat(id: string) {
+    await deleteTrip(id).catch(() => {})
+    if (id === chatId) reset()
+    refreshList()
+  }
+
   // Also cancels a request in flight (the backend stops after its current step), so the
   // old trip can't come back when its reply arrives
-  // The open trip is remembered per user in this browser, so a refresh reopens it (the server
+  // The open chat is remembered per user in this browser, so a refresh reopens it (the server
   // keeps it; GET /api/trips/{id}). Storage can be unavailable (private mode): then it's skipped.
   const tripKey = (u: User) => `travelagentic.trip.${u.id}`
   function remember(id: string | null) {
@@ -157,9 +225,7 @@ export default function App() {
   async function reopen(u: User) {
     let id: string | null = null
     try { id = localStorage.getItem(tripKey(u)) } catch { /* nothing saved */ }
-    if (!id) return
-    const saved = await getTrip(id).catch(() => null)
-    if (saved) { setTrip(saved); setStep((n) => n + 1) }
+    if (id) openChat(id)
   }
   function signedIn(u: User, fromLogin = false) {
     setUser(u)
@@ -182,17 +248,17 @@ export default function App() {
   function reset() {
     current.current.abort?.abort()
     current.current = { id: current.current.id + 1, abort: null }
-    setLoading(false); setSearching(false); setSteps([]); setLiveItems([]); setShownFlight(null); setPinnedHotel(null)
+    setLoading(false); setSearching(false); setSteps([]); setLiveItems([]); setShownFlight(null); setPinnedHotel(null); setOpenHotel(null)
     setTrip(null); setRequest(''); setError(null); setAnswers({}); setEditing(null); setActiveHotel(null)
+    setChatId(null); setMessages([]); setPendingReply(null); setChatMode(false)
     remember(null)
   }
 
-  // Cycle the hero's example trips
+  // The chats list follows the signed-in user
   useEffect(() => {
-    if (trip) return
-    const id = setInterval(() => setExample((n) => (n + 1) % EXAMPLES.length), 3500)
-    return () => clearInterval(id)
-  }, [trip])
+    if (user) listTrips().then(setChatList, () => {})
+  }, [user])
+  const chats = user ? chatList : [] // a signed-out user sees none, without clearing state in an effect
 
   // "Which Greenville?": pin each option on the map. The backend sends each place's
   // coordinates; geocoding by name is only a fallback for options without them.
@@ -251,21 +317,40 @@ export default function App() {
     return legs
   // eslint-disable-next-line react-hooks/exhaustive-deps -- airports compared by value
   }, [done, routeFlight?.offer_id, hotels, origin, destination, fromKey, toKey, drive])
-  function onHotelClick(id: string) {
+  // Selecting a hotel (its card or its map pin) also expands its card, closing any other
+  function selectHotel(id: string) {
     setPinnedHotel(id)
+    setOpenHotel(id)
+  }
+  function onHotelClick(id: string) {
+    selectHotel(id)
     document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
   const agentScene: Scene = {
     phase: !trip ? 'idle' : searching || replaying ? 'searching' : done ? 'results' : 'intake', live: playback.active ? playback.state : undefined,
-    origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: done ? 500 : 440, onChoose,
+    origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: (done ? 524 : 464) + CHAT_LIST_WIDTH, onChoose,
     hotels, hotelFocus, activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
+    focusHotel: hotels.find((h) => h.id === pinnedHotel)?.coords, // an open hotel card: fly in close
   }
   // Other pages leave the trip as it is and let the globe idle behind them
   const scene: Scene = onAgent ? agentScene : { phase: 'idle', panelWidth: 440 }
-  const tripShown = !!trip && onAgent
+  const conversation = !!trip || !!chatId || chatMode // the chat panel is open (not the query box)
+  const tripShown = conversation && onAgent
+  const planIndex = messages.findLastIndex((m) => m.kind === 'plan')
+  // The conversation up to the latest planning request, the plan, then what came after it
+  // (the summary waits for the playback, so it doesn't give the results away)
+  const before = planIndex >= 0 ? messages.slice(0, planIndex + 1) : messages
+  const after = planIndex >= 0 ? messages.slice(planIndex + 1) : []
+  const chatOpen = !trip || done // the composer shows except while the plan asks or runs
+  const feed = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (trip && !done) return // keep the cards and live panel where they are
+    feed.current?.scrollTo({ top: feed.current.scrollHeight, behavior: 'smooth' })
+  }, [messages.length, pendingReply, trip, done])
 
-  // An edit restarts the trip from a sentence restating it (see editTrip.ts)
-  const restart = (next: Record<string, unknown>) => run((onStep, signal, onEvent) => startTrip(describeTrip(next), onStep, signal, onEvent))
+  // An edit re-plans this chat from a sentence restating the trip (see editTrip.ts)
+  const restart = (next: Record<string, unknown>) => run((onStep, signal, onEvent) => chatId
+    ? planChat(chatId, onStep, signal, onEvent, describeTrip(next)) : startTrip(describeTrip(next), onStep, signal, onEvent))
   function onEdit(field: EditField | 'mode') {
     if (loading) return
     if (field === 'mode') restart({ ...c, mode: c.mode === 'drive' ? 'fly' : 'drive' })
@@ -286,18 +371,35 @@ export default function App() {
   return (
     <div className={`min-h-dvh overflow-hidden font-sans text-slate-100 antialiased ${day ? 'bg-[#a9c6ea]' : 'bg-[#03040c]'}`}>
       <TripMap scene={scene} preset={mapPreset} />
-      {/* Shade under the panel so text stays readable over the map: deep at night, light by day */}
+      {/* Edge shading so the map recedes behind the UI: deep at night, faint by day. The chat
+          feed has its own backdrop (below), so nothing extra darkens the map beside it. */}
       <div aria-hidden className={`pointer-events-none fixed inset-0 transition-opacity duration-700 ${day
-        ? `bg-[radial-gradient(ellipse_at_center,transparent_55%,rgba(15,23,42,0.3)_100%)] ${tripShown
-          ? 'lg:bg-[linear-gradient(90deg,rgba(15,23,42,0.55)_0%,rgba(15,23,42,0.15)_38%,transparent_60%)]' : ''}`
-        : `bg-[radial-gradient(ellipse_at_center,transparent_40%,rgba(3,4,12,0.85)_100%)] ${tripShown
-          ? 'lg:bg-[linear-gradient(90deg,rgba(3,4,12,0.85)_0%,rgba(3,4,12,0.35)_38%,transparent_60%)]' : ''}`}`} />
-      {/* Hero: fade the globe out behind the headline and prompt (shorter and lighter by day) */}
+        ? 'bg-[radial-gradient(ellipse_at_center,transparent_55%,rgba(15,23,42,0.22)_100%)]'
+        : 'bg-[radial-gradient(ellipse_at_center,transparent_40%,rgba(3,4,12,0.85)_100%)]'}`} />
+      {/* Hero: fade the globe behind the headline and prompt. By day a white haze, so the
+          headline can be dark text over the light map. */}
       <div aria-hidden className={`pointer-events-none fixed inset-x-0 bottom-0 bg-gradient-to-t transition-opacity duration-700
-        ${day ? 'h-[50vh] from-slate-950/70 via-slate-950/30 to-transparent' : 'h-[70vh] from-[#03040c] via-[#03040c]/85 to-transparent'}
+        ${day ? 'h-[55vh] from-white/80 via-white/40 to-transparent' : 'h-[70vh] from-[#03040c] via-[#03040c]/85 to-transparent'}
         ${tripShown ? 'opacity-0' : 'opacity-100'}`} />
 
-      <Nav page={page} go={go} user={user} onNewTrip={trip ? reset : undefined} />
+      <Nav page={page} go={go} user={user} onNewTrip={conversation ? reset : undefined} />
+
+      {/* The chats: a floating panel on large screens, a drawer on small ones */}
+      {onAgent && <>
+        <div className="fixed top-24 bottom-6 left-3 z-20 hidden w-72 lg:block">
+          <ChatList chats={chats} activeId={chatId} signedIn={!!user} onOpen={openChat} onNew={reset}
+            onDelete={removeChat} onLogin={() => go('login')} />
+        </div>
+        <button type="button" onClick={() => setListOpen(true)}
+          className="glass fixed top-20 left-3 z-20 rounded-full px-3 py-1.5 text-sm text-slate-200 lg:hidden">☰ Chats</button>
+        {listOpen && (
+          <div className="fixed inset-x-3 top-20 bottom-3 z-40 lg:hidden">
+            <ChatList chats={chats} activeId={chatId} signedIn={!!user} onOpen={openChat}
+              onNew={() => { reset(); setListOpen(false) }} onDelete={removeChat} onLogin={() => { setListOpen(false); go('login') }}
+              onClose={() => setListOpen(false)} />
+          </div>
+        )}
+      </>}
 
       <AnimatePresence mode="wait">
         {(page === 'login' && !user) || (page === 'account' && user === null) ? (
@@ -306,36 +408,50 @@ export default function App() {
           user ? <Account key="account" user={user} onSignOut={leave} mapTheme={mapTheme} onMapTheme={setMapTheme} /> : null
         ) : page === 'explore' ? (
           <Explore key="explore" />
-        ) : !trip ? (
+        ) : !conversation ? (
           <motion.main key="hero" {...swap} className="relative z-10 flex min-h-dvh flex-col items-center justify-end px-4 pb-[12vh] text-center">
-            <p className="mb-3 text-[11px] font-semibold tracking-[0.35em] text-sky-200/80 uppercase">Your AI travel agent</p>
-            <h1 className="text-5xl font-semibold leading-[1.02] tracking-tight text-white drop-shadow-[0_4px_30px_rgba(0,0,0,0.6)] sm:text-7xl">
-              Where to <span className="text-emerald-300">next?</span>
+            {/* Text right on the map: dark by day, light at night */}
+            <p className={`mb-3 text-[11px] font-semibold tracking-[0.35em] uppercase ${day ? 'text-sky-800' : 'text-sky-200/80'}`}>Your AI travel agent</p>
+            <h1 className={`text-5xl font-semibold leading-[1.02] tracking-tight sm:text-7xl ${day
+              ? 'text-slate-900 drop-shadow-[0_2px_16px_rgba(255,255,255,0.7)]' : 'text-white drop-shadow-[0_4px_30px_rgba(0,0,0,0.6)]'}`}>
+              Where to <span className={day ? 'text-emerald-700' : 'text-emerald-300'}>next?</span>
             </h1>
-            <p className="mt-4 max-w-md text-slate-300">Describe a trip in your own words. I'll find flights, fares and hotels that fit your budget.</p>
+            <p className={`mt-4 max-w-md ${day ? 'font-medium text-slate-700' : 'text-slate-300'}`}>Describe a trip in your own words. I'll find flights, fares and hotels that fit your budget.</p>
             <form onSubmit={submit} className="glass mt-8 flex w-full max-w-2xl items-end gap-2 rounded-[28px] p-2 pl-5">
               <label className="sr-only" htmlFor="trip">Describe your trip</label>
-              <textarea id="trip" rows={1} value={request} autoFocus placeholder={EXAMPLES[example]}
-                onChange={(e) => setRequest(e.target.value)}
-                onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey) submit(e as unknown as FormEvent) }}
-                className="max-h-40 min-h-12 flex-1 resize-none bg-transparent py-3 text-left text-lg text-white outline-none placeholder:text-slate-400 [field-sizing:content]" />
+              <div className="relative min-w-0 flex-1">
+                {/* The suggestion is typed in place of a placeholder, so it can fade from green */}
+                {!request && (
+                  <div className="pointer-events-none absolute inset-x-0 top-3 text-left text-lg">
+                    <TypedSuggestion texts={EXAMPLES} />
+                  </div>
+                )}
+                <textarea id="trip" rows={1} value={request} autoFocus aria-describedby="trip-hint"
+                  onChange={(e) => setRequest(e.target.value)}
+                  onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey) submit(e as unknown as FormEvent) }}
+                  className="relative max-h-40 min-h-12 w-full resize-none bg-transparent py-3 text-left text-lg text-white outline-none [field-sizing:content]" />
+                <span id="trip-hint" className="sr-only">For example: {EXAMPLES[0]}</span>
+              </div>
               <PrimaryButton disabled={!request.trim() || loading}>{loading ? 'Thinking…' : 'Plan trip'}</PrimaryButton>
             </form>
-            <div className="mt-4 flex max-w-2xl flex-wrap justify-center gap-2">
-              {EXAMPLES.map((ex) => (
-                <button key={ex} type="button" onClick={() => setRequest(ex)}
-                  className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-300 backdrop-blur transition hover:border-sky-300/50 hover:text-white">
-                  {ex}
-                </button>
-              ))}
-            </div>
+            <button type="button" onClick={() => { if (!user) { setAuthNotice('Log in to chat with the agent.'); go('login') } else setChatMode(true) }}
+              className={`mt-4 rounded-full border px-5 py-2 text-sm backdrop-blur transition focus-visible:outline-none focus-visible:ring-4
+                focus-visible:ring-emerald-300/30 ${day ? 'border-slate-900/15 bg-white/70 font-medium text-slate-800 hover:border-emerald-600/50 hover:text-slate-950'
+                : 'border-white/15 bg-white/5 text-slate-200 hover:border-emerald-300/50 hover:text-white'}`}>
+              Chat with the agent first
+            </button>
             {error && <ErrorNote>{error}</ErrorNote>}
           </motion.main>
         ) : (
-          <motion.main key="panel" {...swap}
-            className={`fixed inset-x-3 bottom-3 z-10 max-h-[62dvh] overflow-y-auto rounded-3xl [scrollbar-width:none]
-              lg:inset-x-auto lg:top-24 lg:bottom-6 lg:left-6 lg:max-h-none lg:rounded-none ${done ? 'lg:w-[500px]' : 'lg:w-[440px]'}`}>
-            <div className="grid grid-cols-[minmax(0,1fr)] gap-4 pb-6">
+          <motion.main key="panel" ref={feed} {...swap}
+            className={`fixed inset-x-3 bottom-3 z-10 max-h-[62dvh] overflow-y-auto rounded-[28px] p-3 backdrop-blur-sm [scrollbar-width:none]
+              lg:inset-x-auto lg:top-24 lg:bottom-6 lg:left-[19.5rem] lg:max-h-none ${done ? 'lg:w-[524px]' : 'lg:w-[464px]'}
+              ${day ? 'bg-slate-900/45 ring-1 ring-white/10' : 'bg-slate-950/45 ring-1 ring-white/5'}`}>
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-4 pb-3">
+              {/* The conversation up to the plan */}
+              {!trip && !messages.length && <MessageBubble message={{ id: 'greeting', role: 'assistant', content: GREETING, kind: 'chat', created_at: null }} />}
+              {before.map((m) => <MessageBubble key={m.id} message={m} />)}
+              {trip && <>
               <BoardingPass c={c} flight={flight} onEdit={loading ? undefined : onEdit} />
               <AnimatePresence mode="wait">
                 {editing && !loading ? (
@@ -379,12 +495,24 @@ export default function App() {
                   </motion.form>
                 ) : (
                   <motion.div key="results" {...swap}><Results trip={trip} activeHotel={activeHotel} selectedHotel={pinnedHotel} onHotelHover={setActiveHotel}
-                    onHotelSelect={(id) => setPinnedHotel((pinned) => (pinned === id ? null : id))}
+                    openHotel={openHotel} onHotelSelect={selectHotel} onHotelDeselect={() => setPinnedHotel(null)}
+                    onHotelClose={() => { setPinnedHotel(null); setOpenHotel(null) }}
                     shownFlight={routeFlight?.offer_id} onShowFlight={setShownFlight} onHotelsInView={setHotelFocus}
                     onAddNights={() => { onEdit('return'); document.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' }) }} /></motion.div>
                 )}
               </AnimatePresence>
+              </>}
+              {/* After the plan: its summary and the rest of the conversation */}
+              {!replaying && after.map((m) => <MessageBubble key={m.id} message={m} />)}
+              {pendingReply != null && (
+                <MessageBubble pending message={{ id: 'pending', role: 'assistant', content: pendingReply || '…', kind: 'chat', created_at: null }} />
+              )}
               {error && <ErrorNote>{error}</ErrorNote>}
+              {chatOpen && (
+                <Composer onSend={chat} onPlan={planFromChat} busy={loading || pendingReply != null} autoFocus={!trip}
+                  canPlan={!!chatId && messages.some((m) => m.role === 'user')} planLabel={trip ? 'Plan again from this chat' : 'Plan this trip'}
+                  disabledReason={user ? null : 'Log in to chat with the agent'} />
+              )}
             </div>
           </motion.main>
         )}

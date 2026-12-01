@@ -202,6 +202,22 @@ that user's trips; another user's trip id is a 404.
 | `GET /api/trips/{id}` | A saved trip, as the two routes above return it (the frontend reopens it after a refresh) |
 | `DELETE /api/trips/{id}` | Deletes the trip and its saved graph state |
 
+A trip is one **chat** (`routes/chats.py`): its messages are in `messages`, its plan is
+the thread above. The chat routes need sign-in too:
+
+| Route | What it does |
+|---|---|
+| `POST /api/chats {text}` | A new chat starting with this message; streams the agent's reply |
+| `POST /api/chats/{id}/messages {text}` | The next message; streams the reply as `{"type": "chat"}`, `{"type": "text", "delta"}` pieces, then `{"type": "message"}` (or `{"error", "status"}`) |
+| `GET /api/chats/{id}` | Messages (`kind`: `chat`, `plan` for a planning request, `summary` for the plan summary), the plan as the trip routes return it (or null), and usage against the limits |
+| `POST /api/chats/{id}/plan {request?}` | Plans from the conversation (condensed by one AI call, `CONDENSE_PROMPT`) or from `request` (a boarding-pass edit); streams like the trip routes. Planning again starts the plan over |
+
+Replies use `CHAT_PROMPT` (US trips only, short, never a live price) with the newest 12
+messages and, once a plan exists, its facts from `services/agent/plan_facts.py`. When a run
+finishes a plan, `SUMMARY_PROMPT` writes 2-4 sentences from those facts, saved as the
+chat's next message and returned as the trip's `message`. Limits are in `routes/chats.py`
+(`LIMITS`): 40 messages and 5 plans per chat, 150 messages and 15 plans per user per day.
+
 Starting and resuming return `{id, pause, constraints, results, message}`; `pause` is the
 card or optional stack to show, or null once planning is done. Graph state is saved with
 LangGraph's `SqliteSaver` in the `DATABASE_URL` file (in memory for any other database).
