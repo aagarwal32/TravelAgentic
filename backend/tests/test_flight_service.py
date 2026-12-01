@@ -667,16 +667,49 @@ class ShortlistOfferTests(unittest.TestCase):
 
     def test_ties_zero_prices_and_constant_durations_are_deterministic(self):
         offers = []
-        for index in range(25):  # different flights (departure minute), equal everything else
+        for index in range(25):  # different flights (airline, departure minute), equal everything else
             offer = deepcopy(self.offers[0])
             offer.update(offer_id=f"off_{index:02d}", total_amount=0.0)
             offer["outbound"]["depart_at"] = f"2027-03-01T08:{index:02d}:00"
+            offer["outbound"]["carriers"] = [f"Airline {index:02d}"]
             offers.append(offer)
         result = _shortlist_offers(offers, now=OFFER_NOW)
         reversed_result = _shortlist_offers(list(reversed(offers)), now=OFFER_NOW)
         self.assertEqual(result, reversed_result)
         self.assertEqual([offer["offer_id"] for offer in result], [f"off_{index:02d}" for index in range(20)])
         self.assertEqual(result[0]["tags"], ["cheapest", "fastest", "best_balance"])
+
+    def test_lookalikes_keep_the_two_quickest(self):
+        # The same price, airline, airports and date at five times: two stay
+        offers = []
+        for index, minutes in enumerate((300, 200, 250, 180, 400)):
+            offer = deepcopy(self.offers[0])
+            offer.update(offer_id=f"off_same_{index}", total_amount=120.0)
+            offer["outbound"]["depart_at"] = f"2027-03-01T{8 + index:02d}:00:00"
+            offer["outbound"]["duration_min"] = minutes
+            offers.append(offer)
+        other = deepcopy(offers[0])   # another airline at the same price is a real choice
+        other.update(offer_id="off_other_airline")
+        other["outbound"]["carriers"] = ["Another Air"]
+        result = _shortlist_offers(offers + [other], now=OFFER_NOW)
+        self.assertEqual(sorted(offer["offer_id"] for offer in result),
+                         ["off_other_airline", "off_same_1", "off_same_3"])
+
+    def test_drive_time_counts_toward_fastest_and_balance(self):
+        # A nonstop from a far hub vs a slower connection from the local airport
+        near, hub = deepcopy(self.offers[0]), deepcopy(self.offers[0])
+        near.update(offer_id="off_near", total_amount=200.0)
+        near["outbound"].update(duration_min=300, carriers=["Local Air"])
+        near["metrics"]["drive_min"] = 10
+        hub.update(offer_id="off_hub", total_amount=200.0)
+        hub["outbound"].update(origin="HUB", duration_min=150)
+        hub["metrics"]["drive_min"] = 300
+        tags = {offer["offer_id"]: offer["tags"] for offer in _shortlist_offers([near, hub], now=OFFER_NOW)}
+        self.assertIn("fastest", tags["off_near"])
+        self.assertIn("best_balance", tags["off_near"])
+        hub["metrics"]["drive_min"] = 60   # a short drive: the nonstop wins again
+        tags = {offer["offer_id"]: offer["tags"] for offer in _shortlist_offers([near, hub], now=OFFER_NOW)}
+        self.assertIn("fastest", tags["off_hub"])
 
     def test_ranking_is_independent_of_input_order(self):
         self.assertEqual(

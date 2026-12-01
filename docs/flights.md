@@ -27,12 +27,26 @@ The node spends at most ten search attempts per trip. For flexible dates it
 starts with up to three spaced dates on the main home route, with preferences for
 departures outside holidays and typical spring-break weeks. The cheapest probe
 date is then used for every other route, in priority order: home to home (main
-airports, then the place's own airport), alternative to home, alternative to
-alternative, near miss to home. Searches left over go to near-tie probe dates (within
+airports, then the place's own airport), alternative to home, hub to home,
+alternative to alternative, near miss to home. Searches left over go to near-tie probe dates (within
 5%), the days next to the chosen date on the cheapest route, and the cheapest
-alternative to the other home airport. Follow-ups stay inside the departure window
-and preserve any fixed return date or stay length. A near miss's offers are kept
-only when they beat the home airports' cheapest.
+alternative to the other home airport. When every search found nothing, the rest go
+to every route on the other probe dates (the safety net). Follow-ups stay inside the
+departure window and preserve any fixed return date or stay length. A near miss's
+offers are kept only when they beat the home airports' cheapest; the hub's are
+always kept.
+
+Duffel is searched with no stop limit. The trip's `max_connections` is applied
+afterwards (to each slice, like Duffel's own filter): dates and routes are chosen
+from offers within it when any exist, and when none fit, the fewest stops found are
+shown with `stops_relaxed: true` instead of an empty result.
+
+**Airlines Duffel doesn't sell.** Our Duffel account has no Delta, United or
+Southwest offers. When a searched route's largest airline in Table 6 (at least 30%
+of its passengers) is missing from the results, `coverage` names it with its share,
+its homepage and a Google Flights link for the same airports and dates
+(`services/airlines.py`). These are links for the user only; nothing reads those
+sites. Airline access can be requested in the Duffel dashboard (More → Airlines).
 
 The shortlist holds up to 20 offers. The same flights often come back at several
 fares (basic, main, refundable); only the cheapest fare per set of flights is kept,
@@ -41,8 +55,14 @@ eligible cheapest, fastest, best-balanced, cheapest trends alternative and, when
 there are alternatives, the cheapest home-airport offer (`home_airport`). Every
 searched airport pair keeps its cheapest offer, so a route with fewer or pricier
 flights is never crowded out by a busier one. Remaining slots are filled by the
-balance score. Price and journey duration each carry twice
-the weight of stops and longest layover. An offer with an overnight layover or
+balance score. Price and door-to-door time each carry twice
+the weight of stops and longest layover. Door-to-door time is flight time plus
+`metrics.drive_min`: the estimated drive to and from the airports at both ends,
+both ways, from flight trends' `drive_minutes` (straight-line km × 1.3 at 100 km/h).
+It also decides `fastest`, so a nonstop from a hub 2.5 hours away doesn't beat a
+local connection on flight time alone. Offers with the same price, airline, airports
+and dates at different times (five United ORD → DEN nonstops at one fare) are cut
+to the two quickest (`LOOKALIKES_KEPT`). An offer with an overnight layover or
 airport change is dropped when another offer covers the same airports and travel
 dates, costs at most $10 more, takes at most 60 minutes longer and has no extra
 stops or either risk. A round trip that comes back to a different airport

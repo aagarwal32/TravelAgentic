@@ -349,24 +349,38 @@ tests also assert every successful payload field and its nested contract.
   own airport and the trip's dates), travelers and `max_connections`. It searches only
   the airports trends lists (trends decides; flight search orders the searches), and
   marks an offer `from_alternative_airport` when its airport is in a trends option
-  (suggested alternative or near miss). All Duffel calls
+  (suggested alternative, near miss or hub). All Duffel calls
   go through one guarded client limited by `DUFFEL_DAILY_SEARCH_LIMIT`. It writes
   up to 20 shortlisted offers with measured `metrics` and `cheapest_total`, and a
   `searches` list with each search's airports, dates, kind (`home`, `alternative`,
-  `near_miss`), offer count, cheapest price or error, so a route with no flights is
+  `near_miss`, `hub`), offer count, cheapest price or error, so a route with no flights is
   visible.
   See [flights.md](flights.md) for setup, ranking and a test-mode run.
   - Duplicate airports/dates and identical origin/destination airport pairs are
     excluded. Routes are searched in priority order: (1) home to home, main airports
-    first, then each place's own airport; (2) an alternative against the other
-    side's main airport; (3) alternative to alternative; (4) a near miss against the
-    other side's main airport only.
+    first, then each place's own airport; (2) an alternative, then the hub, against
+    the other side's main airport; (3) alternative to alternative; (4) a near miss
+    against the other side's main airport only. A side with no home airport
+    (Portsmouth, NH) searches its hub first; its log entries still say `hub`.
   - **Probe, widen, extras.** The main home route is searched on up to three
     initial dates; the cheapest becomes the date for every other route. While
     searches remain: probe dates within 5% of the cheapest, then the days next to
     the chosen date on the cheapest route, then the cheapest alternative routes to
     the other side's remaining home airport. Trend candidates must satisfy the
     original departure bounds, return and nights.
+  - **Safety net.** When every search so far found nothing, the searches left try
+    every route on the other probe dates too (the widen step only tried them on the
+    first probe date, which was a guess without prices).
+  - **Stop limit.** Duffel is searched with no stop limit (`max_connections=None`),
+    and the user's limit is applied afterwards: dates and routes are chosen from
+    offers within the limit when there are any. When none fit, the shortlist shows
+    the fewest stops found instead of nothing and sets `stops_relaxed: true`.
+  - **Missing airlines (`coverage`).** Duffel doesn't sell every airline (Delta,
+    United and Southwest are missing for us). When a searched route's largest
+    airline in Table 6 (`largest_carrier`, at least 30% of passengers) has no offer,
+    a note names it with its share, its homepage and a Google Flights link for the
+    same airports and dates. The app only shows these links; it never reads those
+    sites.
   - `MAX_SEARCHES_PER_TRIP = 10` in `nodes/flight_search.py` caps each node run at
     ten guarded search attempts, in addition to the client's daily limit. Failed or
     blocked attempts consume a slot. The order means the cap cuts extras and the
@@ -379,8 +393,12 @@ tests also assert every successful payload field and its nested contract.
     incomplete offers are excluded; the combined results are deduplicated by offer
     ID and checked for expiry again before shortlisting.
   - The shortlist includes the cheapest, fastest, best balance and cheapest
-    eligible trends alternative when available. Ranking weighs price, duration,
-    stops and layovers. Similar low-risk itineraries can displace offers with
+    eligible trends alternative when available. Ranking weighs price, door-to-door
+    time (flight time plus `metrics.drive_min`, the estimated drive to and from the
+    airports from trends' `drive_minutes`), stops and layovers, so a nonstop from a
+    hub 2.5 hours away is weighed against a connection from the local airport. Of
+    offers with the same price, airline, airports and dates at different times, only
+    the two quickest are kept. Similar low-risk itineraries can displace offers with
     overnight connections or airport changes. Results are sorted by fare.
   - `searches_made` counts calls to the guarded search helper, including failed or
     blocked attempts. The daily HTTP allowance is maintained by the client per
@@ -402,8 +420,14 @@ tests also assert every successful payload field and its nested contract.
 `flight_trends` reads the resolved places, trip dates, travelers and budget and
 returns only `{"flight_trends": result}`. It does not change constraints or another
 node's state. The result follows the existing `FlightTrends` contract: a successful
-analysis includes `home`, `options`, `chart`, `search_airports`, `candidate_dates`
-and `budget_check`. The home route remains present when it has no fare history.
+analysis includes `home`, `options`, `chart`, `search_airports`, `drive_minutes`,
+`candidate_dates` and `budget_check`. The home route remains present when it has no
+fare history; `home.limited_history` is true when it has fares but fails the
+fresh-history rule below (Champaign → Denver has three rows and none in Oct–Dec, so
+its $324 is an all-year average), and the demo marks it as a rough guide.
+`drive_minutes` gives each search airport's approximate one-way drive from the
+place's center (straight-line km × 1.3 at 100 km/h; Urbana to ORD ≈ 2.7 h, to IND
+≈ 2.2 h), which flight ranking adds to flight time.
 All computation uses local data and code; this node makes no model or external API
 calls.
 
@@ -455,6 +479,21 @@ searched by flight search but not charted or used for candidate dates; the reply
 mentions it only when live prices confirm it. Colorado Springs → Denver (18.3%,
 115 km) and Santa Barbara → Los Angeles (18.8%, 125 km) are near misses.
 
+**Fresh history.** An alternative or near miss needs current fares: rows in at least
+4 of Table 6's newest 8 loaded quarters, one of them in the trip's quarter
+(`has_fresh_history`, `FRESH_QUARTERS`/`FRESH_MIN_ROWS` in
+`fare_trends_service.py`). A route without it is not a candidate. New Haven → Detroit
+had only three 2025 rows, none in Jan–Mar, and was picked for Portsmouth, NH on an
+$80 average; it is now rejected.
+
+**Hub.** Each side can also have a hub (`kind: "hub"`, `suggested: false`): the
+busiest market within 250 km (`HUB_MAX_KM`), searched whatever its average fare,
+since averages don't show nonstops (Chicago for Urbana; Boston for Portsmouth). It
+adds a route and never replaces the alternative; there is none when the busiest
+market is home or already the alternative or near miss. Its `avg_fare` may be null.
+Every option and `home` also carry the route's `largest_carrier`/`largest_share`
+from Table 6's newest quarter, used for flight search's coverage notes.
+
 ### The five decisions
 
 1. **Dates:** preserve an exact normalized departure/return pair. For a flexible
@@ -488,9 +527,11 @@ mentions it only when live prices confirm it. Colorado Springs → Denver (18.3%
    passengers/day, largest first), then distance; airports under 100/day are
    dropped while their market has a bigger one. `search_airports` per side lists
    the home market's main airport, the place's own airport (first of
-   `flight_airports`) when different, then the alternative's and the near miss's
-   main airport. Without a home market, only verified place-associated codes enter
-   the home group. A non-null market or membership in `Place.airports` alone is
+   `flight_airports`) when different and over the same 100/day floor (Los Angeles'
+   HHR is never searched), then the alternative's, near miss's and hub's
+   main airport. When the home market has no searchable airport (Portsmouth, NH:
+   PSM isn't verified), the hub's main airport comes first. Without a home market,
+   only verified place-associated codes enter the home group. A non-null market or membership in `Place.airports` alone is
    insufficient. `options[].airports` lists the whole market, main first.
 5. **Budget:** estimate flights using the home route's selection fare times the
    number of travelers, multiplied by two for a round trip and one for one-way.

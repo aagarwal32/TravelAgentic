@@ -35,6 +35,37 @@ class ReportTests(unittest.TestCase):
         text = "\n".join(format_hotel_options({**base, "area": {**used, "status": "not_found", "name": None}}))
         self.assertIn("Couldn't find Santa Monica Pier, Santa Monica, CA", text)
 
+    def test_trend_options_are_labeled_by_kind(self):
+        text = "\n".join(FORMATTERS["flight_trends"]({"status": "ok", "options": [
+            {"route": "Peoria, IL → Denver, CO", "airports": ["PIA"], "distance_km": 140, "avg_fare": 158.42,
+             "savings_each_way": 165.67, "suggested": True, "kind": "alternative"},
+            {"route": "Chicago, IL → Denver, CO", "airports": ["ORD", "MDW"], "distance_km": 190, "avg_fare": None,
+             "savings_each_way": None, "suggested": False, "kind": "hub"}]}))
+        self.assertIn("Alternative: Peoria, IL → Denver, CO via PIA, 140 km away, $158.42 each way, saves $165.67", text)
+        self.assertIn("Nearby hub (searched only): Chicago, IL → Denver, CO via ORD/MDW, 190 km away, "
+                      "no recent fare history", text)
+
+    def test_flights_show_a_relaxed_stop_limit_and_missing_airlines(self):
+        text = "\n".join(FORMATTERS["flight_offers"]({"status": "ok", "stops_relaxed": True, "coverage": [{
+            "route": "Boston, MA → Detroit, MI", "airports": "BOS → DTW", "airline": "Delta Air Lines",
+            "airline_code": "DL", "market_share": 0.781, "offers_found": 3, "airline_url": "https://www.delta.com",
+            "google_flights_url": "https://www.google.com/travel/flights?q=x"}]}))
+        self.assertIn("No flights within your stop limit; showing the fewest stops found", text)
+        self.assertIn("Delta Air Lines carries 78% of passengers on Boston, MA → Detroit, MI", text)
+        self.assertIn("https://www.delta.com", text)
+        self.assertIn("https://www.google.com/travel/flights?q=x", text)
+
+    def test_limited_home_history_and_drive_time_are_shown(self):
+        text = "\n".join(FORMATTERS["flight_trends"]({"status": "ok", "home": {
+            "route": "Champaign, IL → Denver, CO", "avg_fare": 324.09, "has_data": True, "limited_history": True}}))
+        self.assertIn("$324.09 each way on average (limited history", text)
+        leg = {"origin": "ORD", "destination": "DEN", "depart_at": "2026-12-19T06:05:00",
+               "arrive_at": "2026-12-19T07:40:00", "duration_min": 155, "stops": 0, "carriers": ["United"]}
+        text = "\n".join(FORMATTERS["flight_offers"]({"status": "ok", "shortlist": [{
+            "total_amount": 198.0, "outbound": leg, "inbound": None, "tags": ["fastest"],
+            "metrics": {"drive_min": 300}}]}))
+        self.assertIn("fastest, about 5h00 driving to and from airports", text)
+
     def test_long_chart_labels_are_not_cut_off(self):
         label = "Chicago, IL → Los Angeles, CA"
         text = "\n".join(FORMATTERS["flight_trends"]({"status": "ok", "chart": {

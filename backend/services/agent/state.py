@@ -210,6 +210,14 @@ class RouteTrend(TypedDict):
     route: str                       # "Champaign/Urbana, IL → New York City, NY"
     avg_fare: Optional[float]        # average each-way fare over all years; None without data
     has_data: bool
+    # The route's largest airline in Table 6's newest quarter ("DL") and its passenger share
+    # (0-1); None without history. Also on RouteOption. Flight search notes it when missing.
+    largest_carrier: Optional[str]
+    largest_share: Optional[float]
+    # True when the route has fares but not in at least 4 of the newest 8 quarters with one
+    # in the trip's quarter (the same freshness rule alternatives need), so avg_fare may be
+    # an all-year or old average. Only on the home route.
+    limited_history: NotRequired[bool]
 
 
 class RouteOption(TypedDict):
@@ -220,9 +228,16 @@ class RouteOption(TypedDict):
     avg_fare: Optional[float]
     savings_each_way: Optional[float]   # vs the home route; None if either has no data
     # True: the alternative (>= 20% cheaper), suggested and charted. False: a near miss
-    # (within 150 km, 10-20% cheaper or >= $75 saved per trip), only searched; the reply
-    # mentions it when live prices beat the home airports. At most one of each per side.
+    # (within 150 km, 10-20% cheaper or >= $75 saved per trip) or the hub, only searched;
+    # the reply mentions them when live prices beat the home airports.
     suggested: bool
+    # "alternative" (suggested), "near_miss", or "hub": the busiest market within 250 km,
+    # always searched whatever its average fare (avg_fare may be None). At most one of
+    # each per side. Alternatives and near misses need fresh fare history
+    # (fare_trends_service.has_fresh_history).
+    kind: Literal["alternative", "near_miss", "hub"]
+    largest_carrier: Optional[str]
+    largest_share: Optional[float]
 
 
 class ChartSeries(TypedDict):
@@ -245,6 +260,13 @@ class SearchAirports(TypedDict):
     destination: list[str]
 
 
+class DriveMinutes(TypedDict):
+    # Approximate one-way drive from each place's center to each search airport, in minutes
+    # (straight-line km x 1.3 at 100 km/h). Flight ranking adds them to flight time.
+    origin: dict[str, int]           # {"ORD": 148, "CMI": 7}
+    destination: dict[str, int]
+
+
 class CandidateDates(TypedDict):
     depart_date: str
     return_date: Optional[str]       # None for one-way
@@ -262,6 +284,7 @@ class FlightTrends(TypedDict):
     options: NotRequired[list[RouteOption]]
     chart: NotRequired[FareChart]
     search_airports: NotRequired[SearchAirports]  # what flight_search should search
+    drive_minutes: NotRequired[DriveMinutes]      # to each search airport
     candidate_dates: NotRequired[list[CandidateDates]]
     budget_check: NotRequired[BudgetCheck]
 
@@ -285,6 +308,9 @@ class FlightMetrics(TypedDict):
     different_return_airport: bool           # round trip: out of BUR, back to LGB
     red_eye: bool                            # in the air between 1 and 4 am local time
     carry_on_included: Optional[bool]        # None when the fare rules don't say
+    # Approximate driving to and from the airports for the whole trip (both ends, both ways),
+    # from flight_trends.drive_minutes; None without it. Ranking compares flight + drive time.
+    drive_min: NotRequired[Optional[int]]
 
 
 class FlightOffer(TypedDict):
@@ -307,10 +333,24 @@ class FlightSearchLog(TypedDict):
     destination: str
     depart_date: str
     return_date: Optional[str]       # None for one-way
-    kind: Literal["home", "alternative", "near_miss"]   # which airports the route uses
+    kind: Literal["home", "alternative", "near_miss", "hub"]   # which airports the route uses
     offers: int                      # usable offers it returned (0 when it failed)
     cheapest_total: Optional[float]
     error: Optional[str]             # the failure, without secrets; None when it worked
+
+
+class CoverageNote(TypedDict):
+    # A route's largest airline (DOT Table 6) missing from the Duffel results, usually
+    # because Duffel doesn't sell it (Delta, Southwest). Links let the user check there;
+    # the app never reads those sites.
+    route: str                       # the market route: "Boston, MA (Metropolitan Area) → Detroit, MI"
+    airports: str                    # the airports searched for it: "BOS → DTW"
+    airline: str                     # "Delta Air Lines"
+    airline_code: str                # "DL"
+    market_share: float              # its share of the route's passengers, 0-1
+    offers_found: int                # offers from other airlines on this route
+    airline_url: Optional[str]       # the airline's homepage, when known
+    google_flights_url: str          # a Google Flights search for the same airports and dates
 
 
 class FlightOffers(TypedDict):
@@ -322,6 +362,10 @@ class FlightOffers(TypedDict):
     cheapest_total: NotRequired[Optional[float]]   # hotel_search subtracts it from the budget
     shortlist: NotRequired[list[FlightOffer]]      # up to 20, chosen in code; every searched
                                                    # airport pair keeps its cheapest offer
+    # Duffel is searched with no stop limit. With max_connections set, the shortlist keeps
+    # only offers within it; if there are none, the fewest stops found, and this is True.
+    stops_relaxed: NotRequired[bool]
+    coverage: NotRequired[list[CoverageNote]]     # largest airlines missing from the results
 
 
 class HotelPick(TypedDict):

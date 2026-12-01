@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from services.agent.state import FlightMetrics, FlightOffer, FlightSlice, TripConstraints
 
 MAX_SHORTLIST_OFFERS = 20
+LOOKALIKES_KEPT = 2       # offers kept with the same price, airline, airports and dates
 
 
 def _parse_amount(value) -> float:
@@ -350,8 +351,10 @@ def _shortlist_offers(
 ) -> list["FlightOffer"]:
     """Select up to twenty unexpired offers, cheapest first, without changing inputs.
 
-    One fare per set of flights (plus a carry-on fare when the cheapest lacks one), and
-    the cheapest offer of every airport pair is always kept.
+    One fare per set of flights (plus a carry-on fare when the cheapest lacks one), at
+    most LOOKALIKES_KEPT offers with the same price, airline, airports and dates, and
+    the cheapest offer of every airport pair is always kept. Time is door to door:
+    flight time plus metrics.drive_min when the offer has it.
     """
     if not isinstance(offers, list):
         raise ValueError("offers must be a list of parsed offers")
@@ -377,7 +380,7 @@ def _shortlist_offers(
         itinerary = tuple((leg["origin"], leg["destination"], leg["depart_at"][:10]) for leg in legs)
         trip_dates[key] = tuple(leg["depart_at"][:10] for leg in legs)
         price = Decimal(str(offer["total_amount"]))
-        duration = sum(leg["duration_min"] for leg in legs)
+        duration = sum(leg["duration_min"] for leg in legs) + (metrics.get("drive_min") or 0)
         stops = sum(leg["stops"] for leg in legs)
         features[key] = (price, duration, stops, metrics["longest_layover_min"] or 0)
         itineraries[key] = itinerary
@@ -418,7 +421,16 @@ def _shortlist_offers(
             eligible.extend([key for key in fares[1:]
                              if by_id[key]["metrics"]["carry_on_included"] is True][:1])
 
-    # Normalize each dimension across the eligible offers. Price and elapsed time
+    # Lookalikes: the same price on the same airline, airports and dates, only at other
+    # times (United's five ORD→DEN nonstops at $198). Keep the quickest LOOKALIKES_KEPT.
+    lookalikes = defaultdict(list)
+    for key in eligible:
+        legs = [leg for leg in (by_id[key]["outbound"], by_id[key]["inbound"]) if leg is not None]
+        lookalikes[(features[key][0], tuple((leg["origin"], leg["destination"], leg["depart_at"][:10],
+                                              tuple(dict.fromkeys(leg["carriers"]))) for leg in legs))].append(key)
+    eligible = [key for group in lookalikes.values() for key in sorted(group, key=by_price)[:LOOKALIKES_KEPT]]
+
+    # Normalize each dimension across the eligible offers. Price and door-to-door time
     # carry twice the weight of stops and the longest layover.
     scores = dict.fromkeys(eligible, Decimal(0))
     for index, weight in enumerate((2, 2, 1, 1)):

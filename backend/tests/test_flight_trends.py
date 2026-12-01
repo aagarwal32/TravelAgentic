@@ -74,7 +74,27 @@ class FlightTrendsTests(unittest.TestCase):
         self.mapping_patch.start()
         self.addCleanup(self.session_patch.stop)
         self.addCleanup(self.mapping_patch.stop)
+        # These fixtures hold one or two quarters per route and test selection itself, so
+        # the fresh-history rule and the hub are off here; FreshHistoryAndHubTests covers them.
+        self.selection_patches = []
+        for name, value in (("has_fresh_history", True), ("_hub", None)):
+            patcher = patch.object(node, name, return_value=value)
+            patcher.start()
+            self.selection_patches.append(patcher)
+        self.addCleanup(self.real_selection)
         self.addCleanup(self.engine.dispose)
+
+    def real_selection(self):
+        """Use the real fresh-history rule and hub (off by default in this class)."""
+        while self.selection_patches:
+            self.selection_patches.pop().stop()
+
+    def add_fares(self, a, b, quarters, fare, passengers=100):
+        """One fare row per (year, quarter) for the route a-b."""
+        with Session(self.engine) as db:
+            for year, quarter in quarters:
+                db.add(self.fare_row(a, b, quarter, fare, passengers=passengers, year=year))
+            db.commit()
 
     def fare_row(self, a, b, quarter, fare, passengers=100, year=2025):
         self.row_id += 1
@@ -93,7 +113,12 @@ class FlightTrendsTests(unittest.TestCase):
         assert_contract(self, result, FlightTrends)
         if result["status"] == "ok":
             self.assertEqual(set(result), {"status", "home", "options", "chart", "search_airports",
-                                           "candidate_dates", "budget_check"})
+                                           "drive_minutes", "candidate_dates", "budget_check"})
+            self.assertIs(type(result["home"]["limited_history"]), bool)
+            for side, codes in result["search_airports"].items():
+                # Every search airport is in the fixtures, so each gets a drive estimate
+                self.assertEqual(set(result["drive_minutes"][side]), set(codes))
+                self.assertTrue(all(type(m) is int and m >= 0 for m in result["drive_minutes"][side].values()))
             for value, contract in ((result["home"], RouteTrend), (result["chart"], FareChart),
                                     (result["search_airports"], SearchAirports),
                                     (result["budget_check"], BudgetCheck)):
@@ -101,15 +126,17 @@ class FlightTrendsTests(unittest.TestCase):
             self.assertTrue(result["home"]["route"])
             self.assertIs(type(result["home"]["has_data"]), bool)
             self.assertEqual(result["home"]["has_data"], result["home"]["avg_fare"] is not None)
-            self.assertLessEqual(len(result["options"]), 4)
-            self.assertEqual(len({(o["side"], o["suggested"]) for o in result["options"]}),
+            self.assertLessEqual(len(result["options"]), 6)   # per side: alternative, near miss, hub
+            self.assertEqual(len({(o["side"], o["kind"]) for o in result["options"]}),
                              len(result["options"]))
             for option in result["options"]:
                 self.assertEqual(set(option), set(RouteOption.__annotations__))
                 self.assertIn(option["side"], ("departure", "arrival"))
                 self.assertTrue(option["route"])
                 self.assertIs(type(option["suggested"]), bool)
-                self.assertGreater(option["avg_fare"], 0)
+                self.assertEqual(option["suggested"], option["kind"] == "alternative")
+                if option["kind"] != "hub":   # the hub is searched even without fare history
+                    self.assertGreater(option["avg_fare"], 0)
                 self.assertGreaterEqual(option["distance_km"], 0)
                 self.assertLessEqual(option["distance_km"], 400)
             suggested = [o for o in result["options"] if o["suggested"]]
@@ -275,6 +302,73 @@ class FlightTrendsTests(unittest.TestCase):
             for code, passengers in sizes.items():
                 db.get(Airport, code).passengers = passengers
             db.commit()
+
+    def test_own_airport_below_the_passenger_floor_is_not_searched(self):
+        # Los Angeles' HHR (0/day) was searched as the place's own airport; now the floor applies
+        self.set_passengers(JFK=0, EWR=5000)
+        self.assertEqual(self.run_node()["search_airports"]["destination"], ["EWR", "PHL"])
+
+    def test_alternatives_need_fresh_history_in_the_trip_quarter(self):
+        self.real_selection()
+        # MDW/ORD (2 quarters) and STL (2 quarters) were alternatives on thin history: now none
+        self.assertEqual([o for o in self.run_node()["options"] if o["side"] == "departure"
+                          and o["kind"] != "hub"], [])
+        # Four 2024-2025 quarters including Q1 (the trip is in March): STL qualifies again
+        self.add_fares(4, 2, [(2024, 1), (2024, 2), (2024, 3), (2024, 4)], 140)
+        options = [o for o in self.run_node()["options"] if o["side"] == "departure"]
+        self.assertEqual([(o["kind"], o["airports"]) for o in options if o["kind"] != "hub"],
+                         [("alternative", ["STL"])])
+
+    def test_four_quarters_without_the_trip_quarter_are_not_enough(self):
+        self.real_selection()
+        # A seasonal route: Apr-Dec only, like New Haven -> Detroit had no Jan-Mar
+        with Session(self.engine) as db:
+            db.execute(delete(AirfareQuarter).where(AirfareQuarter.citymarketid_1 == 4,
+                                                    AirfareQuarter.citymarketid_2 == 2))
+            db.commit()
+        self.add_fares(4, 2, [(2024, 2), (2024, 3), (2024, 4), (2025, 2)], 60)
+        self.assertNotIn(["STL"], [o["airports"] for o in self.run_node()["options"] if o["kind"] != "hub"])
+
+    def test_home_fare_on_thin_history_is_flagged_limited(self):
+        self.real_selection()
+        # The home route has three 2025 quarters: an average, but a rough one
+        result = self.run_node()
+        self.assertTrue(result["home"]["has_data"])
+        self.assertTrue(result["home"]["limited_history"])
+        self.add_fares(1, 2, [(2024, 1), (2024, 2)], 210)
+        self.assertFalse(self.run_node()["home"]["limited_history"])
+
+    def test_drive_minutes_grow_with_distance(self):
+        drive = self.run_node()["drive_minutes"]["origin"]
+        # CMI is in town; the fixture's MDW is farther (1.3 x straight-line km at 100 km/h)
+        self.assertLess(drive["CMI"], 30)
+        self.assertGreater(drive["MDW"], drive["CMI"] + 30)
+
+    def test_the_busiest_nearby_market_is_searched_as_the_hub(self):
+        self.real_selection()
+        self.add_fares(4, 99, [(2025, 1)], 900, passengers=50000)   # STL's market is the busiest
+        result = self.run_node()
+        hub = [o for o in result["options"] if o["kind"] == "hub" and o["side"] == "departure"]
+        self.assertEqual([(o["airports"], o["suggested"]) for o in hub], [(["STL"], False)])
+        self.assertIsNone(hub[0]["avg_fare"])   # thin history: still searched, just no average
+        self.assertEqual(result["search_airports"]["origin"], ["CMI", "STL"])
+        self.assertEqual(len(result["chart"]["series"]), 1)   # the hub isn't charted
+
+    def test_no_separate_hub_when_the_busiest_market_is_already_the_alternative(self):
+        self.real_selection()
+        self.add_fares(4, 2, [(2024, 1), (2024, 2), (2024, 3), (2024, 4)], 140)
+        self.add_fares(4, 99, [(2025, 1)], 900, passengers=50000)
+        kinds = [(o["kind"], o["airports"]) for o in self.run_node()["options"] if o["side"] == "departure"]
+        self.assertEqual(kinds, [("alternative", ["STL"])])
+
+    def test_a_home_market_without_airports_starts_at_the_hub(self):
+        # Portsmouth, NH: its own market has no searchable airport, so Boston comes first
+        self.real_selection()
+        self.add_fares(3, 99, [(2025, 1)], 900, passengers=50000)
+        no_airport_home = {**ORIGIN, "dot_market_id": 7, "airports": ["PSM"], "flight_airports": ["PSM"]}
+        result = self.run_node({**TRIP, "origin_place": no_airport_home})
+        self.assertEqual(result["search_airports"]["origin"][0], "MDW")
+        self.assertIn(("departure", "hub"), [(o["side"], o["kind"]) for o in result["options"]])
 
     def test_main_airport_is_the_busiest_and_the_places_own_airport_is_kept(self):
         self.set_passengers(JFK=1000, EWR=5000, MDW=2000, ORD=9000)

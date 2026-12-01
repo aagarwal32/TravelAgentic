@@ -61,13 +61,18 @@ def format_flight_trends(trends: dict) -> list[str]:
     home = trends.get("home")
     if home:
         fare = f"{_money(home['avg_fare'])} each way on average" if home.get("has_data") else "no fare history"
+        if home.get("limited_history"):
+            fare += " (limited history: few recent quarters, so a rough guide)"
         lines.append(f"  Route: {home['route']}, {fare}")
     for option in trends.get("options") or []:
-        kind = "alternative" if option.get("suggested") else "near miss (searched only)"
+        kind = option.get("kind") or ("alternative" if option.get("suggested") else "near_miss")
+        label = {"alternative": "Alternative", "near_miss": "Near miss (searched only)",
+                 "hub": "Nearby hub (searched only)"}.get(kind, kind)
         saves = option.get("savings_each_way")
-        lines.append(f"  {kind.capitalize()}: {option['route']} via {'/'.join(option['airports'])}, "
-                     f"{option['distance_km']:.0f} km away, {_money(option.get('avg_fare'))} each way"
-                     + (f", saves {_money(saves)}" if saves else ""))
+        fare = f"{_money(option['avg_fare'])} each way" if option.get("avg_fare") is not None else "no recent fare history"
+        lines.append(f"  {label}: {option['route']} via {'/'.join(option['airports'])}, "
+                     f"{option['distance_km']:.0f} km away, {fare}"
+                     + (f", saves {_money(saves)}" if saves and saves > 0 else ""))
     chart = trends.get("chart")
     if chart:
         lines.append(f"  Average fare by quarter ({chart.get('years', '')}):")
@@ -109,6 +114,13 @@ def format_flight_offers(offers: dict) -> list[str]:
             found = (f"error: {search['error']}" if search.get("error")
                      else f"{search['offers']} offers, from {_money(search.get('cheapest_total'))}")
             lines.append(f"    {search['origin']}->{search['destination']:<4} {when:<22} {search['kind']:<12} {found}")
+    if offers.get("stops_relaxed"):
+        lines.append("  No flights within your stop limit; showing the fewest stops found")
+    for note in offers.get("coverage") or []:
+        lines.append(f"  {note['airline']} carries {note['market_share']:.0%} of passengers on {note['route']} "
+                     f"but isn't in these results (our flight provider may not sell it). Check:")
+        for url in filter(None, (note.get("airline_url"), note["google_flights_url"])):
+            lines.append(f"    {url}")
     shortlist = sorted(offers.get("shortlist") or [], key=lambda offer: offer["total_amount"])
     if shortlist:
         lines.append(f"  Shortlist, cheapest first ({min(len(shortlist), SHORTLIST_SHOWN)} of {len(shortlist)}):")
@@ -122,6 +134,8 @@ def format_flight_offers(offers: dict) -> list[str]:
                                                ("airport_change", "airport change"),
                                                ("different_return_airport", "returns to another airport"))
                       if metrics.get(key)]
+            if metrics.get("drive_min"):
+                notes.append(f"about {_duration(metrics['drive_min'])} driving to and from airports")
             if notes:
                 lines.append(f"    {'':>10}  {', '.join(notes).replace('_', ' ')}")
     return lines
