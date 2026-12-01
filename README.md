@@ -161,8 +161,36 @@ python scripts/download_datasets.py   # if new datasets were added
 ## Frontend
 
 A Vite + React app in `frontend/`. Run `cd frontend && npm install && npm run dev`,
-then open http://localhost:5173. It uses a mock backend for now; see
-[frontend/README.md](frontend/README.md).
+then open http://localhost:5173. Sign in or create an account there, then plan trips;
+see [frontend/README.md](frontend/README.md) (it can also run on a mock backend).
+
+## Sign in and create an account
+
+The React app has its own sign-in and sign-up screen. The backend also serves standalone
+pages for testing the API: [Sign in](http://localhost:8000/login) and
+[Create account](http://localhost:8000/signup). Password sign-in works with a
+username or email. The standalone pages use an HTTP-only session cookie with
+the configured access-token lifetime (30 minutes by default). API clients can
+continue using the bearer token returned by `POST /api/auth/login`.
+
+For **an existing database**, stop the application, take a backup, then run
+`python -m scripts.migrate_google_auth` from `backend/` before starting this
+version. The migration supports SQLite and PostgreSQL and can be rerun.
+Fresh databases get the current schema at startup.
+
+To enable **Continue with Google**, configure the Google Auth Platform branding
+and audience and create a Web application OAuth client. Register
+`http://localhost`, `http://localhost:8000`, and the actual HTTPS deployment origin under
+**Authorized JavaScript origins**. Use the same hostname when opening the page.
+Set `GOOGLE_CLIENT_ID` in `backend/.env` to the public web client ID and restart
+FastAPI. For a Google app in testing, add the intended test users.
+See [Google Identity Services setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid).
+
+The Google button uses popup sign-in. A matching password account requires its
+existing password once before the Google identity is linked. Behind an HTTPS
+reverse proxy, preserve the public Host header and configure Uvicorn to trust
+forwarded scheme headers from that proxy so origin checks and secure cookies
+use the public HTTPS origin.
 
 ## Docs
 

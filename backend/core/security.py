@@ -4,7 +4,7 @@ from typing import Annotated
 import jwt
 from jwt.exceptions import InvalidTokenError
 from pwdlib import PasswordHash
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,8 @@ from models.user import User
 password_hash = PasswordHash.recommended()
 DUMMY_HASH = password_hash.hash("dummy-password-for-timing-safety")
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_PREFIX}/auth/login")
+SESSION_COOKIE = "travelagentic_session"
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_PREFIX}/auth/login", auto_error=False)
 
 # password verification & hashing
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -43,7 +44,7 @@ def authenticate_user(db: Session, identifier: str, password: str) -> User | Non
         .filter((User.username == identifier) | (User.email == identifier.lower()))
         .first()
     )
-    if not user:
+    if not user or user.hashed_password is None:
         # run hash comparison anyways to prevent timing attacks
         verify_password(password, DUMMY_HASH)
         return None
@@ -53,7 +54,8 @@ def authenticate_user(db: Session, identifier: str, password: str) -> User | Non
 
 # authorization - used on every protected route
 def get_current_user(
-        token: Annotated[str, Depends(oauth2_scheme)],
+        request: Request,
+        token: Annotated[str | None, Depends(oauth2_scheme)],
         db: Session = Depends(get_db),
 ) -> User:
     credentials_exception = HTTPException(
@@ -61,17 +63,21 @@ def get_current_user(
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    if "authorization" not in request.headers:
+        token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        raise credentials_exception
     try:
         payload = jwt.decode(
             token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
             )
         user_id = payload.get("sub")
-        if user_id is None:
-            raise credentials_exception
-    except InvalidTokenError:
+        user_id = int(user_id)
+        request.state.session_expires = int(payload["exp"])
+    except (InvalidTokenError, ValueError, TypeError, KeyError):
         raise credentials_exception
 
-    user = db.query(User).filter(User.id == int(user_id)).first()
+    user = db.query(User).filter(User.id == user_id).first()
     if user is None:
         raise credentials_exception
     return user
