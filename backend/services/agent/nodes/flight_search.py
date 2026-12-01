@@ -5,12 +5,17 @@ import re
 
 from pydantic import ValidationError
 
-from services.agent.state import FlightOffers, TripConstraints, TripState, empty_result, flight_skip_reason
+from services.agent.state import (CoverageNote, FlightOffers, TripConstraints, TripState, empty_result,
+                                  flight_skip_reason)
+from services.airlines import AIRLINES, airline_name, flies_with, google_flights_url
 from services.duffel_client import DuffelError, DuffelSearchBlocked
 from services.flight_service import _initial_departure_dates, _search_offers, _shortlist_offers
 
 MAX_SEARCHES_PER_TRIP = 10
 NEAR_TIE_RATIO = 1.05   # a probe date within 5% of the cheapest is also worth a look
+# A route's largest airline (Table 6) with at least this passenger share is noted when the
+# Duffel results don't include it: Duffel doesn't sell every airline (Delta, Southwest).
+COVERAGE_MIN_SHARE = 0.30
 
 
 KINDS = ("home", "alternative", "near_miss", "hub")
@@ -103,6 +108,48 @@ def _extras(anchor: date, near_ties: list[date], start: date, end: date, prices:
                     yield anchor, (home, destination)
 
 
+def _stops(offer: dict) -> int:
+    """The most stops on any slice: max_connections limits each slice, like Duffel's own filter."""
+    return max(leg["stops"] for leg in (offer["outbound"], offer.get("inbound")) if leg)
+
+
+def _coverage(trends: dict, options: dict, logs: list[dict], found: list[list[dict]]) -> list[CoverageNote]:
+    """Notes for routes whose largest airline (Table 6) is missing from the offers found.
+
+    options maps each side's airport code to its trends option, so a search is matched to
+    its market route: the home route, or the alternative / near miss / hub it used. A
+    search between two non-home markets, or one that failed, says nothing either way.
+    """
+    routes = {}
+    for log, offers in zip(logs, found):
+        if log["error"]:
+            continue
+        origin_option = options["origin"].get(log["origin"])
+        destination_option = options["destination"].get(log["destination"])
+        if origin_option and destination_option:
+            continue
+        source = origin_option or destination_option or trends.get("home") or {}
+        code, share = source.get("largest_carrier"), source.get("largest_share")
+        if not code or share is None or share < COVERAGE_MIN_SHARE:
+            continue
+        entry = routes.setdefault(source.get("route") or f"{log['origin']} → {log['destination']}",
+                                  {"code": code, "share": share, "log": log, "offers": []})
+        entry["offers"].extend(offers)
+    notes = []
+    for route, entry in routes.items():
+        code, log = entry["code"], entry["log"]
+        if any(flies_with(leg["carriers"], code) for offer in entry["offers"]
+               for leg in (offer["outbound"], offer.get("inbound")) if leg):
+            continue
+        airline = AIRLINES.get(code)
+        notes.append({"route": route, "airports": f"{log['origin']} → {log['destination']}",
+                      "airline": airline_name(code), "airline_code": code, "market_share": entry["share"],
+                      "offers_found": len(entry["offers"]), "airline_url": airline.site if airline else None,
+                      "google_flights_url": google_flights_url(log["origin"], log["destination"],
+                                                               log["depart_date"], log["return_date"])})
+    return notes
+
+
 def flight_search(state: TripState) -> dict:
     """Probe dates on the main route, widen to the other routes, then spend the rest.
 
@@ -141,6 +188,7 @@ def flight_search(state: TripState) -> dict:
     # Its options name the alternative airports for each side.
     # Each option has a kind; older results without one: suggested = alternative, else near miss.
     kinds = {"origin": {}, "destination": {}}
+    options = {"origin": {}, "destination": {}}   # airport code -> its trends option
     for option in trends.get("options") or []:
         side = {"departure": "origin", "arrival": "destination"}.get(option.get("side"))
         if side:
@@ -149,6 +197,7 @@ def flight_search(state: TripState) -> dict:
                 kind = "near_miss" if option.get("suggested") is False else "alternative"
             for code in option.get("airports") or []:
                 kinds[side].setdefault(str(code).strip().upper(), kind)
+                options[side].setdefault(str(code).strip().upper(), option)
     airports = {}
     for side, place in (("origin", c.origin_place), ("destination", c.destination_place)):
         codes = suggested.get(side)
@@ -202,8 +251,15 @@ def flight_search(state: TripState) -> dict:
     route_kind = dict(routes)
 
     offers_by_kind = {kind: [] for kind in KINDS}
-    errors, attempted, prices = [], set(), {}
+    errors, attempted, found_per_search = [], set(), []
+    # Duffel is searched with no stop limit, so a nonstop-only trip still finds something.
+    # Dates and routes are chosen from offers within max_connections (prices) when any exist,
+    # else from every offer (any_prices). See the shortlist step for how the limit applies.
+    prices, any_prices = {}, {}
     blocked = None
+
+    def choosing() -> dict:
+        return prices or any_prices
 
     def search(depart, pair):
         nonlocal blocked
@@ -219,19 +275,24 @@ def flight_search(state: TripState) -> dict:
         try:
             found = _search_offers(
                 origin, destination, depart, c.travelers, return_date=back,
-                max_connections=c.max_connections,
-                from_alternative_airport=kind != "home",
+                max_connections=None, from_alternative_airport=kind != "home",
             )
         except DuffelSearchBlocked as exc:
             blocked = log["error"] = str(exc)
+            found_per_search.append([])
         except DuffelError as exc:
             errors.append(str(exc))
             log["error"] = str(exc)
+            found_per_search.append([])
         else:
+            found_per_search.append(found)
             offers_by_kind[kind].extend(found)
+            within = [offer for offer in found if c.max_connections is None or _stops(offer) <= c.max_connections]
             if found:
-                prices[(depart, pair)] = min(offer["total_amount"] for offer in found)
-            log.update(offers=len(found), cheapest_total=prices.get((depart, pair)))
+                any_prices[(depart, pair)] = min(offer["total_amount"] for offer in found)
+            if within:
+                prices[(depart, pair)] = min(offer["total_amount"] for offer in within)
+            log.update(offers=len(found), cheapest_total=any_prices.get((depart, pair)))
 
     def can_search() -> bool:
         return not blocked and result["searches_made"] < MAX_SEARCHES_PER_TRIP
@@ -242,7 +303,8 @@ def flight_search(state: TripState) -> dict:
         if not can_search():
             break
         search(depart, probe)
-    probed = {depart: prices[(depart, probe)] for depart in departures if (depart, probe) in prices}
+    chosen = choosing()
+    probed = {depart: chosen[(depart, probe)] for depart in departures if (depart, probe) in chosen}
     anchor = min(probed, key=lambda day: (probed[day], day)) if probed else departures[0]
     near_ties = [day for day in departures if day != anchor and day in probed
                  and probed[day] <= probed[anchor] * NEAR_TIE_RATIO]
@@ -259,12 +321,30 @@ def flight_search(state: TripState) -> dict:
 
     # 3. Extras while searches remain, chosen from what the searches found
     if not budget_reached and not blocked:
-        for depart, pair in _extras(anchor, near_ties, start, end, prices, routes, kinds, airports):
+        for depart, pair in _extras(anchor, near_ties, start, end, choosing(), routes, kinds, airports):
             if (depart, pair) in attempted:
                 continue
             if not can_search():
                 break
             search(depart, pair)
+
+    # 4. Safety net: nothing found at all, so try every route on the other dates too
+    # (step 2 only tried them on the anchor date, which was a guess without prices)
+    if not any_prices and not budget_reached and not blocked:
+        for depart in departures:
+            for pair, _ in routes:
+                if (depart, pair) in attempted or not can_search():
+                    continue
+                search(depart, pair)
+
+    # The stop limit: keep only offers within max_connections when there are any; else
+    # relax it to the fewest stops found and say so (stops_relaxed), never an empty result.
+    if c.max_connections is not None:
+        found_stops = [_stops(offer) for kind in KINDS for offer in offers_by_kind[kind]]
+        allowed = max(c.max_connections, min(found_stops, default=c.max_connections))
+        result["stops_relaxed"] = allowed > c.max_connections
+        offers_by_kind = {kind: [offer for offer in offers if _stops(offer) <= allowed]
+                          for kind, offers in offers_by_kind.items()}
 
     # A near miss is shown only when its live price beats the home airports.
     home_best = min((offer["total_amount"] for offer in offers_by_kind["home"]), default=None)
@@ -275,7 +355,8 @@ def flight_search(state: TripState) -> dict:
 
     fetched_at = datetime.now(timezone.utc)
     shortlist = _shortlist_offers(offers, now=fetched_at)
-    result.update(fetched_at=fetched_at.isoformat(timespec="seconds"), shortlist=shortlist)
+    result.update(fetched_at=fetched_at.isoformat(timespec="seconds"), shortlist=shortlist,
+                  coverage=_coverage(trends, options, result["searches"], found_per_search))
     if shortlist:
         result.update(status="ok", cheapest_total=min(offer["total_amount"] for offer in shortlist))
         result.pop("reason")

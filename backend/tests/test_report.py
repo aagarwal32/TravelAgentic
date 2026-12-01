@@ -45,6 +45,16 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Nearby hub (searched only): Chicago, IL → Denver, CO via ORD/MDW, 190 km away, "
                       "no recent fare history", text)
 
+    def test_flights_show_a_relaxed_stop_limit_and_missing_airlines(self):
+        text = "\n".join(FORMATTERS["flight_offers"]({"status": "ok", "stops_relaxed": True, "coverage": [{
+            "route": "Boston, MA → Detroit, MI", "airports": "BOS → DTW", "airline": "Delta Air Lines",
+            "airline_code": "DL", "market_share": 0.781, "offers_found": 3, "airline_url": "https://www.delta.com",
+            "google_flights_url": "https://www.google.com/travel/flights?q=x"}]}))
+        self.assertIn("No flights within your stop limit; showing the fewest stops found", text)
+        self.assertIn("Delta Air Lines carries 78% of passengers on Boston, MA → Detroit, MI", text)
+        self.assertIn("https://www.delta.com", text)
+        self.assertIn("https://www.google.com/travel/flights?q=x", text)
+
     def test_long_chart_labels_are_not_cut_off(self):
         label = "Chicago, IL → Los Angeles, CA"
         text = "\n".join(FORMATTERS["flight_trends"]({"status": "ok", "chart": {

@@ -112,6 +112,13 @@ def format_flight_offers(offers: dict) -> list[str]:
             found = (f"error: {search['error']}" if search.get("error")
                      else f"{search['offers']} offers, from {_money(search.get('cheapest_total'))}")
             lines.append(f"    {search['origin']}->{search['destination']:<4} {when:<22} {search['kind']:<12} {found}")
+    if offers.get("stops_relaxed"):
+        lines.append("  No flights within your stop limit; showing the fewest stops found")
+    for note in offers.get("coverage") or []:
+        lines.append(f"  {note['airline']} carries {note['market_share']:.0%} of passengers on {note['route']} "
+                     f"but isn't in these results (our flight provider may not sell it). Check:")
+        for url in filter(None, (note.get("airline_url"), note["google_flights_url"])):
+            lines.append(f"    {url}")
     shortlist = sorted(offers.get("shortlist") or [], key=lambda offer: offer["total_amount"])
     if shortlist:
         lines.append(f"  Shortlist, cheapest first ({min(len(shortlist), SHORTLIST_SHOWN)} of {len(shortlist)}):")

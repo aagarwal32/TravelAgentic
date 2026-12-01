@@ -17,7 +17,7 @@ from services.agent.state import (CandidateDates, FlightTrends, TripConstraints,
                                   TripState, empty_result, flight_skip_reason)
 from services.fare_trends_service import (
     FARE_TYPE, QUARTER_MONTHS, SOURCE, FareCandidate, estimate_flight_cost,
-    get_market_passenger_totals, get_price_trend_for_markets,
+    get_carrier_baseline_for_markets, get_market_passenger_totals, get_price_trend_for_markets,
     get_quarterly_fares_for_markets, get_route_fare_for_markets, has_fresh_history,
     quarters_in_window, recent_quarters, select_alternative, select_departure_dates, select_near_miss,
 )
@@ -110,6 +110,18 @@ def _money(value: float | None) -> float | None:
     return None if value is None else round(value, 2)
 
 
+def _largest_carrier(db: Session, origin_market_id: Optional[int], dest_market_id: Optional[int]) -> dict:
+    """{"largest_carrier": "DL", "largest_share": 0.781} for a market route in Table 6's newest
+    quarter, or both None without history. Flight search uses it to notice an airline
+    the Duffel results are missing."""
+    if origin_market_id is None or dest_market_id is None or origin_market_id == dest_market_id:
+        return {"largest_carrier": None, "largest_share": None}
+    largest = get_carrier_baseline_for_markets(db, origin_market_id, dest_market_id).get("largest_carrier") or {}
+    code = largest.get("airline")
+    return {"largest_carrier": str(code).strip().upper() if code else None,
+            "largest_share": largest.get("market_share") if code else None}
+
+
 def _hub(nearby: list, passenger_totals: dict, exclude: set) -> Optional[object]:
     """The busiest nearby market within HUB_MAX_KM, unless it is already searched (exclude).
 
@@ -186,7 +198,7 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
                             "avg_fare": _money(picked.fare),
                             "savings_each_way": (_money(home_fare - picked.fare)
                                                  if home_fare is not None and picked.fare is not None else None),
-                            "suggested": suggested, "kind": kind})
+                            "suggested": suggested, "kind": kind, **_largest_carrier(db, a, b)})
             if not suggested:
                 continue
             years.update(trend.get("years_covered", []))
@@ -200,7 +212,8 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
     cost = estimate_flight_cost(home_fare, c.travelers, c.trip_type)
     return {
         "status": "ok",
-        "home": {"route": home_label, "avg_fare": _money(home_fare), "has_data": home_fare is not None},
+        "home": {"route": home_label, "avg_fare": _money(home_fare), "has_data": home_fare is not None,
+                 **_largest_carrier(db, origin_id, destination_id)},
         "options": options,
         "chart": {
             "x": [f"Q{q} ({months})" for q, months in QUARTER_MONTHS.items()],

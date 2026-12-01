@@ -210,6 +210,10 @@ class RouteTrend(TypedDict):
     route: str                       # "Champaign/Urbana, IL → New York City, NY"
     avg_fare: Optional[float]        # average each-way fare over all years; None without data
     has_data: bool
+    # The route's largest airline in Table 6's newest quarter ("DL") and its passenger share
+    # (0-1); None without history. Also on RouteOption. Flight search notes it when missing.
+    largest_carrier: Optional[str]
+    largest_share: Optional[float]
 
 
 class RouteOption(TypedDict):
@@ -228,6 +232,8 @@ class RouteOption(TypedDict):
     # each per side. Alternatives and near misses need fresh fare history
     # (fare_trends_service.has_fresh_history).
     kind: Literal["alternative", "near_miss", "hub"]
+    largest_carrier: Optional[str]
+    largest_share: Optional[float]
 
 
 class ChartSeries(TypedDict):
@@ -318,6 +324,20 @@ class FlightSearchLog(TypedDict):
     error: Optional[str]             # the failure, without secrets; None when it worked
 
 
+class CoverageNote(TypedDict):
+    # A route's largest airline (DOT Table 6) missing from the Duffel results, usually
+    # because Duffel doesn't sell it (Delta, Southwest). Links let the user check there;
+    # the app never reads those sites.
+    route: str                       # the market route: "Boston, MA (Metropolitan Area) → Detroit, MI"
+    airports: str                    # the airports searched for it: "BOS → DTW"
+    airline: str                     # "Delta Air Lines"
+    airline_code: str                # "DL"
+    market_share: float              # its share of the route's passengers, 0-1
+    offers_found: int                # offers from other airlines on this route
+    airline_url: Optional[str]       # the airline's homepage, when known
+    google_flights_url: str          # a Google Flights search for the same airports and dates
+
+
 class FlightOffers(TypedDict):
     status: ResultStatus
     reason: NotRequired[str]
@@ -327,6 +347,10 @@ class FlightOffers(TypedDict):
     cheapest_total: NotRequired[Optional[float]]   # hotel_search subtracts it from the budget
     shortlist: NotRequired[list[FlightOffer]]      # up to 20, chosen in code; every searched
                                                    # airport pair keeps its cheapest offer
+    # Duffel is searched with no stop limit. With max_connections set, the shortlist keeps
+    # only offers within it; if there are none, the fewest stops found, and this is True.
+    stops_relaxed: NotRequired[bool]
+    coverage: NotRequired[list[CoverageNote]]     # largest airlines missing from the results
 
 
 class HotelPick(TypedDict):

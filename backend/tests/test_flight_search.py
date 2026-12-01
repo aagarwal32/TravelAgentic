@@ -118,7 +118,9 @@ class FlightSearchTests(unittest.TestCase):
         self.assertEqual(result["cheapest_total"], 420.0)
         self.assertEqual(result["shortlist"][0]["per_person"], 140.0)
         self.assertEqual(result["shortlist"][0]["tags"], ["cheapest", "fastest", "best_balance"])
-        self.assertEqual(self.search.call_args.kwargs["max_connections"], 0)
+        # Duffel is searched with no stop limit; the limit is applied to the shortlist
+        self.assertIsNone(self.search.call_args.kwargs["max_connections"])
+        self.assertFalse(result["stops_relaxed"])
 
     def test_trends_airports_are_deduplicated_and_alternatives_are_marked(self):
         trends = {"status": "ok", "search_airports": {
@@ -177,6 +179,65 @@ class FlightSearchTests(unittest.TestCase):
         self.assertEqual([(log["origin"], log["kind"]) for log in result["searches"]], [("HVN", "alternative")])
         self.assertTrue(self.search.call_args.kwargs["from_alternative_airport"])
 
+    def with_stops(self, amount, stops, offer_id, carriers=None):
+        """self.offer at another price, with this many stops (and carriers) on the way out."""
+        offer = deepcopy(self.offer)
+        offer.update(offer_id=offer_id, total_amount=amount, per_person=round(amount / 3, 2))
+        offer["outbound"]["stops"] = stops
+        if carriers:
+            offer["outbound"]["carriers"] = offer["inbound"]["carriers"] = carriers
+        return offer
+
+    def test_the_stop_limit_keeps_only_offers_within_it(self):
+        self.search.return_value = [self.with_stops(300.0, 1, "one_stop"), self.with_stops(420.0, 0, "nonstop")]
+        result = self.run_node({**TRIP, "max_connections": 0})
+        self.assertEqual([offer["offer_id"] for offer in result["shortlist"]], ["nonstop"])
+        self.assertFalse(result["stops_relaxed"])
+
+    def test_no_offer_within_the_stop_limit_relaxes_it_to_the_fewest_stops(self):
+        # Boston -> Detroit "nonstop only" found nothing on Duffel; the 1-stop offers are shown, labeled
+        self.search.return_value = [self.with_stops(300.0, 1, "one_stop"), self.with_stops(250.0, 2, "two_stops")]
+        result = self.run_node({**TRIP, "max_connections": 0})
+        self.assertEqual((result["status"], result["stops_relaxed"]), ("ok", True))
+        self.assertEqual([offer["offer_id"] for offer in result["shortlist"]], ["one_stop"])
+        self.assertNotIn("stops_relaxed", self.run_node(TRIP))   # no limit, nothing to relax
+
+    def test_dates_are_chosen_from_offers_within_the_stop_limit(self):
+        trends = {"status": "ok", "search_airports": {"origin": ["ORD", "MKE"], "destination": ["JFK"]},
+                  "options": [{"side": "departure", "airports": ["MKE"], "suggested": True}]}
+
+        def search(origin, destination, depart, *args, **kwargs):
+            if depart == date(2099, 3, 3):   # a cheap 1-stop, an expensive nonstop
+                return [self.with_stops(200.0, 1, "cheap_stop"), self.with_stops(500.0, 0, "pricey_nonstop")]
+            return [self.with_stops(300.0, 0, f"nonstop_{depart.day}")]
+
+        self.search.side_effect = search
+        self.run_node({**WINDOW_TRIP, "max_connections": 0}, flight_trends=trends)
+        tried = [item.args[:3] for item in self.search.call_args_list]
+        self.assertEqual(tried[3], ("MKE", "JFK", date(2099, 3, 17)))   # widened on the nonstop date
+
+    def coverage_trends(self, share=0.781):
+        return {"status": "ok", "search_airports": {"origin": ["BOS"], "destination": ["DTW"]},
+                "home": {"route": "Boston, MA → Detroit, MI", "largest_carrier": "DL", "largest_share": share},
+                "options": []}
+
+    def test_a_missing_largest_airline_is_noted_with_links(self):
+        self.search.return_value = [self.with_stops(300.0, 1, "aa", carriers=["American Airlines"])]
+        result = self.run_node(TRIP, flight_trends=self.coverage_trends())
+        note, = result["coverage"]
+        self.assertEqual((note["route"], note["airports"], note["airline"], note["market_share"], note["offers_found"]),
+                         ("Boston, MA → Detroit, MI", "BOS → DTW", "Delta Air Lines", 0.781, 1))
+        self.assertEqual(note["airline_url"], "https://www.delta.com")
+        self.assertTrue(note["google_flights_url"].startswith("https://www.google.com/travel/flights?q=Flights%20from%20BOS%20to%20DTW%20on%202099-03-10%20through%202099-03-14"))
+
+    def test_no_note_when_the_airline_is_found_small_or_the_search_failed(self):
+        self.search.return_value = [self.with_stops(300.0, 0, "dl", carriers=["Delta Air Lines"])]
+        self.assertEqual(self.run_node(TRIP, flight_trends=self.coverage_trends())["coverage"], [])
+        self.search.return_value = []
+        self.assertEqual(self.run_node(TRIP, flight_trends=self.coverage_trends(share=0.2))["coverage"], [])
+        self.search.side_effect = DuffelError("Duffel timed out")
+        self.assertEqual(self.run_node(TRIP, flight_trends=self.coverage_trends())["coverage"], [])
+
     def test_cap_cuts_the_lowest_priority_routes_first(self):
         result = self.run_node(WINDOW_TRIP, flight_trends=FULL_TRENDS)
         self.assertEqual(result["searches_made"], MAX_SEARCHES_PER_TRIP)
@@ -213,7 +274,9 @@ class FlightSearchTests(unittest.TestCase):
                                                  ("ORD", "JFK", date(2099, 3, 4))])
                     self.assertEqual(result["cheapest_total"], 420.0)
                 else:
-                    self.assertEqual(len(tried), 6)  # nothing found: no extras to choose
+                    # Nothing found: the safety net tries the other routes on the other dates, up to the cap
+                    self.assertEqual(tried[6:], [("MKE", "JFK", date(2099, 3, 17)), ("ORD", "EWR", date(2099, 3, 17)),
+                                                 ("MKE", "EWR", date(2099, 3, 17)), ("MKE", "JFK", date(2099, 3, 31))])
                 self.assertNotIn("per-trip search limit reached", result.get("reason", ""))
 
     def test_near_tie_probe_date_is_tried_on_the_cheapest_route(self):
