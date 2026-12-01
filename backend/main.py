@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from core.config import settings
 from db.database import create_tables
-from routes import auth
+from routes import auth, trips
 
 
 @asynccontextmanager
@@ -27,6 +27,7 @@ app.add_middleware(
 
 # include routers
 app.include_router(auth.router, prefix=settings.API_PREFIX)
+app.include_router(trips.router, prefix=settings.API_PREFIX)
 
 if __name__ == "__main__":
     import uvicorn
