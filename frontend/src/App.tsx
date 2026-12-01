@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { deleteTrip, listTrips, resumeTrip, SignedOut, startTrip, type OnEvent, type OnStep, type TripSummary } from './api.ts'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { deleteTrip, listTrips, resumeTrip, SignedOut, watchSessionExpiry, startTrip, type OnEvent, type OnStep, type TripSummary } from './api.ts'
 import { getChat, planChat, sendMessage, type ChatMessage } from './chats.ts'
 import { ChatList } from './ChatList.tsx'
 import { Composer, MessageBubble, TypedSuggestion } from './Conversation.tsx'
@@ -46,10 +46,22 @@ const coords = (p: unknown): LngLat | undefined => {
 }
 
 export default function App() {
+  const [session, setSession] = useState({ generation: 0, notice: '' })
+  // Unmount the whole private view, including child state and exit animations.
+  return <SessionView key={session.generation} restore={session.generation === 0} notice={session.notice}
+    onEnded={(notice) => setSession(s => ({ generation: s.generation + 1, notice }))} />
+}
+
+function SessionView({ restore, notice, onEnded }: {
+  restore: boolean; notice: string; onEnded: (notice: string) => void
+}) {
   const [trip, setTrip] = useState<TripResponse | null>(null)
   // undefined while checking the session; null = signed out (the sign-in screen shows)
-  const [user, setUser] = useState<User | null | undefined>(undefined)
-  const [authNotice, setAuthNotice] = useState<string | null>(null)
+  const [user, setUser] = useState<User | null | undefined>(restore ? undefined : null)
+  const [authNotice, setAuthNotice] = useState<string | null>(notice)
+  const [sessionWork] = useState(() => new AbortController())
+  const [leaving, setLeaving] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
   const [page, go] = usePage()
   const [mapTheme, setMapTheme, mapPreset] = useMapTheme() // day/night by US time, or the Account choice
   const day = mapPreset === 'day'
@@ -125,7 +137,7 @@ export default function App() {
       setEditing(null)
       setStep((n) => n + 1)
     } catch (e) {
-      if (e instanceof SignedOut) { setUser(null); setAuthNotice(e.message); go('login'); return }
+      if (e instanceof SignedOut) return
       if (live() && !abort.signal.aborted) setError(e instanceof Error ? e.message : 'Something went wrong.')
     } finally {
       if (live()) {
@@ -170,8 +182,8 @@ export default function App() {
     refreshList()
   }
   function refreshList() {
-    if (!user) return
-    listTrips().then(setChatList, (e) => { if (e instanceof SignedOut) { setUser(null); go('login') } })
+    if (!user || sessionWork.signal.aborted) return
+    listTrips().then(setChatList, () => {})
   }
   // Send a message to the agent; its reply streams into a bubble
   async function chat(text: string) {
@@ -180,13 +192,13 @@ export default function App() {
     setMessages((list) => [...list, { id: `local-${Date.now()}`, role: 'user', content: text, kind: 'chat', created_at: null }])
     setPendingReply('')
     try {
-      const { chatId: id, reply } = await sendMessage(chatId, text, (delta) => setPendingReply((p) => (p ?? '') + delta))
+      const { chatId: id, reply } = await sendMessage(chatId, text, delta => setPendingReply(p => (p ?? '') + delta), sessionWork.signal)
       setChatId(id)
       remember(id)
       setMessages((list) => [...list, reply])
       refreshList()
     } catch (e) {
-      if (e instanceof SignedOut) { setUser(null); setAuthNotice(e.message); go('login'); return }
+      if (e instanceof SignedOut) return
       setError(e instanceof Error ? e.message : 'Could not reach the agent.')
     } finally {
       setPendingReply(null)
@@ -196,9 +208,12 @@ export default function App() {
   function planFromChat() {
     if (chatId) run((onStep, signal, onEvent) => planChat(chatId, onStep, signal, onEvent))
   }
-  async function openChat(id: string) {
+  function openChat(id: string) {
     reset()
     setListOpen(false)
+    loadChat(id)
+  }
+  async function loadChat(id: string) {
     const opened = await getChat(id).catch(() => null)
     if (!opened) { refreshList(); return }
     setChatId(opened.id)
@@ -219,31 +234,59 @@ export default function App() {
   // keeps it; GET /api/trips/{id}). Storage can be unavailable (private mode): then it's skipped.
   const tripKey = (u: User) => `travelagentic.trip.${u.id}`
   function remember(id: string | null) {
-    if (!user) return
+    if (!user || sessionWork.signal.aborted) return
     try { if (id) localStorage.setItem(tripKey(user), id); else localStorage.removeItem(tripKey(user)) } catch { /* not saved */ }
   }
-  async function reopen(u: User) {
+  function reopen(u: User) {
     let id: string | null = null
     try { id = localStorage.getItem(tripKey(u)) } catch { /* nothing saved */ }
-    if (id) openChat(id)
+    if (id) loadChat(id)
   }
   function signedIn(u: User, fromLogin = false) {
+    if (sessionWork.signal.aborted) return
     setUser(u)
     setAuthNotice(null)
     if (fromLogin) go('agent')
-    // A trip typed before logging in is kept in the prompt; otherwise reopen the last one
-    if (!request.trim()) reopen(u)
   }
+  function endSession(expired: boolean) {
+    if (sessionWork.signal.aborted) return
+    remember(null)
+    sessionWork.abort()
+    current.current.abort?.abort()
+    current.current.id++
+    go(expired ? 'login' : 'agent')
+    onEnded(expired ? new SignedOut().message : '')
+  }
+
   async function leave() {
-    reset()
-    await signOut().catch(() => {})
-    setUser(null)
-    go('agent')
+    if (leaving || sessionWork.signal.aborted) return
+    setLeaving(true)
+    setLogoutError('')
+    try {
+      await signOut()
+      endSession(false)
+    } catch {
+      setLogoutError('Could not sign out. Please try again.')
+      setLeaving(false)
+    }
   }
+
   useEffect(() => {
-    me().then((u) => (u ? signedIn(u) : setUser(null)), () => setUser(null))
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on load
+    if (!restore) return
+    let active = true
+    me().then(u => {
+      if (!active) return
+      if (u) signedIn(u)
+      else setUser(null)
+    }, () => { if (active) setUser(null) })
+    return () => { active = false }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- restore once on the initial mount
   }, [])
+
+  useLayoutEffect(() => {
+    if (user) return watchSessionExpiry(() => endSession(true), user.expiresAt)
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- install before child effects issue private requests
+  }, [user])
 
   function reset() {
     current.current.abort?.abort()
@@ -256,9 +299,13 @@ export default function App() {
 
   // The chats list follows the signed-in user
   useEffect(() => {
-    if (user) listTrips().then(setChatList, () => {})
+    if (!user || sessionWork.signal.aborted) return
+    refreshList()
+    // Preserve a guest’s draft on sign-in, otherwise restore this user’s last trip.
+    if (!request.trim()) reopen(user)
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load once for the signed-in user
   }, [user])
-  const chats = user ? chatList : [] // a signed-out user sees none, without clearing state in an effect
+
 
   // "Which Greenville?": pin each option on the map. The backend sends each place's
   // coordinates; geocoding by name is only a fallback for options without them.
@@ -387,14 +434,14 @@ export default function App() {
       {/* The chats: a floating panel on large screens, a drawer on small ones */}
       {onAgent && <>
         <div className="fixed top-24 bottom-6 left-3 z-20 hidden w-72 lg:block">
-          <ChatList chats={chats} activeId={chatId} signedIn={!!user} onOpen={openChat} onNew={reset}
+          <ChatList chats={chatList} activeId={chatId} signedIn={!!user} onOpen={openChat} onNew={reset}
             onDelete={removeChat} onLogin={() => go('login')} />
         </div>
         <button type="button" onClick={() => setListOpen(true)}
           className="glass fixed top-20 left-3 z-20 rounded-full px-3 py-1.5 text-sm text-slate-200 lg:hidden">☰ Chats</button>
         {listOpen && (
           <div className="fixed inset-x-3 top-20 bottom-3 z-40 lg:hidden">
-            <ChatList chats={chats} activeId={chatId} signedIn={!!user} onOpen={openChat}
+            <ChatList chats={chatList} activeId={chatId} signedIn={!!user} onOpen={openChat}
               onNew={() => { reset(); setListOpen(false) }} onDelete={removeChat} onLogin={() => { setListOpen(false); go('login') }}
               onClose={() => setListOpen(false)} />
           </div>
@@ -402,10 +449,10 @@ export default function App() {
       </>}
 
       <AnimatePresence mode="wait">
-        {(page === 'login' && !user) || (page === 'account' && user === null) ? (
+        {(page === 'login' && user === null) || (page === 'account' && user === null) ? (
           <SignIn key="sign-in" onSignedIn={(u) => signedIn(u, true)} notice={authNotice} />
         ) : page === 'account' ? (
-          user ? <Account key="account" user={user} onSignOut={leave} mapTheme={mapTheme} onMapTheme={setMapTheme} /> : null
+          user ? <Account key="account" user={user} onSignOut={leave} leaving={leaving} logoutError={logoutError} mapTheme={mapTheme} onMapTheme={setMapTheme} /> : null
         ) : page === 'explore' ? (
           <Explore key="explore" />
         ) : !conversation ? (

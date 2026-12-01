@@ -6,7 +6,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.security import (
-    SESSION_COOKIE, authenticate_user, create_access_token, get_current_user, get_password_hash
+    SESSION_COOKIE, authenticate_user, create_access_token, get_current_user, get_password_hash,
+    oauth2_scheme, revoke_tokens, token_expiry,
     )
 from db.database import get_db
 from models import User
@@ -59,8 +60,10 @@ def session_cookie_path(request: Request) -> str:
 
 
 def start_session(request: Request, response: Response, user: User) -> User:
+    expire = token_expiry()
+    response.headers["X-Session-Expires"] = str(int(expire.timestamp()))
     response.set_cookie(
-        SESSION_COOKIE, create_access_token({"sub": str(user.id)}),
+        SESSION_COOKIE, create_access_token({"sub": str(user.id)}, expire),
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         httponly=True, secure=request.url.scheme == "https", samesite="lax",
         path=session_cookie_path(request),
@@ -75,7 +78,17 @@ def password_session(request: Request, response: Response, user: Annotated[User,
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_same_origin)])
-def logout(request: Request, response: Response) -> None:
+def logout(request: Request, response: Response, bearer: Annotated[str | None, Depends(oauth2_scheme)],
+           db: Session = Depends(get_db)) -> None:
+    tokens = {bearer} if bearer else set()
+    # request.cookies collapses duplicate names. Both the current and the legacy
+    # path may present a distinct session on this endpoint.
+    for header in request.headers.getlist("cookie"):
+        for entry in header.split(";"):
+            name, _, value = entry.strip().partition("=")
+            if name == SESSION_COOKIE and value:
+                tokens.add(value.strip('"'))
+    revoke_tokens(db, tokens)
     path = session_cookie_path(request)
     # Browsers that signed in before the path change may also have the narrower cookie.
     for cookie_path in (path + "/auth", path):

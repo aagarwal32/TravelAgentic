@@ -1,5 +1,5 @@
 // A hotel's details for its expanded card (backend/routes/hotels.py, from LiteAPI)
-import { SignedOut } from './api.ts'
+import { fetchPrivate } from './api.ts'
 
 export type HotelRoom = {
   name: string; description: string | null; size: string | null; sleeps: number | null
@@ -24,8 +24,7 @@ export function hotelDetails(id: string, stay: Stay): Promise<HotelDetails> {
   if (stay.checkin && stay.checkout) { params.set('checkin', stay.checkin); params.set('checkout', stay.checkout) }
   const key = `${id}?${params}`
   if (!cache.has(key)) {
-    const load = useMock ? Promise.resolve(mockDetails(id)) : fetch(`/api/hotels/${encodeURIComponent(id)}?${params}`).then(async (res) => {
-      if (res.status === 401) throw new SignedOut()
+    const load = useMock ? Promise.resolve(mockDetails(id)) : fetchPrivate(`/api/hotels/${encodeURIComponent(id)}?${params}`).then(async (res) => {
       if (!res.ok) {
         const detail = await res.json().then((d) => d.detail, () => null)
         throw new Error(typeof detail === 'string' ? detail : `Couldn't load the hotel (${res.status})`)

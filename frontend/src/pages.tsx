@@ -27,8 +27,8 @@ const THEMES: { value: MapTheme; label: string }[] = [{ value: 'auto', label: 'A
 const hour = (h: number) => `${((h + 11) % 12) + 1} ${h < 12 ? 'am' : 'pm'}`
 
 // The signed-in user's details and settings; more can be added here later
-export function Account({ user, onSignOut, mapTheme, onMapTheme }: {
-  user: User; onSignOut: () => void; mapTheme: MapTheme; onMapTheme: (theme: MapTheme) => void
+export function Account({ user, onSignOut, leaving, logoutError, mapTheme, onMapTheme }: {
+  user: User; onSignOut: () => void; leaving: boolean; logoutError: string; mapTheme: MapTheme; onMapTheme: (theme: MapTheme) => void
 }) {
   const [trips, setTrips] = useState<number | null>(null)
   useEffect(() => {
@@ -79,9 +79,10 @@ export function Account({ user, onSignOut, mapTheme, onMapTheme }: {
             ))}
           </div>
         </section>
-        <button type="button" onClick={onSignOut}
+        {logoutError && <p role="alert" className="text-sm text-rose-200">{logoutError}</p>}
+        <button type="button" onClick={onSignOut} disabled={leaving}
           className="justify-self-start rounded-full border border-white/15 px-5 py-2 text-sm text-slate-200 transition hover:border-rose-300/50 hover:text-white">
-          Sign out
+          {leaving ? 'Signing out…' : 'Sign out'}
         </button>
       </div>
     </Shell>

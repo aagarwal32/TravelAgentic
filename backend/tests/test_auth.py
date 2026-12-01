@@ -230,6 +230,35 @@ class AuthTests(unittest.TestCase):
                     self.assertEqual(entry[flag], cookie[flag])
             self.assertEqual(self.client.get(ME).status_code, 401)
 
+    def test_logout_revokes_only_the_presented_session(self):
+        other_session = self.token()
+        origin = {"Origin": "http://testserver"}
+        self.client.post("/api/auth/session", data=USER, headers=origin).raise_for_status()
+        session = self.client.cookies.get(SESSION_COOKIE)
+        self.assertEqual(self.client.post("/api/auth/logout", headers=origin).status_code, 204)
+        self.assertEqual(self.client.get(ME, headers={"Authorization": f"Bearer {session}"}).status_code, 401)
+        self.assertEqual(self.client.get(ME, headers={"Authorization": f"Bearer {other_session}"}).status_code, 200)
+
+    def test_logout_revokes_a_bearer_issued_before_session_ids(self):
+        user_id = self.register().json()["id"]
+        token = jwt.encode({"sub": str(user_id), "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
+                           settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+        headers = {"Origin": "http://testserver", "Authorization": f"Bearer {token}"}
+        self.assertEqual(self.client.get(ME, headers=headers).status_code, 200)
+        for _ in range(2):
+            self.assertEqual(self.client.post("/api/auth/logout", headers=headers).status_code, 204)
+        self.assertEqual(self.client.get(ME, headers=headers).status_code, 401)
+
+    def test_logout_revokes_distinct_cookies_on_both_supported_paths(self):
+        legacy = self.token()
+        headers = {"Origin": "http://testserver"}
+        self.client.post("/api/auth/session", data=USER, headers=headers).raise_for_status()
+        current = self.client.cookies.get(SESSION_COOKIE)
+        self.client.cookies.set(SESSION_COOKIE, legacy, domain="testserver.local", path="/api/auth")
+        self.assertEqual(self.client.post("/api/auth/logout", headers=headers).status_code, 204)
+        for token in (legacy, current):
+            self.assertEqual(self.client.get(ME, headers={"Authorization": f"Bearer {token}"}).status_code, 401)
+
     def test_standalone_routes_and_google_unavailable(self):
         for path, heading in (("/login", "Sign in"), ("/signup", "Create account")):
             page = self.client.get(path)

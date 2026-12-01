@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import (
+    BigInteger,
     DateTime,
     String,
 )
@@ -12,6 +13,13 @@ from db.database import Base
 
 if TYPE_CHECKING:
     from models.chat import Chat
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
 
 
 class User(Base):

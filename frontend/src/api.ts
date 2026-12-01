@@ -9,6 +9,38 @@ export class SignedOut extends Error {
   constructor() { super('Your session ended. Sign in again to keep planning.') }
 }
 
+let expireSession: (() => void) | undefined
+
+export function watchSessionExpiry(onExpired: () => void, expiresAt?: number) {
+  expireSession = onExpired
+  let timer: number | undefined
+  const checkTime = () => {
+    clearTimeout(timer)
+    if (expiresAt === undefined) return
+    const remaining = expiresAt - Date.now()
+    if (remaining <= 0) onExpired()
+    else timer = window.setTimeout(checkTime, Math.min(remaining, 2_147_483_647))
+  }
+  checkTime()
+  document.addEventListener('visibilitychange', checkTime)
+  return () => {
+    clearTimeout(timer)
+    document.removeEventListener('visibilitychange', checkTime)
+    if (expireSession === onExpired) expireSession = undefined
+  }
+}
+
+// An old request's 401 must only end the session that started it.
+export async function fetchPrivate(path: string, options?: RequestInit): Promise<Response> {
+  const owner = expireSession
+  const response = await fetch(path, options)
+  if (response.status === 401) {
+    if (owner === expireSession) owner?.()
+    throw new SignedOut()
+  }
+  return response
+}
+
 // Called with each agent step's name as it finishes ("flight_search", "hotel_search", ...)
 export type OnStep = (node: string) => void
 
@@ -22,13 +54,12 @@ export type OnEvent = (event: AgentEvent) => void
 // {"trip"} or {"error"}. Aborting the signal closes the stream, and the backend stops the
 // run after its current step.
 async function post(path: string, body: unknown, onStep?: OnStep, signal?: AbortSignal, onEvent?: OnEvent): Promise<TripResponse> {
-  const res = await fetch(`/api${path}?stream=true`, {
+  const res = await fetchPrivate(`/api${path}?stream=true`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal,
   })
-  if (res.status === 401) throw new SignedOut()
   if (!res.ok || !res.body) {
     const detail = await res.json().then((d) => d.detail, () => null)
     throw new Error(typeof detail === 'string' ? detail : `Request failed (${res.status})`)
@@ -70,8 +101,7 @@ export const resumeTrip = (id: string, resume: unknown, onStep?: OnStep, signal?
 // it no longer exists (deleted, or another account's)
 export async function getTrip(id: string): Promise<TripResponse | null> {
   if (useMock) return null
-  const res = await fetch(`/api/trips/${encodeURIComponent(id)}`, { cache: 'no-store' })
-  if (res.status === 401) throw new SignedOut()
+  const res = await fetchPrivate(`/api/trips/${encodeURIComponent(id)}`, { cache: 'no-store' })
   return res.ok ? res.json() : null
 }
 
@@ -81,12 +111,10 @@ export type TripSummary = { id: string; title: string | null; destination: strin
 
 export async function deleteTrip(id: string): Promise<void> {
   if (useMock) return
-  const res = await fetch(`/api/trips/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  if (res.status === 401) throw new SignedOut()
+  await fetchPrivate(`/api/trips/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 export async function listTrips(): Promise<TripSummary[]> {
   if (useMock) return []
-  const res = await fetch('/api/trips', { cache: 'no-store' })
-  if (res.status === 401) throw new SignedOut()
+  const res = await fetchPrivate('/api/trips', { cache: 'no-store' })
   return res.ok ? res.json() : []
 }

@@ -62,9 +62,49 @@ payment details), so there's no "buy this offer on the airline's site" link. The
 links to prefilled searches instead (see N1). Real checkout would need a booking flow,
 or Duffel Links (a hosted checkout — with the live key that means real charges).
 
+### O8. Password signup and account recovery
+
+`backend/routes/auth.py` creates a usable password account immediately, and
+`frontend/src/auth.ts` signs it in. Email validation checks the address format. There is
+no mailbox confirmation or password-reset flow. An unconfirmed registration can reserve
+someone else's address. Google checks its verified-email claim, but linking to a matching
+password account requires the existing password (`backend/services/google_signin.py`).
+
+### O9. Usernames can conflict with email login, and validation errors echo passwords
+
+`backend/schemas/user.py` limits username length but allows email-shaped and blank-space
+usernames. Registration enforces uniqueness separately for username and email.
+`backend/core/security.py` searches both columns and checks the first match, so a valid
+identifier can refer to two accounts. React also trims usernames while the API stores
+them as submitted. On invalid password length, the registration API's 422 response
+includes the submitted password in its validation details.
+
+### O11. Authentication attempts lack application-level throttling
+
+`backend/routes/auth.py` has no application-level throttling on password sign-in,
+registration, or Google sign-in and linking. Infrastructure-level limits need separate
+verification.
+
 ---
 
 ## Fixed
+
+### F23. Private trip data survived session changes (formerly O10)
+
+The React app unmounts the session's view on confirmed logout, at the server's expiry
+time, or when a protected request returns 401 for the current session. Open trips,
+messages, and chat lists leave the screen together. A late response belongs to its
+original view. Browser regressions in `frontend/tests/session.spec.ts` cover expiry
+and switching accounts with a chat-list request in flight.
+
+### F24. Logout could report success while credentials remained valid (formerly O10 and O11)
+
+The Account page waits for the server's 204 response. A failed logout keeps the account
+open and offers a retry. The API records the presented credentials' fingerprints before
+clearing the cookies and checks revocation on every protected request. New tokens have
+unique IDs so logging out of one session preserves other sessions. Existing tokens and
+both cookie paths are supported. Backend startup creates the `revoked_tokens` table
+in existing and fresh databases. Expired entries are pruned during subsequent logouts.
 
 ### F1. Hotel check-in could be the day after the flight left
 

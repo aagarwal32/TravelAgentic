@@ -1,6 +1,6 @@
 // Chats with the agent (backend/routes/chats.py): messages, the plan inside a chat, and
 // the usage limits. Planning from a chat streams like the trip routes (api.ts).
-import { readTripStream, SignedOut, type OnEvent, type OnStep } from './api.ts'
+import { fetchPrivate, readTripStream, type OnEvent, type OnStep } from './api.ts'
 import * as mock from './mock.ts'
 import type { TripResponse } from './types.ts'
 
@@ -15,15 +15,13 @@ export type Chat = { id: string; title: string | null; messages: ChatMessage[]; 
 export type OnDelta = (text: string) => void
 
 async function failure(res: Response): Promise<Error> {
-  if (res.status === 401) return new SignedOut()
   const detail = await res.json().then((d) => d.detail, () => null)
   return new Error(typeof detail === 'string' ? detail : `Request failed (${res.status})`)
 }
 
 export async function getChat(id: string): Promise<Chat | null> {
   if (useMock) return mockChats.get(id) ?? null
-  const res = await fetch(`/api/chats/${encodeURIComponent(id)}`, { cache: 'no-store' })
-  if (res.status === 401) throw new SignedOut()
+  const res = await fetchPrivate(`/api/chats/${encodeURIComponent(id)}`, { cache: 'no-store' })
   return res.ok ? res.json() : null
 }
 
@@ -32,7 +30,7 @@ export async function getChat(id: string): Promise<Chat | null> {
 export async function sendMessage(id: string | null, text: string, onDelta: OnDelta,
   signal?: AbortSignal): Promise<{ chatId: string; reply: ChatMessage }> {
   if (useMock) return mockSend(id, text, onDelta)
-  const res = await fetch(id ? `/api/chats/${encodeURIComponent(id)}/messages` : '/api/chats', {
+  const res = await fetchPrivate(id ? `/api/chats/${encodeURIComponent(id)}/messages` : '/api/chats', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }), signal,
   })
   if (!res.ok || !res.body) throw await failure(res)
@@ -58,7 +56,7 @@ export async function sendMessage(id: string | null, text: string, onDelta: OnDe
 export async function planChat(id: string, onStep?: OnStep, signal?: AbortSignal, onEvent?: OnEvent,
   request?: string): Promise<TripResponse> {
   if (useMock) return mock.startTrip(request ?? 'chat')
-  const res = await fetch(`/api/chats/${encodeURIComponent(id)}/plan?stream=true`, {
+  const res = await fetchPrivate(`/api/chats/${encodeURIComponent(id)}/plan?stream=true`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request ? { request } : {}), signal,
   })
