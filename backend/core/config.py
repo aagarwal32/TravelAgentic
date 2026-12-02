@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     AUTH_LOGIN_IDENTIFIER_LIMIT: PositiveInt = 10
     AUTH_SIGNUP_IP_LIMIT: PositiveInt = 20
     AUTH_GOOGLE_IP_LIMIT: PositiveInt = 60
+    # Email links: requests that send mail (forgot password, resend verification) per IP and
+    # per address, and redemptions (verify, reset) per IP, all per AUTH_RATE_WINDOW_SECONDS
+    AUTH_EMAIL_IP_LIMIT: PositiveInt = 10
+    AUTH_EMAIL_ADDRESS_LIMIT: PositiveInt = 3
+    AUTH_LINK_IP_LIMIT: PositiveInt = 30
     FORWARDED_ALLOW_IPS: str = ""
     EMAIL_BACKEND: Literal["console", "smtp"] = "console"
     EMAIL_FROM: str = "TravelAgentic <no-reply@localhost>"

@@ -47,6 +47,13 @@ export function EmailActionPage({ action }: { action: EmailAction }) {
           <p role="alert">Open the full link from your email, or request a new one below.</p>
         ) : (
           <form className="grid gap-4" onSubmit={submit}>
+            {action === 'verify-email' && (
+              <p className="text-sm text-slate-300">
+                To confirm it’s you, enter the password you chose when you signed up. This way, if someone
+                else signed up with your email, opening this link can’t activate their account. Don’t know
+                the password? Use <a className="text-sky-200 underline" href="/forgot-password">Forgot password</a> to choose your own.
+              </p>
+            )}
             <label className="grid gap-2 text-sm text-slate-200">
               {needsToken ? action === 'verify-email' ? 'Signup password' : 'New password' : 'Email'}
               <input className="rounded-2xl border border-white/15 bg-white/5 px-4 py-3 text-white focus:outline-sky-300"

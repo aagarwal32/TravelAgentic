@@ -12,7 +12,8 @@
   `backend/services/agent/` ([docs/agent.md](docs/agent.md)); HTTP routes in
   `backend/routes/trips.py`. Tests: `cd backend && python -m unittest discover -s tests`.
 - `frontend/`: Vite + React app ([frontend/README.md](frontend/README.md)). Checks:
-  `npm run build && npm run lint`, plus `node src/*.check.ts`.
+  `npm run build && npm run lint && npm test`, and `npm run test:e2e` for the Playwright
+  browser tests (`PLAYWRIGHT_CHANNEL=chrome` uses an installed Chrome).
 - `docs/`: how flights, hotels, data and the agent work.
 
 ## When you find a new problem

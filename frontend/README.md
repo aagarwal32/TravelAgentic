@@ -95,6 +95,12 @@ from the `{"node"}` lines; `api.ts` passes progress events to an `onEvent` callb
 
 ```bash
 npm run build && npm run lint
+npm test                     # every src/**/*.check.ts below (scripts/run-checks.mjs)
+npm run test:e2e             # Playwright browser tests in tests/ (stubbed API; starts its own dev server)
+# Without Playwright's browsers installed, use your Chrome: PLAYWRIGHT_CHANNEL=chrome npm run test:e2e
+# (or install them once: npx playwright install chromium). Output goes to test-results/, which git ignores.
+
+# Or one check at a time:
 node src/mock.check.ts       # walks the mock through a full trip
 node src/editTrip.check.ts   # boarding-pass edits restate the trip correctly
 node src/bookingLinks.check.ts  # Google Flights / Booking.com links

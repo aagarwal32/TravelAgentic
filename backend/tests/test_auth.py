@@ -179,6 +179,33 @@ class AuthTests(unittest.TestCase):
         for route, token in (("verify-email", second), ("reset-password", reset)):
             self.assertEqual(self.client.post("/api/auth/" + route, json={**body, "token": token}).status_code, 400)
 
+    def test_email_requests_are_limited_per_address_and_per_ip(self):
+        self.register_verified()
+        sent = lambda: self.outbox.getvalue().count("Subject: Reset your TravelAgentic password")
+        for _ in range(settings.AUTH_EMAIL_ADDRESS_LIMIT):
+            self.assertEqual(self.client.post("/api/auth/forgot-password", json={"email": USER["email"]}).status_code, 202)
+        self.assertEqual(sent(), settings.AUTH_EMAIL_ADDRESS_LIMIT)
+        over = self.client.post("/api/auth/forgot-password", json={"email": USER["email"]})
+        self.assertEqual(over.status_code, 429)
+        self.assertTrue(int(over.headers["Retry-After"]) > 0)
+        self.assertEqual(sent(), settings.AUTH_EMAIL_ADDRESS_LIMIT)   # no more mail to that inbox
+        # The address limit counts unknown addresses too, so a 429 doesn't reveal accounts
+        for _ in range(settings.AUTH_EMAIL_ADDRESS_LIMIT):
+            self.client.post("/api/auth/forgot-password", json={"email": "nobody@example.org"})
+        self.assertEqual(self.client.post("/api/auth/forgot-password", json={"email": "nobody@example.org"}).status_code, 429)
+        # One IP can't spread requests over many addresses either (shared with resend)
+        codes = [self.client.post("/api/auth/resend-verification", json={"email": f"user{n}@example.org"}).status_code
+                 for n in range(settings.AUTH_EMAIL_IP_LIMIT)]
+        self.assertIn(429, codes)
+
+    def test_link_redemptions_are_limited_per_ip(self):
+        body = {"token": "1." + "x" * 43, "password": "whatever12"}
+        codes = [self.client.post("/api/auth/reset-password", json=body).status_code
+                 for _ in range(settings.AUTH_LINK_IP_LIMIT + 1)]
+        self.assertEqual(codes[:settings.AUTH_LINK_IP_LIMIT], [400] * settings.AUTH_LINK_IP_LIMIT)   # bad links
+        self.assertEqual(codes[-1], 429)
+        self.assertEqual(self.client.post("/api/auth/verify-email", json=body).status_code, 429)   # shared quota
+
     def test_reset_replaces_password_invalidates_session_and_is_single_use(self):
         self.register().raise_for_status()
         self.client.post("/api/auth/verify-email", json={"token": email_token(self.outbox, "verify-email"),

@@ -39,6 +39,16 @@ def ip_quota(action: str, limit: int):
 
 
 login_ip_quota = ip_quota("login-ip", settings.AUTH_LOGIN_IP_LIMIT)
+# Both mail-sending routes share one per-IP quota; link redemptions have their own
+email_ip_quota = ip_quota("email-ip", settings.AUTH_EMAIL_IP_LIMIT)
+link_ip_quota = ip_quota("link-ip", settings.AUTH_LINK_IP_LIMIT)
+
+
+def email_address_quota(limiter: RateLimiter, purpose: str, email: str) -> None:
+    """At most AUTH_EMAIL_ADDRESS_LIMIT emails of one purpose to one address per window, so
+    the server can't be used to flood an inbox. Counted whether or not the account exists,
+    so a 429 says nothing about who has an account; keyed by a hash, not the address."""
+    check_quota(limiter, f"email-{purpose}", sha256(email.encode()).hexdigest(), settings.AUTH_EMAIL_ADDRESS_LIMIT)
 
 
 @router.get("/config")
@@ -179,26 +189,28 @@ def register(
     tasks.add_task(deliver_link, mailer, email, "verify-email", f"{new_user.id}.{secret}")
     return new_user
 
-@router.post("/forgot-password", status_code=202)
+@router.post("/forgot-password", status_code=202, dependencies=[Depends(email_ip_quota)])
 def forgot_password(body: EmailRequest, tasks: BackgroundTasks, mailer: Annotated[Mailer, Depends(get_mailer)],
-                    db: Session = Depends(get_db)) -> dict:
+                    limiter: AuthLimiter, db: Session = Depends(get_db)) -> dict:
+    email_address_quota(limiter, "reset-password", body.email.lower())
     tasks.add_task(request_link, db.get_bind(), body.email.lower(), "reset-password", mailer)
     return {"message": "If this address has a password account, check your email for a reset link."}
 
 
-@router.post("/resend-verification", status_code=202)
+@router.post("/resend-verification", status_code=202, dependencies=[Depends(email_ip_quota)])
 def resend_verification(body: EmailRequest, tasks: BackgroundTasks, mailer: Annotated[Mailer, Depends(get_mailer)],
-                        db: Session = Depends(get_db)) -> dict:
+                        limiter: AuthLimiter, db: Session = Depends(get_db)) -> dict:
+    email_address_quota(limiter, "verify-email", body.email.lower())
     tasks.add_task(request_link, db.get_bind(), body.email.lower(), "verify-email", mailer)
     return {"message": "If this address is awaiting verification, check your email for a new link."}
 
 
-@router.post("/verify-email", status_code=204)
+@router.post("/verify-email", status_code=204, dependencies=[Depends(link_ip_quota)])
 def verify_email(body: EmailLinkRequest, db: Session = Depends(get_db)) -> None:
     consume_link(db, "verify-email", body.token.get_secret_value(), body.password.get_secret_value())
 
 
-@router.post("/reset-password", status_code=204)
+@router.post("/reset-password", status_code=204, dependencies=[Depends(link_ip_quota)])
 def reset_password(body: EmailLinkRequest, db: Session = Depends(get_db)) -> None:
     password = body.password.get_secret_value()
     if not 8 <= len(password) <= 128:

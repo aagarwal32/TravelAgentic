@@ -89,7 +89,10 @@ need no migration.
 
 Bearer and cookie login share limits of 60 attempts per IP and 10 per identifier
 in a rolling 15-minute window. Signup allows 20 per IP and Google sign-in and linking
-share 60 per IP. A blocked request returns 429 with the seconds to wait in
+share 60 per IP. The email-link routes are limited too: forgot-password and
+resend-verification share 10 per IP and send at most 3 emails of each kind per address
+(counted for unknown addresses as well, so a 429 reveals nothing), and verify-email and
+reset-password share 30 per IP. A blocked request returns 429 with the seconds to wait in
 `Retry-After`. Each process keeps its own counters, which reset on restart.
 The [backend environment example](../backend/.env.example) lists the settings.
 See the [server setup](../README.md) for trusted proxy configuration.

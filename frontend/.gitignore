@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Playwright output (regenerated on every run)
+test-results/
+playwright-report/
+blob-report/

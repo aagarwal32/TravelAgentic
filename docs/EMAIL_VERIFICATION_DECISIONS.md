@@ -14,4 +14,4 @@
 
 **Migration.** Stop the old backend, back up the database, and run `python -m scripts.migrate_email_verification` from `backend/` before restarting. The migration verifies existing rows once and keeps new signups pending on subsequent runs. Existing sessions begin at credential version zero. Fresh databases get the schema at startup.
 
-**Throttling.** This branch has no shared authentication rate limiter. Email request endpoints can send repeatedly and should be included in the throttling work tracked in O11.
+**Throttling.** The email routes use the authentication rate limiter (`core/auth_limits.py`, settings in the [backend environment example](../backend/.env.example)). Forgot-password and resend-verification share 10 requests per IP and send at most 3 emails of each kind per address per 15 minutes, so the server can't be used to flood an inbox; the address limit applies whether or not an account exists, and is keyed by a hash of the address. Verify-email and reset-password share 30 attempts per IP. The verify page explains why it asks for the signup password.
