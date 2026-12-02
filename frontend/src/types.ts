@@ -24,6 +24,7 @@ export type Pause =
 export type TripResponse = {
   id: string
   pause: Pause | null // null once planning is done
+  can_go_back?: boolean // paused on a question with an earlier one to return to (POST /trips/{id}/back)
   constraints: Record<string, unknown>
   results: {
     flight_trends?: FlightTrends

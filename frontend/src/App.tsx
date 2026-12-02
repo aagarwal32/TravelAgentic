@@ -1,7 +1,8 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { deleteTrip, listTrips, resumeTrip, SignedOut, watchSessionExpiry, startTrip, type OnEvent, type OnStep, type TripSummary } from './api.ts'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { backTrip, deleteTrip, listTrips, resumeTrip, SignedOut, startTrip, watchSessionExpiry, type OnEvent, type OnStep, type TripSummary } from './api.ts'
 import { getChat, planChat, sendMessage, type ChatMessage } from './chats.ts'
+import { useElement, useFollowBottom } from './follow.ts'
 import { ChatList } from './ChatList.tsx'
 import { Composer, MessageBubble, TypedSuggestion } from './Conversation.tsx'
 import { me, signOut, type User } from './auth.ts'
@@ -32,6 +33,9 @@ const EXAMPLES = [
 ]
 const GREETING = 'Tell me about the trip you have in mind: where you’re starting from, roughly when, and your budget. Or ask me for ideas.'
 const CHAT_LIST_WIDTH = 312 // the floating chats panel and its gap, kept clear on the map (lg screens)
+const COLLAPSED_LIST_WIDTH = 24 // collapsed: just the panel's left margin (the round button overlaps its corner)
+// The sidebar's morph and the chat panel's slide share one duration and easing, so they move together
+const SLIDE = { type: 'tween' as const, duration: 0.5, ease: [0.22, 1, 0.36, 1] as const }
 
 // No CSS filter here: a filter on a parent turns off the glass cards' backdrop blur
 // Agent steps after intake; seeing one means the trip is being planned
@@ -80,6 +84,13 @@ function SessionView({ restore, notice, onEnded }: {
   const [chatMode, setChatMode] = useState(false)
   const [chatList, setChatList] = useState<TripSummary[]>([])
   const [listOpen, setListOpen] = useState(false) // small screens: the chats drawer
+  const showLatest = useRef(false) // scroll the feed to the newest message after the next render
+  // Large screens: the chats sidebar shrinks into a round button while the agent plans, so
+  // the map has room; it stays that way until the user opens it again. A sidebar the user
+  // reopens during a plan isn't collapsed again until the next plan starts.
+  const [listCollapsed, setListCollapsed] = useState(false)
+  const reopenedDuringPlan = useRef(false)
+  const collapseForPlanning = () => { if (!reopenedDuringPlan.current) setListCollapsed(true) }
   const [found, setFound] = useState<{ card: unknown; list: NonNullable<Scene['choices']> }>()
   const [highlight, setHighlight] = useState<string | null>(null)
   const [editing, setEditing] = useState<EditField | null>(null)
@@ -110,6 +121,9 @@ function SessionView({ restore, notice, onEnded }: {
     const live = () => current.current.id === id
     setLoading(true)
     setSearching(isSearch)
+    planRan.current = true // when this run ends in results, show their top
+    reopenedDuringPlan.current = false
+    if (isSearch) collapseForPlanning()
     setSteps([])
     setLiveItems([])
     setShownFlight(null)
@@ -120,11 +134,12 @@ function SessionView({ restore, notice, onEnded }: {
       if (!live()) return
       setLiveItems((items) => [...items, ...expand(event, candidateKeys(items))])
       setSearching(true)
+      collapseForPlanning()
     }
     const onStep: OnStep = (node) => {
       if (!live()) return
       setSteps((done) => [...done, node])
-      if (PLANNING.has(node)) setSearching(true)
+      if (PLANNING.has(node)) { setSearching(true); collapseForPlanning() }
     }
     try {
       const next = await call(onStep, abort.signal, onEvent)
@@ -190,12 +205,14 @@ function SessionView({ restore, notice, onEnded }: {
     if (!user) { setAuthNotice('Log in to chat with the agent.'); go('login'); return }
     setError(null)
     setMessages((list) => [...list, { id: `local-${Date.now()}`, role: 'user', content: text, kind: 'chat', created_at: null }])
+    showLatest.current = true
     setPendingReply('')
     try {
       const { chatId: id, reply } = await sendMessage(chatId, text, delta => setPendingReply(p => (p ?? '') + delta), sessionWork.signal)
       setChatId(id)
       remember(id)
       setMessages((list) => [...list, reply])
+      showLatest.current = true
       refreshList()
     } catch (e) {
       if (e instanceof SignedOut) return
@@ -218,6 +235,7 @@ function SessionView({ restore, notice, onEnded }: {
     if (!opened) { refreshList(); return }
     setChatId(opened.id)
     setMessages(opened.messages)
+    showLatest.current = true
     setChatMode(!opened.trip)
     if (opened.trip) { setTrip(opened.trip); setStep((n) => n + 1) }
     remember(opened.id)
@@ -375,7 +393,7 @@ function SessionView({ restore, notice, onEnded }: {
   }
   const agentScene: Scene = {
     phase: !trip ? 'idle' : searching || replaying ? 'searching' : done ? 'results' : 'intake', live: playback.active ? playback.state : undefined,
-    origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: (done ? 524 : 464) + CHAT_LIST_WIDTH, onChoose,
+    origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: (done ? 524 : 464) + (listCollapsed ? COLLAPSED_LIST_WIDTH : CHAT_LIST_WIDTH), onChoose,
     hotels, hotelFocus, activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
     focusHotel: hotels.find((h) => h.id === pinnedHotel)?.coords, // an open hotel card: fly in close
   }
@@ -389,11 +407,39 @@ function SessionView({ restore, notice, onEnded }: {
   const before = planIndex >= 0 ? messages.slice(0, planIndex + 1) : messages
   const after = planIndex >= 0 ? messages.slice(planIndex + 1) : []
   const chatOpen = !trip || done // the composer shows except while the plan asks or runs
-  const feed = useRef<HTMLElement>(null)
+  const feed = useRef<HTMLElement>(null), tripTop = useRef<HTMLDivElement>(null)
+  const [feedBox, setFeedBox] = useElement<HTMLElement>(), [feedContent, setFeedContent] = useElement<HTMLDivElement>()
+  const feedRef = useCallback((el: HTMLElement | null) => { feed.current = el; setFeedBox(el) }, [setFeedBox])
+  const watching = searching || replaying || (loading && !!editing)
+  // The feed follows what's being added: the agent's progress while it searches, and the
+  // chat (with a streamed reply). Not the results or question cards: there the reader
+  // decides where to look, and an opening hotel card mustn't pull the page down.
+  useFollowBottom(feedBox, feedContent, watching || !trip || pendingReply != null)
+  // A message sent or a chat opened shows the latest message. (Not the reload of the
+  // messages after a plan: that would pull the finished plan down to the bottom.)
   useEffect(() => {
+    if (!showLatest.current) return
+    showLatest.current = false
     if (trip && !done) return // keep the cards and live panel where they are
     feed.current?.scrollTo({ top: feed.current.scrollHeight, behavior: 'smooth' })
-  }, [messages.length, pendingReply, trip, done])
+  }, [messages, trip, done])
+  // A plan that finishes here lands on the top of its results (the boarding pass), not at
+  // the bottom of the page: scrolling to the bottom while the results were still fading in
+  // stopped partway, around the fare chart. Opening a saved chat isn't a plan finishing.
+  const planRan = useRef(false)
+  useEffect(() => {
+    if (!done || !planRan.current) return
+    planRan.current = false
+    const box = feed.current, top = tripTop.current
+    if (!box || !top) return
+    const clear = listCollapsed ? 64 : 12 // below the sidebar button, or the panel's padding
+    const target = box.scrollTop + top.getBoundingClientRect().top - box.getBoundingClientRect().top - clear
+    box.scrollTo({ top: Math.max(0, target), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- when a plan finishes
+  }, [done])
+
+  // Back to the previous question (a wrong city, a wrong date); the answers after it are dropped
+  const goBack = () => { if (trip && !loading) run((_onStep, signal) => backTrip(trip.id, signal)) }
 
   // An edit re-plans this chat from a sentence restating the trip (see editTrip.ts)
   const restart = (next: Record<string, unknown>) => run((onStep, signal, onEvent) => chatId
@@ -429,14 +475,46 @@ function SessionView({ restore, notice, onEnded }: {
         ${day ? 'h-[55vh] from-white/80 via-white/40 to-transparent' : 'h-[70vh] from-[#03040c] via-[#03040c]/85 to-transparent'}
         ${tripShown ? 'opacity-0' : 'opacity-100'}`} />
 
-      <Nav page={page} go={go} user={user} onNewTrip={conversation ? reset : undefined} />
+      <Nav page={page} go={go} user={user} />
 
       {/* The chats: a floating panel on large screens, a drawer on small ones */}
       {onAgent && <>
-        <div className="fixed top-24 bottom-6 left-3 z-20 hidden w-72 lg:block">
-          <ChatList chats={chatList} activeId={chatId} signedIn={!!user} onOpen={openChat} onNew={reset}
-            onDelete={removeChat} onLogin={() => go('login')} />
-        </div>
+        {/* One glass shape: the sidebar morphs into the round button at the chat panel's
+            top-left corner and back (shared layoutId), its contents fading out first and
+            back in after, while the panel slides with the same easing */}
+        <AnimatePresence initial={false}>
+          {listCollapsed ? (
+            <motion.button key="chats-button" layoutId="chats-shell" type="button" transition={SLIDE}
+              onClick={() => { setListCollapsed(false); reopenedDuringPlan.current = true }}
+              aria-label="Show chats" aria-expanded={false} title="Show chats"
+              // A rounded square whose corner radius barely changes as it grows into the
+              // 24px-radius sidebar, so the shape never turns into a pill mid-morph
+              style={{ borderRadius: 14 }}
+              // Inside the chat panel's top-left corner (the panel is at left 24px, top 96px,
+              // with 12px padding), with the panel's own translucent look
+              className={`fixed top-[6.75rem] left-9 z-30 hidden size-10 place-items-center text-slate-100 backdrop-blur-sm
+                transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/40 lg:grid
+                ${day ? 'bg-slate-900/45 ring-1 ring-white/15 hover:bg-slate-900/60' : 'bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65'}`}>
+              {/* A sidebar: a rounded panel with a bar down its left side */}
+              <motion.svg aria-hidden viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8"
+                strokeLinecap="round" strokeLinejoin="round"
+                initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1, transition: { delay: 0.25, duration: 0.2 } }}
+                exit={{ opacity: 0, transition: { duration: 0.08 } }}>
+                <rect x="3.5" y="5" width="17" height="14" rx="3.5" />
+                <path d="M8.5 9.5v5" />
+              </motion.svg>
+            </motion.button>
+          ) : (
+            <motion.div key="chats-panel" layoutId="chats-shell" transition={SLIDE} style={{ borderRadius: 24 }}
+              className="glass fixed top-24 bottom-6 left-3 z-20 hidden w-72 overflow-hidden lg:block">
+              <motion.div className="h-full w-72" initial={{ opacity: 0 }}
+                animate={{ opacity: 1, transition: { delay: 0.22, duration: 0.25 } }} exit={{ opacity: 0, transition: { duration: 0.1 } }}>
+                <ChatList chats={chatList} activeId={chatId} signedIn={!!user} onOpen={openChat} onNew={reset} bare
+                  onDelete={removeChat} onLogin={() => go('login')} onCollapse={() => setListCollapsed(true)} />
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
         <button type="button" onClick={() => setListOpen(true)}
           className="glass fixed top-20 left-3 z-20 rounded-full px-3 py-1.5 text-sm text-slate-200 lg:hidden">☰ Chats</button>
         {listOpen && (
@@ -490,16 +568,18 @@ function SessionView({ restore, notice, onEnded }: {
             {error && <ErrorNote>{error}</ErrorNote>}
           </motion.main>
         ) : (
-          <motion.main key="panel" ref={feed} {...swap}
+          <motion.main key="panel" ref={feedRef} {...swap}
             className={`fixed inset-x-3 bottom-3 z-10 max-h-[62dvh] overflow-y-auto rounded-[28px] p-3 backdrop-blur-sm [scrollbar-width:none]
-              lg:inset-x-auto lg:top-24 lg:bottom-6 lg:left-[19.5rem] lg:max-h-none ${done ? 'lg:w-[524px]' : 'lg:w-[464px]'}
+              lg:inset-x-auto lg:top-24 lg:bottom-6 lg:max-h-none ${done ? 'lg:w-[524px]' : 'lg:w-[464px]'}
+              lg:transition-[left] lg:duration-500 lg:ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none
+              ${listCollapsed ? 'lg:left-6 lg:pt-16' : 'lg:left-[19.5rem]'}
               ${day ? 'bg-slate-900/45 ring-1 ring-white/10' : 'bg-slate-950/45 ring-1 ring-white/5'}`}>
-            <div className="grid grid-cols-[minmax(0,1fr)] gap-4 pb-3">
+            <div ref={setFeedContent} className="grid grid-cols-[minmax(0,1fr)] gap-4 pb-3">
               {/* The conversation up to the plan */}
               {!trip && !messages.length && <MessageBubble message={{ id: 'greeting', role: 'assistant', content: GREETING, kind: 'chat', created_at: null }} />}
               {before.map((m) => <MessageBubble key={m.id} message={m} />)}
               {trip && <>
-              <BoardingPass c={c} flight={flight} onEdit={loading ? undefined : onEdit} />
+              <div ref={tripTop}><BoardingPass c={c} flight={flight} onEdit={loading ? undefined : onEdit} /></div>
               <AnimatePresence mode="wait">
                 {editing && !loading ? (
                   <motion.form key={`edit-${editing}`} {...swap} onSubmit={saveEdit} className="glass grid gap-5 rounded-3xl p-6">
@@ -521,6 +601,7 @@ function SessionView({ restore, notice, onEnded }: {
                 ) : pause?.type === 'required_question' ? (
                   <motion.form key={`q${step}`} {...swap} onSubmit={submit}
                     className={`glass grid gap-5 rounded-3xl p-6 transition ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
+                    {trip.can_go_back && <BackButton onClick={goBack} disabled={loading} />}
                     {pause.error && <ErrorNote>{pause.error}</ErrorNote>}
                     <QuestionCard card={pause.card} onChange={(a) => setAnswer(pause.card.field, a)}
                       onPick={(a) => !loading && run((onStep, signal, onEvent) => resumeTrip(trip.id, a, onStep, signal, onEvent))} onHighlight={onHighlight} />
@@ -530,6 +611,7 @@ function SessionView({ restore, notice, onEnded }: {
                   </motion.form>
                 ) : pause?.type === 'optional_cards' ? (
                   <motion.form key={`o${step}`} {...swap} onSubmit={submit} className="glass grid gap-6 rounded-3xl p-6">
+                    {trip.can_go_back && <BackButton onClick={goBack} disabled={loading} />}
                     <div>
                       <p className="text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Optional</p>
                       <h2 className="text-2xl font-semibold tracking-tight text-white">Anything else?</h2>
@@ -565,6 +647,20 @@ function SessionView({ restore, notice, onEnded }: {
         )}
       </AnimatePresence>
     </div>
+  )
+}
+
+// Back to the previous question, at the top of a question card
+function BackButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  return (
+    <button type="button" onClick={onClick} disabled={disabled}
+      className="-mt-2 -mb-3 -ml-2 flex items-center gap-1 justify-self-start rounded-full py-1 pr-3 pl-2 text-xs font-medium text-slate-300 transition
+        hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50 disabled:opacity-50">
+      <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12.5 5 7.5 10l5 5" />
+      </svg>
+      Back
+    </button>
   )
 }
 

@@ -2,8 +2,8 @@ import type { User } from './auth.ts'
 import type { Page } from './router.ts'
 
 // The floating navigation bar: the logo and pages on the left, the account on the right
-export function Nav({ page, go, user, onNewTrip }: {
-  page: Page; go: (page: Page) => void; user: User | null | undefined; onNewTrip?: () => void
+export function Nav({ page, go, user }: {
+  page: Page; go: (page: Page) => void; user: User | null | undefined
 }) {
   const tab = (target: Page, label: string) => (
     <button type="button" onClick={() => go(target)} aria-current={page === target ? 'page' : undefined}
@@ -26,12 +26,6 @@ export function Nav({ page, go, user, onNewTrip }: {
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        {page === 'agent' && onNewTrip && (
-          <button type="button" onClick={onNewTrip}
-            className="rounded-full px-3.5 py-1.5 text-sm text-slate-300 transition hover:bg-white/10 hover:text-white">
-            New trip
-          </button>
-        )}
         {user === undefined ? null : user ? (
           <button type="button" onClick={() => go('account')} aria-current={page === 'account' ? 'page' : undefined}
             className="flex items-center gap-2 rounded-full border border-white/15 py-1 pr-3.5 pl-1 text-sm font-medium text-slate-100 transition

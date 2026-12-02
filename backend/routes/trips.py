@@ -80,14 +80,51 @@ def _config(thread_id: str) -> dict:
     return {"configurable": {"thread_id": thread_id}}
 
 
+def _question(snapshot) -> tuple | None:
+    """Which question a paused checkpoint asks: its type, field and wording. The same key
+    means the same question, whether re-asked after an answer it couldn't use (with an
+    error) or copied by a replay (_previous_question). "Where to?" and "Which Springfield?"
+    share a field but not their wording, so they stay separate steps."""
+    if not snapshot.interrupts:
+        return None
+    pause = snapshot.interrupts[0].value
+    card = pause.get("card") or {}
+    return pause.get("type"), card.get("field"), card.get("text")
+
+
+def _previous_question(snapshot):
+    """The checkpoint where the question before this one was first asked, or None.
+
+    Walks this trip's own lineage (parent by parent), not the thread's whole history: going
+    back forks the thread, so the history also holds the branch that was abandoned. In a run
+    of checkpoints asking the same question, the oldest is the one asked without an error."""
+    current = _question(snapshot)
+    if current is None:
+        return None
+    found = None
+    while snapshot.parent_config:
+        snapshot = graph.get_state(snapshot.parent_config)
+        asks = _question(snapshot)
+        if found is None:
+            if asks is not None and asks != current:
+                found = snapshot
+        elif asks == _question(found):
+            found = snapshot
+        elif asks is not None:
+            break
+    return found
+
+
 def _trip(thread_id: str) -> dict:
-    """What the frontend reads: the pause (or None when done), constraints and results."""
+    """What the frontend reads: the pause (or None when done), constraints and results, and
+    whether Back can return to an earlier question."""
     snapshot = graph.get_state(_config(thread_id))
     values = snapshot.values
     messages = values.get("messages") or []
     return {
         "id": thread_id.removeprefix("chat-"),
         "pause": snapshot.interrupts[0].value if snapshot.interrupts else None,
+        "can_go_back": _previous_question(snapshot) is not None,
         "constraints": values.get("constraints", {}),
         "results": {key: values[key] for key in PLANNING_RESULTS.values() if key in values},
         "message": None if snapshot.interrupts or not messages else messages[-1].content,
@@ -278,6 +315,36 @@ def get_trip(trip_id: int, user: CurrentUser, db: Session = Depends(get_db)) -> 
 def delete_trip(trip_id: int, user: CurrentUser, db: Session = Depends(get_db)) -> Response:
     _forget(db, [_owned(db, user, trip_id)])
     return Response(status_code=204)
+
+
+@router.post("/{trip_id}/back")
+def back_trip(trip_id: int, user: CurrentUser, db: Session = Depends(get_db)) -> dict:
+    """Return a trip that's asking a question to the question before it.
+
+    Replays the graph from the checkpoint where that question was asked: the question node
+    runs again and pauses with the same card, as the trip's newest state, so answering
+    continues from there and the later answers are dropped. The question nodes only read
+    state before they pause (clarify, ask_optional), so this makes no AI or search calls."""
+    chat = _owned(db, user, trip_id)
+    thread = _thread(chat.id)
+    with _busy_lock:
+        if thread in _busy:
+            raise HTTPException(409, "This trip is still working on your last answer. Wait for it to finish.")
+        _busy.add(thread)
+    try:
+        snapshot = graph.get_state(_config(thread))
+        if not snapshot.values:
+            raise HTTPException(404, "Trip not found. Start over.")
+        previous = _previous_question(snapshot)
+        if previous is None:
+            raise HTTPException(409, "There's no earlier question to go back to.")
+        graph.invoke(None, previous.config)
+    finally:
+        with _busy_lock:
+            _busy.discard(thread)
+    chat.updated_at = func.now()
+    db.commit()
+    return _trip(thread)
 
 
 @router.post("/{trip_id}/resume")

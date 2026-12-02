@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useRef } from 'react'
+import { useElement, useFollowBottom } from '../follow.ts'
 import type { Playback } from './usePlayback.ts'
 
 const STEPS = [
@@ -14,8 +14,9 @@ export function LivePanel({ playback, fly, city }: { playback: Playback; fly: bo
   const { state, finished, waiting, speed } = playback
   const steps = STEPS.filter((s) => fly || !s.fly)
   const at = steps.findIndex((s) => s.node === state.node)
-  const log = useRef<HTMLOListElement>(null)
-  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'smooth' }) }, [state.comments.length])
+  // The comments box follows the newest comment (and the "Still working" line)
+  const [log, setLog] = useElement<HTMLDivElement>(), [lines, setLines] = useElement<HTMLOListElement>()
+  useFollowBottom(log, lines, true)
 
   return (
     <div className="glass grid gap-4 rounded-3xl p-6" role="status" aria-live="polite">
@@ -49,7 +50,8 @@ export function LivePanel({ playback, fly, city }: { playback: Playback; fly: bo
       {(state.comments.length > 0 || waiting) && (
         <div className="grid gap-2 border-t border-white/10 pt-4">
           <p className="text-[10px] font-semibold tracking-[0.25em] text-slate-400 uppercase">What I decided</p>
-          <ol ref={log} className="grid max-h-56 gap-2 overflow-y-auto text-sm [scrollbar-width:thin]">
+          <div ref={setLog} className="max-h-56 overflow-y-auto [scrollbar-width:thin]">
+          <ol ref={setLines} className="grid gap-2 text-sm">
             <AnimatePresence initial={false}>
               {state.comments.map((c, i) => (
                 <motion.li key={c.id} layout initial={{ opacity: 0, y: 8 }}
@@ -62,6 +64,7 @@ export function LivePanel({ playback, fly, city }: { playback: Playback; fly: bo
             </AnimatePresence>
             {waiting && <li className="flex gap-2 text-slate-500"><span className="w-3 animate-pulse text-center">…</span>Still working</li>}
           </ol>
+          </div>
         </div>
       )}
       <div className="flex items-center gap-2">

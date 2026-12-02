@@ -13,7 +13,11 @@ npm run dev        # http://localhost:5173
 
 Each trip is a chat with the agent. The floating **Chats** panel on the left
 (`ChatList.tsx`; a drawer on small screens) lists them with search, a filter (All,
-Planned, Chatting) and **New chat**. A new chat opens on the query box, whose example
+Planned, Chatting) and **+ New** (starts a new chat; the nav has no separate "New trip").
+On large screens it shrinks into a sidebar button inside the chat panel's top-left corner
+when the agent starts planning (the panel slides left, giving the map room), and grows
+back out of the button when clicked; its **‹** button collapses it any time. It isn't
+collapsed again in the same plan after you reopen it. A new chat opens on the query box, whose example
 trips are typed out letter by letter (green fading to grey, one line each;
 `TypedSuggestion` in `Conversation.tsx`):
 
@@ -76,8 +80,9 @@ Restart `npm run dev` after changing it. In dev, Vite proxies `/api` to
 |---|---|
 | `POST /api/trips` | `{ "text": "..." }` |
 | `POST /api/trips/{id}/resume` | `{ "resume": { "value": ... } \| { "text": "..." } \| { "answers": {...} } }` |
+| `POST /api/trips/{id}/back` | none: back to the previous question (the **Back** button on question cards, shown when `can_go_back`) |
 
-Both return `{ id, pause, constraints, results, message }`; see `src/types.ts`. The app
+They return `{ id, pause, can_go_back, constraints, results, message }`; see `src/types.ts`. The app
 calls them with `?stream=true`, which sends progress events (`{"seq", "type", "node",
 ...}`: airports, each flight search, the hotel center and radius rings; see
 [docs/agent.md](../docs/agent.md#live-progress-events)) while a step works, `{"node": ...}`
@@ -85,7 +90,7 @@ lines as each agent step finishes, `{"type": "ping"}` every 15 s while a slow st
 then `{"trip": ...}` or `{"error": ..., "status": ...}`. The search panel ticks off steps
 from the `{"node"}` lines; `api.ts` passes progress events to an `onEvent` callback.
 
-- Closing the stream (the app aborts it on "New trip") stops the run after its current
+- Closing the stream (the app aborts it on "+ New") stops the run after its current
   step, so an abandoned trip doesn't keep making Duffel or LiteAPI calls.
 - A second request for a trip that is still running gets `409`.
 - Errors show the AI's or the location data's own short message; anything else is

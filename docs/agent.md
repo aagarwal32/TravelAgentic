@@ -198,6 +198,7 @@ that user's trips; another user's trip id is a 404.
 |---|---|
 | `POST /api/trips {text}` | Starts a trip: a `chats` row (title = the text) and the graph thread `chat-<id>` (`start_state(text, model)`) |
 | `POST /api/trips/{id}/resume {resume}` | Answers the card it paused on (`Command(resume=answer)`) |
+| `POST /api/trips/{id}/back` | Back to the question before the current one: replays the graph from the checkpoint where it was first asked (found by walking this trip's checkpoint parents, skipping the same card re-asked), so the later answers are dropped. No AI or search calls; 409 when there's no earlier question. Trips report `can_go_back` |
 | `GET /api/trips` | The user's trips, newest first: id, title, destination, status (`asking`, `planning`, `stopped`, `done`) |
 | `GET /api/trips/{id}` | A saved trip, as the two routes above return it (the frontend reopens it after a refresh) |
 | `DELETE /api/trips/{id}` | Deletes the trip and its saved graph state |

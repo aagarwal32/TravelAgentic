@@ -25,10 +25,12 @@ function when(iso: string | null): string {
 }
 
 // The floating list of chats: search, filter, open, delete, and start a new one
-export function ChatList({ chats, activeId, signedIn, onOpen, onNew, onDelete, onLogin, onClose }: {
+export function ChatList({ chats, activeId, signedIn, onOpen, onNew, onDelete, onLogin, onClose, onCollapse, bare }: {
   chats: TripSummary[]; activeId: string | null; signedIn: boolean
   onOpen: (id: string) => void; onNew: () => void; onDelete: (id: string) => void; onLogin: () => void
   onClose?: () => void // small screens: the list is a drawer
+  onCollapse?: () => void // large screens: shrink the list into its round button
+  bare?: boolean // the parent draws the glass panel (it animates the panel's shape)
 }) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
@@ -39,14 +41,26 @@ export function ChatList({ chats, activeId, signedIn, onOpen, onNew, onDelete, o
   }, [chats, query, filter])
 
   return (
-    <aside aria-label="Chats" className="glass flex h-full min-h-0 flex-col gap-3 rounded-3xl p-3">
+    <aside aria-label="Chats" className={`flex h-full min-h-0 flex-col gap-3 p-3 ${bare ? '' : 'glass rounded-3xl'}`}>
       <div className="flex items-center justify-between gap-2 px-1">
         <h2 className="text-sm font-semibold text-white">Chats</h2>
         <div className="flex items-center gap-1">
-          <button type="button" onClick={onNew}
-            className="rounded-full bg-emerald-400 px-3 py-1 text-xs font-semibold text-slate-950 transition hover:bg-emerald-300
-              focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/40">
-            + New chat
+          {onCollapse && (
+            <button type="button" onClick={onCollapse} aria-label="Collapse chats" title="Collapse chats"
+              className="grid size-7 place-items-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-white
+                focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/50">
+              <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12.5 5 7.5 10l5 5" />
+              </svg>
+            </button>
+          )}
+          <button type="button" onClick={onNew} aria-label="New chat"
+            className="flex items-center gap-1 rounded-full bg-emerald-400 py-1 pr-3 pl-2 text-xs font-semibold text-slate-950 transition
+              hover:bg-emerald-300 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/40">
+            <svg aria-hidden viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <path d="M8 3v10M3 8h10" />
+            </svg>
+            New
           </button>
           {onClose && (
             <button type="button" onClick={onClose} aria-label="Close chats"

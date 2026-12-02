@@ -97,6 +97,17 @@ export const startTrip = (text: string, onStep?: OnStep, signal?: AbortSignal, o
 export const resumeTrip = (id: string, resume: unknown, onStep?: OnStep, signal?: AbortSignal, onEvent?: OnEvent) =>
   useMock ? mock.resumeTrip(id, resume, onStep, onEvent) : post(`/trips/${encodeURIComponent(id)}/resume`, { resume }, onStep, signal, onEvent)
 
+// Back to the question before the one the trip is asking; later answers are dropped
+export async function backTrip(id: string, signal?: AbortSignal): Promise<TripResponse> {
+  if (useMock) return mock.backTrip(id)
+  const res = await fetchPrivate(`/api/trips/${encodeURIComponent(id)}/back`, { method: 'POST', signal })
+  if (!res.ok) {
+    const detail = await res.json().then((d) => d.detail, () => null)
+    throw new Error(typeof detail === 'string' ? detail : `Request failed (${res.status})`)
+  }
+  return res.json()
+}
+
 // A saved trip, as the routes above return it (reopened after a page refresh), or null when
 // it no longer exists (deleted, or another account's)
 export async function getTrip(id: string): Promise<TripResponse | null> {

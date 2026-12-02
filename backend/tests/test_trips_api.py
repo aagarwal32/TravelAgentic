@@ -68,7 +68,8 @@ def fake_graph_with(checkpointer):
     return b.compile(checkpointer=checkpointer)
 
 
-class TripRouteTests(unittest.TestCase):
+class RouteTestCase(unittest.TestCase):
+    """Signed-in requests against the stand-in graph and a fresh database."""
     def setUp(self):
         patcher = patch.object(trips, "graph", fake_graph())
         patcher.start()
@@ -106,10 +107,13 @@ class TripRouteTests(unittest.TestCase):
     def start(self, text="Chicago to Austin"):
         return self.client.post("/api/trips", json={"text": text}).json()
 
+
+class TripRouteTests(RouteTestCase):
     def test_trips_need_a_signed_in_user(self):
         app.dependency_overrides.pop(get_current_user)
         for method, path in (("post", "/api/trips"), ("get", "/api/trips"), ("get", "/api/trips/1"),
-                             ("delete", "/api/trips/1"), ("post", "/api/trips/1/resume")):
+                             ("delete", "/api/trips/1"), ("post", "/api/trips/1/resume"),
+                             ("post", "/api/trips/1/back")):
             with self.subTest(path=path):
                 r = getattr(self.client, method)(path, **({"json": {"text": "x", "resume": {}}} if method == "post" else {}))
                 self.assertEqual(r.status_code, 401)
@@ -276,6 +280,135 @@ class CheckpointTests(unittest.TestCase):
     def test_in_memory_database_keeps_trips_in_memory(self):
         with patch.object(trips.settings, "DATABASE_URL", "sqlite://"):
             self.assertIsInstance(trips._checkpointer(), InMemorySaver)
+
+
+# A stand-in with several questions, shaped like clarify and extract: one node asks for the
+# first missing field (pausing again with an error when the answer can't be used), and a
+# typed "Springfield" gets a "Which Springfield?" card for the same field.
+MODE = {"field": "mode", "text": "Fly or drive?", "input": "choice", "options": [{"value": "fly"}, {"value": "drive"}]}
+WHERE = {"field": "destination", "text": "Where to?", "input": "text"}
+WHICH = {"field": "destination", "text": "Which Springfield?", "input": "choice",
+         "options": [{"value": "Springfield, IL"}, {"value": "Springfield, MO"}]}
+
+
+class Questions(TypedDict, total=False):
+    constraints: dict
+    error: str | None
+    hotel_options: dict
+
+
+def next_card(c: dict) -> dict | None:
+    if "mode" not in c:
+        return MODE
+    if "destination" not in c:
+        return WHERE
+    if c["destination"] == "Springfield":
+        return WHICH
+    return None
+
+
+def question(state: Questions) -> dict:
+    c = dict(state.get("constraints") or {})
+    card = next_card(c)
+    answer = interrupt({"type": "required_question", "card": card, "error": state.get("error")})
+    value = (answer.get("value") or answer.get("text") or "").strip()
+    if not value:
+        return {"error": "Sorry, I couldn't understand that."}
+    c[card["field"]] = value
+    return {"constraints": c, "error": None}
+
+
+def questions_graph(checkpointer=None):
+    b = StateGraph(Questions)
+    b.add_node("question", question)
+    b.add_node("plan", lambda state: {"hotel_options": {"status": "ok"}})
+    b.add_edge(START, "question")
+    b.add_conditional_edges("question", lambda s: "question" if next_card(s.get("constraints") or {}) else "plan",
+                            ["question", "plan"])
+    b.add_edge("plan", END)
+    return b.compile(checkpointer=checkpointer or InMemorySaver())
+
+
+class BackTests(RouteTestCase):
+    """POST /api/trips/{id}/back: return to the question before the current one."""
+    def setUp(self):
+        super().setUp()
+        patcher = patch.object(trips, "graph", questions_graph())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def answer(self, trip, value):
+        return self.client.post(f"/api/trips/{trip['id']}/resume", json={"resume": {"value": value}}).json()
+
+    def back(self, trip):
+        return self.client.post(f"/api/trips/{trip['id']}/back")
+
+    @staticmethod
+    def card(trip):
+        return trip["pause"]["card"]["text"]
+
+    def test_back_returns_to_the_last_question_and_forgets_its_answer(self):
+        trip = self.start()
+        self.assertEqual(self.card(trip), "Fly or drive?")
+        self.assertFalse(trip["can_go_back"])
+        self.assertEqual(self.back(trip).status_code, 409)   # nothing before the first question
+
+        trip = self.answer(trip, "fly")
+        self.assertEqual((self.card(trip), trip["can_go_back"]), ("Where to?", True))
+        r = self.back(trip)
+        self.assertEqual(r.status_code, 200)
+        trip = r.json()
+        self.assertEqual((self.card(trip), trip["can_go_back"], trip["constraints"]), ("Fly or drive?", False, {}))
+        # Reopening shows the same question; answering continues from it
+        self.assertEqual(self.client.get(f"/api/trips/{trip['id']}").json(), trip)
+        trip = self.answer(trip, "drive")
+        self.assertEqual((self.card(trip), trip["constraints"]), ("Where to?", {"mode": "drive"}))
+
+    def test_a_follow_up_card_goes_back_to_the_question_it_followed(self):
+        trip = self.answer(self.answer(self.start(), "fly"), "Springfield")
+        self.assertEqual(self.card(trip), "Which Springfield?")
+        trip = self.back(trip).json()   # the wrong city: back to "Where to?", not to fly or drive
+        self.assertEqual((self.card(trip), trip["constraints"]), ("Where to?", {"mode": "fly"}))
+        trip = self.answer(trip, "Austin")
+        self.assertIsNone(trip["pause"])
+        self.assertEqual(trip["constraints"], {"mode": "fly", "destination": "Austin"})
+
+    def test_back_skips_a_question_asked_again_after_a_bad_answer(self):
+        trip = self.answer(self.answer(self.start(), "fly"), "  ")
+        self.assertEqual((self.card(trip), trip["pause"]["error"]), ("Where to?", "Sorry, I couldn't understand that."))
+        trip = self.back(trip).json()
+        self.assertEqual((self.card(trip), trip["pause"]["error"]), ("Fly or drive?", None))
+
+    def test_back_follows_this_trip_not_the_branch_it_left(self):
+        # fly → Where to? → back → drive → Where to? → back: fly or drive again, then nothing
+        trip = self.answer(self.back(self.answer(self.start(), "fly")).json(), "drive")
+        trip = self.back(trip).json()
+        self.assertEqual((self.card(trip), trip["can_go_back"]), ("Fly or drive?", False))
+        self.assertEqual(self.back(trip).status_code, 409)
+
+    def test_back_needs_a_question_an_owner_and_an_idle_trip(self):
+        trip = self.answer(self.answer(self.start(), "fly"), "Austin")
+        self.assertIsNone(trip["pause"])
+        self.assertEqual(self.back(trip).status_code, 409)   # planned: change the trip instead
+        trip = self.answer(self.start(), "fly")
+        self.signed_in = 2
+        self.assertEqual(self.back(trip).status_code, 404)
+        self.signed_in = 1
+        trips._busy.add(trips._thread(int(trip["id"])))
+        self.addCleanup(trips._busy.clear)
+        self.assertEqual(self.back(trip).status_code, 409)
+        self.assertEqual(self.card(self.client.get(f"/api/trips/{trip['id']}").json()), "Where to?")
+
+    def test_back_works_on_the_sqlite_checkpoints_the_app_uses(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(trips.settings, "DATABASE_URL", f"sqlite:///{os.path.join(tmp, 'app.db')}"):
+            saver = trips._checkpointer()
+            self.addCleanup(saver.conn.close)
+            with patch.object(trips, "graph", questions_graph(saver)):
+                trip = self.back(self.answer(self.answer(self.start(), "fly"), "Springfield")).json()
+                self.assertEqual((self.card(trip), trip["constraints"]), ("Where to?", {"mode": "fly"}))
+                trip = self.back(trip).json()
+                self.assertEqual((self.card(trip), trip["can_go_back"]), ("Fly or drive?", False))
 
 
 if __name__ == "__main__":

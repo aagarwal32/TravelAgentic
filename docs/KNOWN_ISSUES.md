@@ -71,6 +71,43 @@ names that satisfy the length limits.
 
 ## Fixed
 
+### F30. No way to go back a step during planning (UI feedback 5)
+
+A wrong answer (a wrong city, say) couldn't be undone; the user had to start over.
+Question cards now have **Back** (`App.tsx`), calling `POST /api/trips/{id}/back`
+(`routes/trips.py`). It replays the graph from the checkpoint where the previous question
+was asked, so answering continues from there. Two things look odd but are needed:
+- `_previous_question` walks the current checkpoint's parents, not
+  `get_state_history`: a replay forks the thread, and the history also lists the
+  abandoned branch.
+- Questions are told apart by type, field and card text (`_question`). That skips the
+  same card re-asked after a bad answer and the replay's own copy, but keeps "Where to?"
+  and "Which Springfield?" separate.
+
+Replaying re-runs `clarify` or `ask_optional`, which only read state before they pause, so
+going back makes no AI or search calls. Keep it that way if those nodes change. The mock
+(`src/mock.ts`) does the same from a history of snapshots.
+
+### F29. The chat panel didn't follow the agent, and finished plans landed mid-page (UI feedback 1–2)
+
+While the agent searched, its newest comments ended up below the visible part of the chat
+panel. The panel's auto-scroll (`App.tsx`) only ran for chat messages, and nothing
+followed the live panel as it grew. `src/follow.ts` (`useFollowBottom`) now keeps both the
+panel and the comments box (`live/LivePanel.tsx`) at their bottom while content grows (a
+ResizeObserver on the content). Scrolling up with the wheel, a touch drag or a key stops
+it; reaching the bottom again resumes it. It takes elements through callback refs, not
+refs: the panel's `<main>` mounts after following switches on (the start screen comes
+first), so a plain ref left it watching nothing. Don't decide "the reader scrolled up"
+from the scroll position: content shrinking as cards swap moves it up too, and that
+switched following off.
+
+When a plan finished, the page jumped to the bottom while the results were still fading
+in, so it stopped around the fare chart. Now a plan that finishes in this tab scrolls to
+the boarding pass, and only sending a message or opening a chat scrolls to the newest
+message, not the reload of messages after a plan. The large-screen chats sidebar also
+collapses while planning (UI feedback 1). `tests/scroll.spec.ts` and
+`tests/sidebar.spec.ts` cover these.
+
 ### F26. Request validation echoed submitted values (formerly part of O9)
 
 FastAPI's default 422 response could include a password on its own or inside the
@@ -197,7 +234,7 @@ saved before it existed.
 - A `{"type": "ping"}` line every 15 s while a step runs keeps proxies from closing
   the stream during long Duffel calls.
 - Closing the stream stops the run after its current step; the frontend aborts the
-  request on "New trip" or the logo, and ignores replies from an older run (the old trip
+  request on "+ New" or the logo, and ignores replies from an older run (the old trip
   used to pop back).
 - A second request for a trip that is still running gets 409.
 

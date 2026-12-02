@@ -27,7 +27,13 @@ const QUESTIONS: Record<string, Omit<Card, 'field'>> = {
   hotel_preferences: { text: 'Anything you want in a hotel?', input: 'text' },
 }
 
-type Trip = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null }
+// `history`: the trip before each answer, and which question it was asking then (for Back)
+type Snapshot = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null; asked: string | null }
+type Trip = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null; history: Snapshot[] }
+
+// Which question a pause asks, as the backend tells them apart (routes/trips.py _question):
+// the same card re-asked after a bad answer is the same question
+const asking = (p: Pause | null) => !p ? null : p.type === 'optional_cards' ? 'optional' : `${p.card.field}|${p.card.text}`
 const trips = new Map<string, Trip>()
 
 const card = (field: string, c: Record<string, unknown>): Card => {
@@ -88,7 +94,8 @@ function respond(id: string): TripResponse {
   else if (!t.optionalAsked) pause = { type: 'optional_cards', cards: ['max_connections', 'activities', 'hotel_preferences', 'trip_nights']
     .filter((f) => t.c[f] == null && !(f === 'max_connections' && t.c.mode === 'drive')
       && !(f === 'trip_nights' && t.c.trip_type !== 'one_way')).map((f) => card(f, t.c)) }
-  return { id, pause, constraints: { ...t.c }, results: pause ? {} : results(t.c),
+  const now = asking(pause)
+  return { id, pause, can_go_back: !!now && t.history.some((h) => h.asked !== now), constraints: { ...t.c }, results: pause ? {} : results(t.c),
     message: pause ? null : 'Your trip details are ready for planning.' }
 }
 
@@ -97,7 +104,7 @@ const wait = () => new Promise((r) => setTimeout(r, 400))
 export async function startTrip(_text: string): Promise<TripResponse> {
   await wait()
   const id = crypto.randomUUID()
-  trips.set(id, { c: {}, optionalAsked: false, error: null })
+  trips.set(id, { c: {}, optionalAsked: false, error: null, history: [] })
   return respond(id)
 }
 
@@ -107,6 +114,7 @@ export async function resumeTrip(id: string, resume: unknown, onStep?: (node: st
   const t = trips.get(id)
   if (!t) throw new Error('Trip not found. Start over.')
   const before = respond(id).pause
+  t.history.push({ c: structuredClone(t.c), optionalAsked: t.optionalAsked, error: t.error, asked: asking(before) })
   t.error = null
   if (before?.type === 'required_question') {
     const a = resume as Answer
@@ -127,6 +135,21 @@ export async function resumeTrip(id: string, resume: unknown, onStep?: (node: st
       onStep?.(step)
     }
   }
+  return respond(id)
+}
+
+// Like POST /trips/{id}/back: the trip as it was when the previous question was first asked
+export async function backTrip(id: string): Promise<TripResponse> {
+  await wait()
+  const t = trips.get(id)
+  if (!t) throw new Error('Trip not found. Start over.')
+  const now = asking(respond(id).pause)
+  let i = t.history.length - 1
+  while (i >= 0 && t.history[i].asked === now) i--
+  if (!now || i < 0) throw new Error("There's no earlier question to go back to.")
+  while (i > 0 && t.history[i - 1].asked === t.history[i].asked) i--
+  const { c, optionalAsked, error } = t.history[i]
+  Object.assign(t, { c, optionalAsked, error, history: t.history.slice(0, i) })
   return respond(id)
 }
 

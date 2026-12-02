@@ -1,6 +1,6 @@
 // Self-check for the mock backend's card flow. Run: node src/mock.check.ts
 import assert from 'node:assert/strict'
-import { resumeTrip, startTrip } from './mock.ts'
+import { backTrip, resumeTrip, startTrip } from './mock.ts'
 import { recommendedOffer } from './types.ts'
 
 const field = (r: Awaited<ReturnType<typeof startTrip>>) =>
@@ -51,4 +51,21 @@ for (const [, answer] of [...steps.slice(0, 4), ['trip_type', { value: 'one_way'
   one = await resumeTrip(one.id, answer)
 assert.ok(one.pause?.type === 'optional_cards')
 assert.ok(one.pause.cards.some((c) => c.field === 'trip_nights'))
+
+// Back returns to the previous question and drops its answer, like POST /trips/{id}/back
+let b = await startTrip('anything')
+assert.equal(b.can_go_back, false)
+await assert.rejects(backTrip(b.id))
+b = await resumeTrip(b.id, { text: 'Chicago' })
+b = await resumeTrip(b.id, { text: 'Greenville' })
+assert.equal(field(b), 'destination_place') // "Which Greenville?"
+b = await backTrip(b.id) // the wrong city: back to the destination, Chicago kept
+assert.equal(field(b), 'destination')
+assert.deepEqual([b.constraints.origin, b.constraints.destination], ['Chicago', undefined])
+b = await resumeTrip(b.id, { value: 'Austin' }) // a bad answer re-asks the same card...
+assert.equal(field(b), 'destination')
+b = await backTrip(b.id) // ...which Back skips
+assert.equal(field(b), 'origin')
+assert.equal(b.can_go_back, false)
+
 console.log('mock flow ok')
