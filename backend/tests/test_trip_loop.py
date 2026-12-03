@@ -282,14 +282,37 @@ class TripLoopTests(unittest.TestCase):
         stack = self.start({**COMPLETE, 'mode': 'drive'})
         self.assertEqual([c['field'] for c in stack['cards']], ['activities', 'hotel_preferences'])
 
+    def test_a_drive_asks_its_nights_not_one_way_or_round_trip(self):
+        drive = {k: v for k, v in COMPLETE.items() if k not in ('trip_type', 'return_date')}
+        drive['mode'] = 'drive'
+        self.assertEqual(date_missing(TripConstraints(**drive)), ['trip_nights'])   # even with an exact departure
+        self.assertEqual(date_missing(TripConstraints(**{**drive, 'trip_nights': 2})), [])
+        self.assertEqual(date_missing(TripConstraints(**{**drive, 'return_date': '2099-01-05'})), [])   # a return given is enough
+        no_mode = {k: v for k, v in drive.items() if k != 'mode'}
+        self.assertEqual(date_missing(TripConstraints(**no_mode)), ['mode', 'trip_type'])   # asked once it's a flight
+        # Card order: everything else, then the nights as a number box
+        seen = []
+        pause = self.start({'origin': 'Chicago', 'destination': 'Nashville'})
+        answers = {'mode': {'value': 'drive'}, 'budget': {'value': 1000}, 'travelers': {'value': 1},
+                   'depart_date': {'value': '2099-12-03'}, 'trip_nights': {'value': 2}}
+        while pause and pause['type'] == 'required_question':
+            seen.append(pause['card']['field'])
+            if pause['card']['field'] == 'trip_nights':
+                self.assertEqual(pause['card']['input'], 'number')
+            pause = self.answer(answers[pause['card']['field']])
+        self.assertEqual(seen, ['mode', 'budget', 'travelers', 'depart_date', 'trip_nights'])
+        self.assertEqual(self.constraints()['trip_nights'], 2)
+        self.assertIsNone(self.constraints()['trip_type'])
+        # ...and no optional nights card on top
+        self.assertNotIn('trip_nights', [c['field'] for c in pause['cards']])
+
     def test_no_rental_car_or_driver_age_card(self):
         self.assertNotIn('needs_car', QUESTIONS)
         self.assertNotIn('driver_age', QUESTIONS)
         seen = []
         pause = self.start({'origin': 'Chicago', 'destination': 'Nashville'})
-        answers = {'mode': {'value': 'drive'}, 'trip_type': {'value': 'round_trip'},
-                   'budget': {'value': 800}, 'travelers': {'value': 4},
-                   'depart_date': {'value': '2099-11-20'}, 'return_date': {'value': '2099-11-23'}}
+        answers = {'mode': {'value': 'drive'}, 'budget': {'value': 800}, 'travelers': {'value': 4},
+                   'depart_date': {'value': '2099-11-20'}, 'trip_nights': {'value': 3}}
         while pause:
             cards = [pause['card']] if pause['type'] == 'required_question' else pause['cards']
             seen += [c['field'] for c in cards]

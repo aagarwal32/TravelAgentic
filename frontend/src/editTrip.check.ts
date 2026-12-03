@@ -28,4 +28,10 @@ assert.equal(editCard('return', oneWay).input, 'number')
 const staying = applyEdit(oneWay, 'return', { value: 3 })
 assert.equal(staying.trip_nights, 3)
 assert.match(describeTrip({ ...staying, return_date: '2027-03-08' }), /one-way, leaving 2027-03-05, for 3 nights,/)
+// A drive is never one-way or round trip: its stay is nights, whatever trip_type it carries
+const drive = { ...c, mode: 'drive', trip_type: null, max_connections: null, return_date: '2027-03-07', trip_nights: 2 }
+assert.equal(editCard('return', drive).input, 'number')
+assert.equal(applyEdit(drive, 'return', { value: 5 }).trip_nights, 5)
+assert.equal(describeTrip({ ...drive, trip_type: 'one_way' }),
+  'Drive from Seattle, WA to Greenville, SC, leaving 2027-03-05, for 2 nights, 2 people, total budget $1500')
 console.log('edit sentences ok')

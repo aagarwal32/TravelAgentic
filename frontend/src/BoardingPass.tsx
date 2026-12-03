@@ -12,6 +12,7 @@ export function BoardingPass({ c, flight, onEdit }: {
 }) {
   const from = c.origin_place as Place | undefined, to = c.destination_place as Place | undefined
   const fly = c.mode !== 'drive'
+  const drive = c.mode === 'drive'
   // Real airports once a flight is found; before that a city code ("CHI"), since a
   // place's airport list is closest-first (Seattle's first is Boeing Field, not SEA).
   const code = (p: Place | undefined, airport?: string) =>
@@ -21,8 +22,12 @@ export function BoardingPass({ c, flight, onEdit }: {
   const depart = c.depart_date ? day(c.depart_date as string)
     : c.flexible_start ? dayRange(c.flexible_start as string, c.flexible_end as string) : null
   const nights = c.trip_nights ? `${c.trip_nights} night${c.trip_nights === 1 ? '' : 's'}` : null
-  const oneWay = c.trip_type === 'one_way'
-  const back = oneWay ? nights : c.return_date ? day(c.return_date as string) : nights
+  const oneWay = c.trip_type === 'one_way' && !drive
+  // A drive shows its stay (nights): it's never asked one-way or round trip
+  const byNights = oneWay || (drive && !!nights)
+  const back = byNights ? nights : c.return_date ? day(c.return_date as string) : nights
+  // "One-way" goes in the corner ("Flight · One-way"): beside "Stay" it wrapped the narrow column
+  const stayLabel = byNights || (drive && !c.return_date) ? 'Stay' : 'Return'
 
   const edit = (field: EditField | 'mode') => (onEdit ? () => onEdit(field) : undefined)
 
@@ -30,7 +35,7 @@ export function BoardingPass({ c, flight, onEdit }: {
     <div className="glass relative overflow-hidden rounded-3xl">
       <div className="flex items-center justify-between px-5 pt-4 text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">
         <span>Boarding pass</span>
-        <span>{c.mode ? (fly ? 'Flight' : 'Road trip') : 'Planning'}</span>
+        <span>{c.mode ? (fly ? (oneWay ? 'Flight · One-way' : 'Flight') : 'Road trip') : 'Planning'}</span>
       </div>
       <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-3 pt-1 pb-2">
         <Editable label="origin" onClick={edit('origin')}>
@@ -51,8 +56,8 @@ export function BoardingPass({ c, flight, onEdit }: {
       <div className="mx-4 border-t border-dashed border-white/15" />
       <div className="grid grid-cols-4 gap-1 px-3 py-2">
         <Editable label="departure" onClick={edit('depart_date')}><Stat label="Depart" value={depart} /></Editable>
-        <Editable label={oneWay ? 'stay length' : 'return'} onClick={edit('return')}>
-          <Stat label={oneWay ? 'One-way · Stay' : 'Return'} value={back} />
+        <Editable label={stayLabel === 'Return' ? 'return' : 'stay length'} onClick={edit('return')}>
+          <Stat label={stayLabel} value={back} />
         </Editable>
         <Editable label="travelers" onClick={edit('travelers')}><Stat label="Travelers" value={c.travelers ? String(c.travelers) : null} /></Editable>
         <Editable label="budget" onClick={edit('budget')}><Stat label="Budget" value={c.budget ? money(c.budget as number) : null} /></Editable>

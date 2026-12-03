@@ -155,6 +155,33 @@ class TripRouteTests(RouteTestCase):
         with self.Session() as db:
             self.assertIsNone(db.get(Chat, int(ids[0])))
 
+    def test_a_chat_still_running_is_kept_until_the_next_new_chat(self):
+        with patch.object(trips, "MAX_SAVED_TRIPS", 2):
+            ids = [self.start(f"trip {n}")["id"] for n in range(2)]
+            thread = trips._thread(int(ids[0]))
+            trips._busy.add(thread)   # the oldest is planning right now
+            try:
+                ids.append(self.start("trip 2")["id"])
+            finally:
+                trips._busy.discard(thread)
+            self.assertTrue(trips.graph.get_state(trips._config(thread)).values)   # its run keeps its state
+            with self.Session() as db:
+                self.assertIsNotNone(db.get(Chat, int(ids[0])))
+            # Once it's done, the next new chat deletes it with the rest past the limit
+            ids.append(self.start("trip 3")["id"])
+            self.assertEqual([t["id"] for t in self.client.get("/api/trips").json()], [ids[3], ids[2]])
+        self.assertFalse(trips.graph.get_state(trips._config(thread)).values)
+
+    def test_planning_from_the_query_box_has_the_daily_plan_limit(self):
+        from routes import chats
+        with patch.dict(chats.LIMITS, {"plans_per_day": 2}):
+            for n in range(2):
+                self.assertEqual(self.client.post("/api/trips", json={"text": f"trip {n}"}).status_code, 200)
+            r = self.client.post("/api/trips", json={"text": "trip 2"})
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(r.json()["detail"], "You've planned 2 trips today, the daily limit. Come back tomorrow.")
+        self.assertEqual(len(self.client.get("/api/trips").json()), 2)   # no empty chat left behind
+
     def test_pause_then_resume_to_results(self):
         r = self.client.post("/api/trips", json={"text": "Chicago to Austin"})
         self.assertEqual(r.status_code, 200)

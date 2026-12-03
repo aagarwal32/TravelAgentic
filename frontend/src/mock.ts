@@ -44,12 +44,16 @@ const card = (field: string, c: Record<string, unknown>): Card => {
 
 function missing(c: Record<string, unknown>): string[] {
   const out: string[] = []
+  const drive = c.mode === 'drive'
   for (const f of ['origin', 'destination', 'mode', 'trip_type', 'budget', 'travelers']) {
+    if (f === 'trip_type' && drive) continue   // like state.compute_missing: a drive is asked its nights
     if (c[f] == null) out.push(f)
     else if (f === 'destination' && c.destination_place == null) out.push('destination_place')
   }
   if (!c.depart_date && !(c.flexible_start && c.flexible_end)) out.push('depart_date')
-  if (c.trip_type === 'round_trip' && c.return_date == null && c.trip_nights == null)
+  if (drive) {
+    if (c.return_date == null && c.trip_nights == null) out.push('trip_nights')
+  } else if (c.trip_type === 'round_trip' && c.return_date == null && c.trip_nights == null)
     out.push(c.depart_date ? 'return_date' : 'trip_nights')
   return out
 }

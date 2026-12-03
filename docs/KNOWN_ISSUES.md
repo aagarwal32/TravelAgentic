@@ -71,6 +71,31 @@ names that satisfy the length limits.
 
 ## Fixed
 
+### F36. Planning from the query box skipped the plan limits (UI feedback 11)
+
+`start_trip` (`POST /api/trips`) made a chat and started planning without the daily plan
+check that `POST /api/chats/{id}/plan` runs, so a signed-in user could start unlimited
+plans (each up to 10 Duffel searches) from the query box. It now calls `chats._check(...,
+"plans")` before creating the chat, and a refused plan leaves no empty chat. Still open:
+the daily count is read from chat messages, so plans in chats deleted past
+`MAX_SAVED_TRIPS` drop out of it (it takes 30+ new chats in a day to matter).
+
+### F37. A new chat could delete a chat that was still planning (UI feedback 12)
+
+Past `MAX_SAVED_TRIPS`, `new_chat` deleted the oldest chats with `_forget`, which didn't
+check `_busy`: a chat mid-run lost its checkpoint under the worker, whose summary then went
+to a deleted chat. `_forget` now skips chats that are planning or answering; the next new
+chat deletes them.
+
+### F35. A driving trip was asked one-way or round trip, and could end with no hotels
+
+A drive was asked "One-way or round trip?" though nothing we price depends on it. A
+one-way drive then left the stay length to an optional card, so skipping it gave an empty
+plan (no flights, no hotels); a round-trip drive asked for a return date. `compute_missing`
+(`state.py`) now skips `trip_type` for a drive and requires its nights (a number box)
+unless a return date was given. The mock backend, boarding pass ("Stay"), boarding-pass
+edits (`staysByNights` in `editTrip.ts`) and the "Add nights" fallback follow it.
+
 ### F34. The chat promised hotels by Disney World; the plan used the city center (UI feedback 10)
 
 Asked "which hotel is closest to Disney World?", the chat offered to "set the destination

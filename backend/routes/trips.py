@@ -246,8 +246,15 @@ def _owned(db: Session, user: User, trip_id: int) -> Chat:
 
 
 def _forget(db: Session, chats: list[Chat]) -> None:
-    """Delete trips and their saved graph state (checkpoints and writes)."""
+    """Delete trips and their saved graph state (checkpoints and writes). A chat that is
+    planning or answering right now is kept: deleting it would pull its checkpoint out from
+    under the running worker, whose summary would then be saved to a chat that's gone. It's
+    still past the newest MAX_SAVED_TRIPS, so the next new chat deletes it."""
+    with _busy_lock:
+        running = set(_busy)
     for chat in chats:
+        if _thread(chat.id) in running or f"reply-{chat.id}" in running:
+            continue
         graph.checkpointer.delete_thread(_thread(chat.id))
         db.delete(chat)
     db.commit()
@@ -291,7 +298,11 @@ def new_chat(db: Session, user: User, title: str) -> Chat:
 @router.post("")
 def start_trip(body: StartRequest, user: CurrentUser, db: Session = Depends(get_db), stream: bool = False):
     """Plan straight from the query box: a new chat whose first message is the request."""
+    from routes.chats import _check   # here, not at the top: routes.chats imports this module
     text = body.text.strip()
+    # The same daily plan limit as planning from a chat (each plan can make up to 10 Duffel
+    # searches); checked before the chat is made, so a refused plan leaves no empty chat
+    _check(db, user, None, "plans")
     chat = new_chat(db, user, text)
     db.add(Message(chat_id=chat.id, role="user", content=text, data={"kind": "plan"}))
     db.commit()

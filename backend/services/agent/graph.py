@@ -32,7 +32,7 @@ def ask_optional(state: TripState) -> dict:
         fields.remove("hotel_preferences")
     if c.mode == "drive":
         fields = [f for f in fields if f != "max_connections"]
-    # A one-way trip has no return to measure the stay by; without nights the hotel
+    # A one-way flight has no return to measure the stay by (a drive's nights are required); without nights the hotel
     # search has nothing to price, so offer the nights card here (optional: a one-way
     # trip may need no hotel).
     if c.trip_type == "one_way" and c.trip_nights is None and "trip_nights" not in skipped:

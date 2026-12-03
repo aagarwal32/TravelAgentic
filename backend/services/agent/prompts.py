@@ -96,7 +96,8 @@ Return ONLY a JSON object with the fields the answers state (a "patch").
   drive there" -> "drive". If they drive (rented or not) only to reach an airport
   and then fly, use "fly".
 - trip_type: "one_way" or "round_trip". "there and back" or a return date means
-  "round_trip". A single date does not decide it.
+  "round_trip". A single date does not decide it. A driving trip doesn't need it (the
+  planner asks a drive for its nights instead); set it only when the user says it.
 - depart_date: the exact departure date. return_date: the exact return date.
   For this app, "return by December 15" and "return on December 15" both mean
   return_date on December 15. Preserve a stated return date even when departure

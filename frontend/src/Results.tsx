@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { bookingUrl, googleFlightsUrl } from './bookingLinks.ts'
 import { FareChart } from './FareChart.tsx'
 import { fareFacts } from './fareFacts.ts'
+import { staysByNights } from './editTrip.ts'
 import { hotelDetails, type HotelDetails, type Stay } from './hotels.ts'
 import { clock, day, duration, money, nextDay } from './format.ts'
 import { recommendedOffer, type FlightOffer, type FlightOffers, type FlightSlice, type FlightTrends, type HotelOptions, type HotelPick, type Place, type TripResponse } from './types.ts'
@@ -106,7 +107,7 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
               stay={{ checkin: hotels.checkin, checkout: hotels.checkout, adults: travelers, rooms: hotels.rooms ?? 1 }}
               wanted={(trip.constraints.hotel_amenities as string[] | undefined) ?? []} />
           ))
-            : !trip.constraints.trip_nights && trip.constraints.trip_type === 'one_way' && onAddNights ? (
+            : !trip.constraints.trip_nights && staysByNights(trip.constraints) && onAddNights ? (
               <div className="glass grid gap-3 rounded-2xl p-5">
                 <p className="text-sm text-slate-300">How long are you staying? Add the number of nights and I’ll find hotels.</p>
                 <button type="button" onClick={onAddNights}

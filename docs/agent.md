@@ -36,7 +36,7 @@ first request ─► extract ─┬─ required detail missing → clarify      
 
 | Card | Input |
 |---|---|
-| Fly or drive, one-way or round trip, layovers | buttons |
+| Fly or drive, one-way or round trip (flights only), layovers | buttons |
 | Travelers, budget | number |
 | Return date | date picker |
 | Departure date | date or range picker, **or** typed text ("sometime in March") |
@@ -98,7 +98,8 @@ an exact departure asks for the return date and a departure window asks for nigh
 
 | Trip | What intake needs | Card asked if missing |
 |---|---|---|
-| One-way | departure date or window | none |
+| Drive (never asked one-way or round trip) | departure date or window, and `trip_nights` or `return_date` | "How many nights do you want to stay?" (number, 1 to 30), even after an exact departure: hotels are all a drive plans |
+| One-way flight | departure date or window | none |
 | Round trip, exact departure date | `return_date` or `trip_nights` (code fills in the other) | "When do you want to come back?" (date picker, from the departure date) |
 | Round trip, departure window | `return_date` or `trip_nights`; both are kept if supplied and compatible | "How many nights do you want to stay?" (number, 1 to 30) |
 
@@ -221,12 +222,13 @@ centered on the place asked for, a code-written sentence (`area_note`) leads the
 Earlier plans in the chat are marked as replaced for replies, and planning again also
 reads what the latest plan used, so answers given on question cards carry over. Limits are in `routes/chats.py`
 (`LIMITS`): 40 messages and 5 plans per chat, 150 messages and 15 plans per user per day.
+Planning from the query box (`POST /api/trips`) checks the daily plan limit too.
 
 Starting and resuming return `{id, pause, constraints, results, message}`; `pause` is the
 card or optional stack to show, or null once planning is done. Graph state is saved with
 LangGraph's `SqliteSaver` in the `DATABASE_URL` file (in memory for any other database).
-Each user keeps their newest `MAX_SAVED_TRIPS` (20); starting another deletes the oldest
-and its saved state. The graph runs in a worker thread: a second request on a running trip
+Each user keeps their newest `MAX_SAVED_TRIPS` (30); starting another deletes the oldest
+and its saved state (not while it's planning or answering: the next new chat does). The graph runs in a worker thread: a second request on a running trip
 gets 409, and closing a stream stops the run after its current step.
 
 ### Live progress events
@@ -487,8 +489,8 @@ tests also assert every successful payload field and its nested contract.
   travelers) and the hotel budget (budget minus the recommended flight's total). A
   flight landing before 6 am local time checks in the night before
   (`EARLY_ARRIVAL_HOUR`). With no stay length (no `trip_nights` and no return date), it
-  is `"skipped"`; one-way trips are offered an optional nights card so they can get
-  hotels. These
+  is `"skipped"`; one-way flights are offered an optional nights card so they can get
+  hotels (a drive's nights are required). These
   inputs already work in the stub. Without flight/trend dates, a window plus
   return and nights uses return minus nights for check-in. Otherwise it uses the
   exact departure or window start, with checkout from the return date or nights.

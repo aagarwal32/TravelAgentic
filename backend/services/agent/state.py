@@ -145,7 +145,11 @@ PLACE_FIELDS = {"origin": "origin_place", "destination": "destination_place"}
 
 def compute_missing(c: TripConstraints) -> list[str]:
     missing = []
+    drive = c.mode == "drive"
     for f in REQUIRED:
+        if f == "trip_type" and drive:
+            # A drive has no fares that depend on it; its stay length is asked below
+            continue
         if getattr(c, f) is None:
             missing.append(f)
         elif f in PLACE_FIELDS and getattr(c, PLACE_FIELDS[f]) is None:
@@ -154,7 +158,13 @@ def compute_missing(c: TripConstraints) -> list[str]:
     has_dates = c.depart_date or (c.flexible_start and c.flexible_end)
     if not has_dates:
         missing.append("depart_date")
-    if c.trip_type == "round_trip" and c.return_date is None and c.trip_nights is None:
+    if drive:
+        # Hotels are all a drive plans, so it needs a stay length: nights (a number box),
+        # unless a return date was already given. Asked even for an exact departure, where a
+        # flight would ask for the return date: a drive's return needs no flight dates.
+        if c.return_date is None and c.trip_nights is None:
+            missing.append("trip_nights")
+    elif c.trip_type == "round_trip" and c.return_date is None and c.trip_nights is None:
         # A return date or nights the user already gave needs no follow-up. Otherwise an
         # exact departure asks for the return date; a window (or no departure yet) asks
         # for nights, so the departure stays flexible and later steps know the stay length
