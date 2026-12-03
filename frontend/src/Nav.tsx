@@ -1,5 +1,6 @@
 import type { User } from './auth.ts'
 import type { Page } from './router.ts'
+import { Logo } from './Logo.tsx'
 
 // The floating navigation bar: the logo and pages on the left, the account on the right
 export function Nav({ page, go, user }: {
@@ -17,7 +18,10 @@ export function Nav({ page, go, user }: {
       <div className="flex min-w-0 items-center gap-1 sm:gap-3">
         <button type="button" onClick={() => go('agent')} aria-label="TravelAgentic home"
           className="flex shrink-0 items-center gap-2 rounded-full pr-2 text-[15px] font-semibold tracking-tight text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/50">
-          <span aria-hidden className="grid size-8 place-items-center rounded-full bg-emerald-400 text-slate-950 shadow-[0_0_20px_rgba(52,211,153,0.55)]">✈</span>
+          {/* The suitcase in a light green ring (the favicon has no ring) */}
+          <span aria-hidden className="grid size-8 place-items-center rounded-full border-[1.5px] border-emerald-300/70">
+            <Logo className="size-6 text-emerald-400" />
+          </span>
           <span className="hidden sm:inline">TravelAgentic</span>
         </button>
         <div className="flex items-center gap-0.5">

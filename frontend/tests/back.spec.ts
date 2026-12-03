@@ -21,7 +21,6 @@ test('Back returns to the previous question', async ({ page }) => {
   await page.getByLabel('Describe your trip').fill('Chicago to Springfield')
   await page.getByRole('button', { name: 'Plan trip' }).click()
   await expect(page.getByText('Which Springfield?')).toBeVisible()
-  await page.screenshot({ path: '/private/tmp/claude-501/-Users-arjuna-Documents-VScode-sigaida-project-travel-agentic/87f43c3c-f6af-495a-bb0b-496d1c194bcb/scratchpad/back-1.png', clip: { x: 0, y: 80, width: 640, height: 480 } })
 
   await page.getByRole('button', { name: 'Back', exact: true }).click()
   await expect(page.getByText('Where are you headed?')).toBeVisible()

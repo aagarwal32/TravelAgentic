@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { backTrip, deleteTrip, listTrips, resumeTrip, SignedOut, startTrip, watchSessionExpiry, type OnEvent, type OnStep, type TripSummary } from './api.ts'
 import { getChat, planChat, sendMessage, type ChatMessage } from './chats.ts'
 import { useElement, useFollowBottom } from './follow.ts'
-import { ChatList } from './ChatList.tsx'
+import { ChatList, SidebarIcon } from './ChatList.tsx'
 import { Composer, MessageBubble, TypedSuggestion } from './Conversation.tsx'
 import { me, signOut, type User } from './auth.ts'
 import { SignIn } from './SignIn.tsx'
@@ -100,7 +100,10 @@ function SessionView({ restore, notice, onEnded }: {
   // readable pace (src/live); the results wait until playback ends
   const [liveItems, setLiveItems] = useState<Item[]>([])
   const playback = usePlayback(liveItems, !loading)
-  const [hotelFocus, setHotelFocus] = useState(false)
+  // The finished plan's map: the hotels close up (where the planning playback leaves the
+  // camera) or the whole route. Only the map button, showing a flight, or picking a hotel
+  // changes it: scrolling the results used to swing the camera back and forth.
+  const [mapView, setMapView] = useState<'hotels' | 'route'>('hotels')
   const [activeHotel, setActiveHotel] = useState<string | null>(null) // hovered
   const [pinnedHotel, setPinnedHotel] = useState<string | null>(null) // selected: outlined, map close up
   const [openHotel, setOpenHotel] = useState<string | null>(null) // its card is expanded (one at a time)
@@ -347,6 +350,13 @@ function SessionView({ restore, notice, onEnded }: {
   // Planning is shown until the playback ends, even once the results are in
   const replaying = playback.playing
   const done = !!trip && !pause && !replaying
+  // Each finished plan opens on the hotels (a re-plan too: done goes false, then true)
+  const resultsKey = done ? trip.id : null
+  const [mapViewFor, setMapViewFor] = useState(resultsKey)
+  if (mapViewFor !== resultsKey) {
+    setMapViewFor(resultsKey)
+    setMapView('hotels')
+  }
   // Only once playback ends: the boarding pass and map shouldn't give the answer away early
   const flight = done ? recommendedOffer(trip?.results.flight_offers) : undefined
   // The route on the map: the recommended flight, or the card the user clicked
@@ -384,6 +394,7 @@ function SessionView({ restore, notice, onEnded }: {
   }, [done, routeFlight?.offer_id, hotels, origin, destination, fromKey, toKey, drive])
   // Selecting a hotel (its card or its map pin) also expands its card, closing any other
   function selectHotel(id: string) {
+    setMapView('hotels') // closing the card returns to the hotels, not the route
     setPinnedHotel(id)
     setOpenHotel(id)
   }
@@ -394,7 +405,7 @@ function SessionView({ restore, notice, onEnded }: {
   const agentScene: Scene = {
     phase: !trip ? 'idle' : searching || replaying ? 'searching' : done ? 'results' : 'intake', live: playback.active ? playback.state : undefined,
     origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: (done ? 524 : 464) + (listCollapsed ? COLLAPSED_LIST_WIDTH : CHAT_LIST_WIDTH), onChoose,
-    hotels, hotelFocus, activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
+    hotels, hotelFocus: mapView === 'hotels', activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
     focusHotel: hotels.find((h) => h.id === pinnedHotel)?.coords, // an open hotel card: fly in close
   }
   // Other pages leave the trip as it is and let the globe idle behind them
@@ -495,17 +506,17 @@ function SessionView({ restore, notice, onEnded }: {
               className={`fixed top-[6.75rem] left-9 z-30 hidden size-10 place-items-center text-slate-100 backdrop-blur-sm
                 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/40 lg:grid
                 ${day ? 'bg-slate-900/45 ring-1 ring-white/15 hover:bg-slate-900/60' : 'bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65'}`}>
-              {/* A sidebar: a rounded panel with a bar down its left side */}
-              <motion.svg aria-hidden viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8"
-                strokeLinecap="round" strokeLinejoin="round"
-                initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1, transition: { delay: 0.25, duration: 0.2 } }}
-                exit={{ opacity: 0, transition: { duration: 0.08 } }}>
-                <rect x="3.5" y="5" width="17" height="14" rx="3.5" />
-                <path d="M8.5 9.5v5" />
-              </motion.svg>
+              <motion.span aria-hidden className="grid"
+                initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1, transition: { delay: 0.25, duration: 0.2 } }}>
+                <SidebarIcon className="size-5" />
+              </motion.span>
             </motion.button>
           ) : (
-            <motion.div key="chats-panel" layoutId="chats-shell" transition={SLIDE} style={{ borderRadius: 24 }}
+            // layoutCrossfade off: growing out of the button, the sidebar hides it at once.
+            // Crossfading them doubled the translucent layers (a light flash around the
+            // edges) and showed the button's icon, scale-corrected, mid-sidebar. Collapsing
+            // keeps the crossfade: there the button is the new element.
+            <motion.div key="chats-panel" layoutId="chats-shell" transition={SLIDE} style={{ borderRadius: 24 }} layoutCrossfade={false}
               className="glass fixed top-24 bottom-6 left-3 z-20 hidden w-72 overflow-hidden lg:block">
               <motion.div className="h-full w-72" initial={{ opacity: 0 }}
                 animate={{ opacity: 1, transition: { delay: 0.22, duration: 0.25 } }} exit={{ opacity: 0, transition: { duration: 0.1 } }}>
@@ -515,6 +526,12 @@ function SessionView({ restore, notice, onEnded }: {
             </motion.div>
           )}
         </AnimatePresence>
+        {/* The finished plan's map view: the route, or the hotels close up. At the chat
+            panel's height, in the map's top-right corner. */}
+        {done && hotels.length > 0 && routeStart && routeEnd && (
+          <MapViewButton view={mapView} day={day}
+            onToggle={() => { setPinnedHotel(null); setMapView(mapView === 'hotels' ? 'route' : 'hotels') }} />
+        )}
         <button type="button" onClick={() => setListOpen(true)}
           className="glass fixed top-20 left-3 z-20 rounded-full px-3 py-1.5 text-sm text-slate-200 lg:hidden">☰ Chats</button>
         {listOpen && (
@@ -626,7 +643,7 @@ function SessionView({ restore, notice, onEnded }: {
                   <motion.div key="results" {...swap}><Results trip={trip} activeHotel={activeHotel} selectedHotel={pinnedHotel} onHotelHover={setActiveHotel}
                     openHotel={openHotel} onHotelSelect={selectHotel} onHotelDeselect={() => setPinnedHotel(null)}
                     onHotelClose={() => { setPinnedHotel(null); setOpenHotel(null) }}
-                    shownFlight={routeFlight?.offer_id} onShowFlight={setShownFlight} onHotelsInView={setHotelFocus}
+                    shownFlight={routeFlight?.offer_id} onShowFlight={(id) => { setShownFlight(id); setMapView('route') }}
                     onAddNights={() => { onEdit('return'); document.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' }) }} /></motion.div>
                 )}
               </AnimatePresence>
@@ -677,4 +694,34 @@ function PrimaryButton({ children, disabled }: { children: ReactNode; disabled?:
 
 function ErrorNote({ children }: { children: ReactNode }) {
   return <p role="alert" className="mt-3 rounded-2xl border border-rose-400/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">{children}</p>
+}
+
+// Round map button: on the hotels it offers the route (a route icon); on the route it offers
+// the hotels again (a pin icon)
+function MapViewButton({ view, day, onToggle }: { view: 'hotels' | 'route'; day: boolean; onToggle: () => void }) {
+  const label = view === 'hotels' ? 'Show the route' : 'Show the hotels'
+  return (
+    <button type="button" onClick={onToggle} aria-label={label} title={label}
+      className={`fixed top-24 right-4 z-20 grid size-11 place-items-center rounded-full text-slate-100 backdrop-blur-sm transition-colors
+        hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/40 lg:right-6
+        ${day ? 'bg-slate-900/45 ring-1 ring-white/15 hover:bg-slate-900/60' : 'bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65'}`}>
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.svg key={view} aria-hidden viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8"
+          strokeLinecap="round" strokeLinejoin="round"
+          initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.6 }}
+          transition={{ duration: 0.15 }}>
+          {view === 'hotels' ? <>
+            {/* A route: two stops joined by a winding path */}
+            <circle cx="6" cy="18" r="2.2" />
+            <circle cx="18" cy="6" r="2.2" />
+            <path d="M8.2 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.8" />
+          </> : <>
+            {/* A map pin */}
+            <path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11Z" />
+            <circle cx="12" cy="10" r="2.4" />
+          </>}
+        </motion.svg>
+      </AnimatePresence>
+    </button>
+  )
 }

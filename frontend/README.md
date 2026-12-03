@@ -35,6 +35,9 @@ trips are typed out letter by letter (green fading to grey, one line each;
   types. The map flies in close to that hotel in 3D. Clicking another hotel card (or pin)
   switches to that one; a click outside or Esc deselects (the map goes back to the hotels,
   the card stays open); Minimize closes the card.
+- A finished plan's map stays on the hotels (where the planning playback leaves it); scrolling
+  the results doesn't move it. The round button at the map's top right switches to the whole
+  route (route icon) and back to the hotels (pin icon); "Show on map" on a flight shows the route.
 - The chat sits in its own padded, translucent container; by day the query box's
   headline and text are dark, over a light haze, so they read against the light map.
 

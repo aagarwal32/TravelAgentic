@@ -30,11 +30,10 @@ type Props = {
   onHotelClose?: () => void // Minimize
   shownFlight?: string // offer_id of the route on the map (the recommended one by default)
   onShowFlight?: (offerId: string) => void
-  onHotelsInView?: (inView: boolean) => void // drives the map's hotel close-up
   onAddNights?: () => void // hotels were skipped for want of a stay length
 }
 
-export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHover, onHotelSelect, onHotelDeselect, onHotelClose, shownFlight, onShowFlight, onHotelsInView, onAddNights }: Props) {
+export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHover, onHotelSelect, onHotelDeselect, onHotelClose, shownFlight, onShowFlight, onAddNights }: Props) {
   const { flight_trends: trends, flight_offers: offers, hotel_options: hotels } = trip.results
   const to = trip.constraints.destination_place as Place | undefined
   const budget = trip.constraints.budget as number | undefined
@@ -50,18 +49,6 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
   const [allFlights, setAllFlights] = useState(false)
   const flights = allFlights ? ordered : ordered.slice(0, FLIGHTS_SHOWN)
   let i = 0
-
-  // Tell the map when the hotel list scrolls into view (and back out)
-  const hotelsRef = useRef<HTMLElement>(null)
-  const inViewRef = useRef(onHotelsInView)
-  useEffect(() => { inViewRef.current = onHotelsInView })
-  useEffect(() => {
-    const el = hotelsRef.current
-    if (!el) return
-    const io = new IntersectionObserver(([entry]) => inViewRef.current?.(entry.isIntersecting), { threshold: 0.35 })
-    io.observe(el)
-    return () => { io.disconnect(); inViewRef.current?.(false) }
-  }, [])
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
@@ -96,7 +83,7 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
       )}
 
       {hotels && (
-        <motion.section ref={hotelsRef} {...rise(i++)} aria-label="Hotels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+        <motion.section {...rise(i++)} aria-label="Hotels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <SectionTitle aside={hotels.sandbox ? 'Sandbox prices' : undefined}>Where to stay</SectionTitle>
           <HotelNotices hotels={hotels} />
           {picks.length ? picks.map((h) => (

@@ -35,17 +35,14 @@ test('the fare card leads with facts and shows the chart on request', async ({ p
   await expect(page.getByRole('img', { name: /Average fare by quarter/ })).toHaveCount(0)
 
   await button.click()
-  await page.waitForTimeout(450) // axes in, lines not yet
-  await page.locator('#fare-chart').screenshot({ path: '/private/tmp/claude-501/-Users-arjuna-Documents-VScode-sigaida-project-travel-agentic/87f43c3c-f6af-495a-bb0b-496d1c194bcb/scratchpad/fare-1-axes.png' })
   const chart = page.getByRole('img', { name: /Average fare by quarter/ })
   await expect(chart).toBeVisible()
-  await page.waitForTimeout(1600)
-  await page.locator('#fare-chart').evaluate((el) => el.closest('.glass')!.scrollIntoView())
-  await page.locator('#fare-chart').evaluate((el) => el.closest('.glass')!.setAttribute('data-shot', '1'))
-  await page.locator('[data-shot]').screenshot({ path: '/private/tmp/claude-501/-Users-arjuna-Documents-VScode-sigaida-project-travel-agentic/87f43c3c-f6af-495a-bb0b-496d1c194bcb/scratchpad/fare-2-card.png' })
-  // The facts stay below the chart
-  const chartBox = (await chart.boundingBox())!, factBox = (await page.getByText('Your fare is $40 below').boundingBox())!
-  expect(factBox.y).toBeGreaterThan(chartBox.y + chartBox.height)
+  // The facts stay below the chart (measured once the card has finished opening)
+  const fact = page.getByText('Your fare is $40 below')
+  await expect.poll(async () => {
+    const chartBox = (await chart.boundingBox())!, factBox = (await fact.boundingBox())!
+    return factBox.y - (chartBox.y + chartBox.height)
+  }).toBeGreaterThan(0)
 
   await page.getByRole('button', { name: 'Hide fare chart' }).click()
   await expect(chart).toHaveCount(0, { timeout: 500 }) // hiding is quick

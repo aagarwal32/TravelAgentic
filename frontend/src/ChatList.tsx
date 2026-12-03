@@ -25,6 +25,18 @@ function when(iso: string | null): string {
 }
 
 // The floating list of chats: search, filter, open, delete, and start a new one
+// A sidebar: a rounded panel with a bar down its left side. The same icon collapses the
+// chats (here) and opens them again (the round button in App.tsx).
+export function SidebarIcon({ className }: { className?: string }) {
+  return (
+    <svg aria-hidden viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.8"
+      strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3.5" y="5" width="17" height="14" rx="3.5" />
+      <path d="M8.5 9.5v5" />
+    </svg>
+  )
+}
+
 export function ChatList({ chats, activeId, signedIn, onOpen, onNew, onDelete, onLogin, onClose, onCollapse, bare }: {
   chats: TripSummary[]; activeId: string | null; signedIn: boolean
   onOpen: (id: string) => void; onNew: () => void; onDelete: (id: string) => void; onLogin: () => void
@@ -49,9 +61,7 @@ export function ChatList({ chats, activeId, signedIn, onOpen, onNew, onDelete, o
             <button type="button" onClick={onCollapse} aria-label="Collapse chats" title="Collapse chats"
               className="grid size-7 place-items-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-white
                 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/50">
-              <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12.5 5 7.5 10l5 5" />
-              </svg>
+              <SidebarIcon className="size-[18px]" />
             </button>
           )}
           <button type="button" onClick={onNew} aria-label="New chat"
