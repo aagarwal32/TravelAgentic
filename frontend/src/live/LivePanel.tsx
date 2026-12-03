@@ -72,10 +72,6 @@ export function LivePanel({ playback, fly, city }: { playback: Playback; fly: bo
           className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-slate-200 transition hover:bg-white/10">
           {speed === 1 ? '2× speed' : 'Normal speed'}
         </button>
-        <button type="button" onClick={playback.skip}
-          className="rounded-full px-3 py-1.5 text-xs text-sky-200 transition hover:bg-white/10 hover:text-white">
-          Skip to results
-        </button>
       </div>
     </div>
   )

@@ -98,13 +98,36 @@ def _not_planning(chat: Chat) -> None:
         raise HTTPException(409, "The agent is still planning this trip. Wait for it to finish.")
 
 
+def _latest_plan(messages: list[Message]) -> int:
+    """The index of the newest planning request, or -1."""
+    return max((i for i, m in enumerate(messages) if _kind(m) == "plan"), default=-1)
+
+
+def _text(m: Message, i: int, latest: int) -> str:
+    """A message as the chat reply reads it. Planning requests and summaries from before the
+    latest plan are marked as replaced: unmarked, Claude took an earlier plan's summary
+    (Nashville) for its own mistake about the current one (Tampa) and "corrected" it. The
+    latest request is marked as possibly changed by the question cards (the Tampa answer
+    never reaches the messages)."""
+    kind = _kind(m)
+    if kind == "plan" and i < latest:
+        return f"(Pressed Plan this trip for an earlier plan, since replaced: {m.content})"
+    if kind == "plan":
+        return (f"(Pressed Plan this trip: {m.content}. The answers on the planner's question cards may have "
+                "changed details; the current plan's facts say what was planned.)")
+    if kind == "summary" and i < latest:
+        return f"(Summary of an earlier plan, since replaced: {m.content})"
+    return m.content
+
+
 def _history(messages: list[Message]) -> list[dict]:
-    """Messages as Claude takes them: alternating turns starting with the user's. A planning
-    request reads as the user asking to plan; consecutive turns of one role are joined."""
+    """Messages as Claude takes them: alternating turns starting with the user's. Planning
+    requests and summaries are marked (`_text`); consecutive turns of one role are joined."""
     turns: list[dict] = []
-    for m in messages:
+    latest = _latest_plan(messages)
+    for i, m in enumerate(messages):
         role = "user" if m.role == "user" else "assistant"
-        text = f"(Pressed Plan this trip: {m.content})" if _kind(m) == "plan" else m.content
+        text = _text(m, i, latest)
         if turns and turns[-1]["role"] == role:
             turns[-1]["content"] += f"\n\n{text}"
         else:
@@ -196,6 +219,32 @@ def send_message(chat_id: int, body: MessageIn, user: CurrentUser, db: Session =
     return _send(db, user, _owned(db, user, chat_id), body.text.strip())
 
 
+def _current_trip(chat: Chat) -> dict | None:
+    """What the current plan was planned with (after the question cards), or None."""
+    facts = plan_facts(trips.graph.get_state(_config(_thread(chat.id))).values)
+    return facts["trip"] if facts else None
+
+
+def _transcript(messages: list[Message], trip: dict | None) -> str:
+    """The conversation for CONDENSE_PROMPT. Summaries are left out; earlier plans' requests
+    are marked as replaced, and the latest request is followed by what that plan actually
+    used. Without that line, an answer given on a card (flying from Tampa instead) was lost
+    and planning again went back to the request's Nashville."""
+    latest = _latest_plan(messages)
+    out = []
+    for i, m in enumerate(messages):
+        if _kind(m) == "summary":
+            continue
+        who = "Traveler" if m.role == "user" else "Agent"
+        if _kind(m) == "plan" and i < latest:
+            out.append(f"{who} (an earlier plan, since replaced): {m.content}")
+            continue
+        out.append(f"{who}: {m.content}")
+        if i == latest and trip:
+            out.append(f"Agent (the trip the latest plan used, after the traveler's answers): {facts_text(trip)}")
+    return "\n".join(out)
+
+
 @router.post("/{chat_id}/plan")
 def plan_chat(chat_id: int, user: CurrentUser, body: PlanIn | None = None, db: Session = Depends(get_db),
               stream: bool = False):
@@ -209,8 +258,7 @@ def plan_chat(chat_id: int, user: CurrentUser, body: PlanIn | None = None, db: S
     if request is None:
         newest = db.scalars(select(Message).where(Message.chat_id == chat.id)
                             .order_by(Message.created_at.desc(), Message.id.desc()).limit(CONDENSE_MESSAGES)).all()
-        transcript = "\n".join(f"{'Traveler' if m.role == 'user' else 'Agent'}: {m.content}" for m in reversed(newest)
-                               if _kind(m) != "summary")
+        transcript = _transcript(list(reversed(newest)), _current_trip(chat))
         if not transcript:
             raise HTTPException(400, "Tell the agent about your trip first, or type it in the box above.")
         try:

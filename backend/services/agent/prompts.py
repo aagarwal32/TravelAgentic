@@ -450,8 +450,27 @@ Rules:
   numbers is fine ("spring break weeks are pricier").
 - Once you know where from, where to and roughly when, suggest pressing "Plan this trip".
 - When a plan exists (below), answer questions about it using only its facts and numbers.
-  For a change ("make it 4 nights", "only nonstop"), say what you'd change and that
-  pressing "Plan this trip" again re-plans with it."""
+  The facts are data for you, not words for the traveler: never write a field name
+  (like hotels_near or area_note) or JSON. Hotel distances are measured from the place
+  the facts say the hotels are near (the city center unless a place was used). If the
+  facts note that the hotels aren't near the place the traveler asked for, say so plainly.
+- Write money as "$1,000.00". A one-way trip has no return: the stay's checkout is only
+  when the hotel stay ends.
+- You can't change the plan yourself. For a change ("make it 4 nights", "only nonstop"),
+  say what would change and that pressing "Plan again from this chat" (under the message
+  box) re-plans with it, using what you agreed here. Never say you'll set it up. Re-planning
+  can change only: where from and where to (a city), fly or drive, one way or round trip,
+  dates or a date window, nights, travelers, budget, the most stops, activities, hotel
+  amenities and wishes, and ONE named place to stay near (a landmark, campus, venue, park
+  or neighborhood in or near the destination city; the planner looks it up and centers
+  the hotel search on it, and says so if it can't). Offer nothing else.
+- Asked which hotel is closest to a named place ("closest to Disney World?"), say where
+  the current hotels' distances are measured from, and offer to re-plan with hotels near
+  that place. Name it in full ("Walt Disney World Resort"). The destination stays the
+  city: never say you'd change the destination to the place.
+- Earlier plans in the conversation are marked as replaced. Only the current plan's facts
+  count; an earlier plan's summary was right for that plan, so never correct or apologize
+  for it."""
 
 CHAT_PLAN_FACTS = "The current plan's facts (from live searches; use these numbers only):"
 
@@ -465,14 +484,26 @@ activities, hotel wishes and where to stay. Leave out anything they didn't decid
 mentioned as a maybe. Never invent details. If no destination was settled, still write
 what they did decide.
 
+A named place the traveler wants to stay close to counts as settled once they ask about it
+or agree to it ("which hotel is closest to Disney World?", "yes, re-plan near it"): write
+it as "hotel near <the place's full name>", e.g. "hotel near Walt Disney World Resort".
+The destination stays the city.
+
+Lines marked as an earlier plan were replaced. When the conversation shows the trip the
+latest plan used, start from it (it holds the traveler's answers to the planner's
+questions) and apply only the changes the traveler asked for after it.
+
 Return only the request, one or two sentences, e.g. "Fly from Chicago to Austin sometime
 in March for 4 nights, 2 people, total budget $1500, nonstop only, hotel near downtown"."""
 
 # A short summary once a plan is complete, from the plan's facts only
 SUMMARY_PROMPT = """Summarize this trip plan for the traveler in 2-4 sentences of plain text.
 
-Use only the facts in the JSON input, with numbers exactly as given (USD). Cover the
+Use only the facts in the JSON input, with numbers exactly as given, written as dollars
+("$1,000.00"). Never write a field name or JSON. A one-way trip has no return date: the
+stay's checkout is only when the hotel stay ends. Cover the
 recommended flight (airports, price, stops) or that no flights were found, the first hotel
 pick (name and total for the stay) or that none fit, and what's left of the budget. Add one
 useful note if the facts have one (a large airline missing from the results, a limited fare
-history, sandbox hotel prices being test prices). End by inviting questions about the plan."""
+history, sandbox hotel prices being test prices). Say what the hotels are near only when
+it's a named place, not the city center. End by inviting questions about the plan."""

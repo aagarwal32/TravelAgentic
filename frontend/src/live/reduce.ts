@@ -126,6 +126,10 @@ export function circle([lon, lat]: LngLat, km: number, n = 64): LngLat[] {
 }
 
 // Apply one item. `key` numbers items, so comments and camera moves are stable on replay.
+// The whole route, origin to destination: the live map's first move (the "places" event),
+// which the map also holds while planning starts, so that first move doesn't jump
+export const ROUTE_VIEW = { maxZoom: 6, pitch: 30 }
+
 export function step(s: LiveState, item: Item, key: number): LiveState {
   if (item.kind === 'scan') {
     const { scan } = item
@@ -167,7 +171,7 @@ export function step(s: LiveState, item: Item, key: number): LiveState {
       const o = e.origin as { name: string; lat: number; lon: number }, d = e.destination as typeof o
       const places = { origin: { name: o.name, coords: [o.lon, o.lat] as LngLat }, destination: { name: d.name, coords: [d.lon, d.lat] as LngLat } }
       return { ...s, places, status: `Planning ${o.name} → ${d.name}`,
-        focus: { key, kind: 'fit', points: [places.origin.coords, places.destination.coords], maxZoom: 6, pitch: 30 } }
+        focus: { key, kind: 'fit', points: [places.origin.coords, places.destination.coords], ...ROUTE_VIEW } }
     }
     case 'flight_search': {
       if (e.status === 'started') {

@@ -131,7 +131,8 @@ main points, written by the backend.
   state, comments and camera moves. Pure, so `live.check.ts` replays a recorded stream.
 - `usePlayback.ts`: shows one item at a time for its `dwell` time (~45 s for a typical
   trip), however fast the backend answered; the results appear when playback ends.
-  "2× speed" and "Skip to results" are in the panel; reduced motion skips to the end.
+  "2× speed" is in the panel (there's no Skip: results can't show before the backend has
+  them); reduced motion skips to the end.
 - The mock backend plays a scripted run (Chicago → Miami, landing at FLL, with a South
   Beach hotel area that falls back to downtown), so the map works without API keys.
 - To record a real stream for `src/live/fixtures/`, save the `?stream=true` response

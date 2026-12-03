@@ -181,7 +181,11 @@ def _summarize(thread_id: str) -> str:
     next assistant message. Templates stand in if the AI call fails."""
     facts = plan_facts(graph.get_state(_config(thread_id)).values) or {}
     try:
-        text = generate(settings.LLM_MODEL, SUMMARY_PROMPT, facts_text(facts))
+        # The area note leads the summary word for word, so the AI is left to summarize the rest
+        rest = {k: v for k, v in facts.items() if k != "area_note"}
+        text = generate(settings.LLM_MODEL, SUMMARY_PROMPT, facts_text(rest)).strip()
+        if facts.get("area_note"):
+            text = f"{facts['area_note']} {text}"
     except LLMError:
         text = fallback_summary(facts)
     with sessions() as db:

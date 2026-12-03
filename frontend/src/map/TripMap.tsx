@@ -2,7 +2,7 @@ import 'mapbox-gl/dist/mapbox-gl.css'
 import { motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import MapGL, { Layer, Marker, Source, type MapRef } from 'react-map-gl/mapbox'
-import { circle, ROLE_LABEL, VERDICT_LABEL, type LiveState, type Verdict } from '../live/reduce.ts'
+import { circle, ROLE_LABEL, ROUTE_VIEW, VERDICT_LABEL, type LiveState, type Verdict } from '../live/reduce.ts'
 import { greatCircle, MAPBOX_TOKEN, prefersReducedMotion, type LngLat } from './geo.ts'
 import type { Preset } from './theme.ts'
 
@@ -49,7 +49,7 @@ const DRIFT = { lng: 2.5, lat: 0.6, lngPeriod: 140_000, latPeriod: 200_000 } // 
 const drift = (t: number): LngLat => [DRIFT.lng * Math.sin((2 * Math.PI * t) / DRIFT.lngPeriod),
   DRIFT.lat * Math.sin((2 * Math.PI * t) / DRIFT.latPeriod)]
 
-// Runs fn(dt) every frame while active; used for the idle spin and the search orbit.
+// Runs fn(dt) every frame while active; used for the idle drift.
 function useFrames(active: boolean, fn: (dt: number) => void) {
   const fnRef = useRef(fn)
   useEffect(() => { fnRef.current = fn })
@@ -123,8 +123,11 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
     }
     // Idle: lift the globe above the hero text
     if (phase === 'idle') map.fitBounds(US_BOUNDS, { padding: idlePadding(), pitch: 0, bearing: 0, duration, essential: true })
-    else if (phase === 'searching' && destination)
-      map.flyTo({ center: destination, zoom: 13.2, pitch: 62, bearing: -20, padding, duration: duration * 1.4, essential: true })
+    else if (phase === 'searching' && origin && destination)
+      // Planning has started but its first live step hasn't played: frame the route the
+      // way that step will ("places"), so nothing jumps when it does. (This used to dive
+      // to the destination and orbit it, then jump back out for the live steps.)
+      fit([origin, destination], ROUTE_VIEW.pitch, ROUTE_VIEW.maxZoom)
     else if (choices?.length) fit(choices.map((c) => c.coords), 20, 6)
     else if (phase === 'results' && focusHotel)
       // An open hotel card: close enough to see the building in 3D
@@ -147,7 +150,6 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a live focus runs once per key
   }, [loaded, phase, origin, destination, choices, padding, hotelFocus, hotels, groundLegs, focus?.key, focusHotelKey])
 
-  // Searching (without a live focus): orbit the destination city.
   // Idle: drift slowly over the US. Moved by the change in drift each frame, so it carries on
   // from wherever a drag left it.
   const idleTime = useRef(0)
@@ -158,10 +160,6 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
     idleTime.current += dt
     const after = drift(idleTime.current), c = map.getCenter()
     map.setCenter([c.lng + after[0] - before[0], c.lat + after[1] - before[1]])
-  })
-  useFrames(loaded && !held && phase === 'searching' && !focus, (dt) => {
-    const map = ref.current?.getMap()
-    if (map && !map.isEasing()) map.setBearing(map.getBearing() + dt * 0.008)
   })
 
   if (!MAPBOX_TOKEN) {

@@ -1,3 +1,4 @@
+import { motion } from 'motion/react'
 import { useState } from 'react'
 import { money } from './format.ts'
 import type { FlightTrends } from './types.ts'
@@ -15,8 +16,16 @@ type Series = NonNullable<FlightTrends['chart']>['series'][number]
 const code = (s: Series, home?: string) => s.home ? (home ?? 'Yours') : (s.label.match(/\(([A-Z]{3})/)?.[1] ?? s.label)
 const name = (s: Series) => s.home ? 'Your route' : s.label.replace(/^(From|To) /, '')
 
-// Average fare by quarter: one line per airport the agent weighed, price up the side
-export function FareChart({ trends, homeCode }: { trends: FlightTrends; homeCode?: string }) {
+// The first-time draw: the axes fade in, then each line traces itself in turn, then its
+// points and end label. Seconds from when the chart starts to show.
+const AXES_AT = 0.15, LINES_AT = 0.55, LINE_GAP = 0.18, LINE_TIME = 0.9
+const lineAt = (k: number) => LINES_AT + k * LINE_GAP
+const fadeIn = (draw: boolean, delay: number) => draw
+  ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { delay, duration: 0.3 } } : {}
+
+// Average fare by quarter: one line per airport the agent weighed, price up the side.
+// `draw` plays the draw-in above (the first time the chart opens); otherwise it just shows.
+export function FareChart({ trends, homeCode, draw = false }: { trends: FlightTrends; homeCode?: string; draw?: boolean }) {
   const chart = trends.chart
   const [hover, setHover] = useState<number | null>(null)
   if (!chart) return null
@@ -51,35 +60,43 @@ export function FareChart({ trends, homeCode }: { trends: FlightTrends; homeCode
   for (let j = 1; j < ends.length; j++) ends[j].y = Math.max(ends[j].y, ends[j - 1].y + 11)
 
   return (
-    <figure className="mt-4">
+    <figure>
       <div className="relative">
         <svg viewBox={`0 0 ${W} ${H}`} className="w-full overflow-visible" role="img"
           aria-label={`Average fare by quarter, ${chart.years}, for ${series.map(name).join(', ')}`}
           onMouseLeave={() => setHover(null)}>
-          {ticks.map((t) => (
-            <g key={t}>
-              <line x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} stroke="rgb(255 255 255 / 0.08)" />
-              <text x={PAD.left - 6} y={y(t)} dy="0.32em" textAnchor="end" className="fill-slate-400 font-mono text-[9px]">{money(t)}</text>
-            </g>
-          ))}
-          {quarters.map((q, i) => (
-            <text key={q} x={x(i)} y={H - 8} textAnchor="middle" className="fill-slate-400 text-[9px]">{q}</text>
-          ))}
+          <motion.g {...fadeIn(draw, AXES_AT)}>
+            {ticks.map((t) => (
+              <g key={t}>
+                <line x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} stroke="rgb(255 255 255 / 0.08)" />
+                <text x={PAD.left - 6} y={y(t)} dy="0.32em" textAnchor="end" className="fill-slate-400 font-mono text-[9px]">{money(t)}</text>
+              </g>
+            ))}
+            {quarters.map((q, i) => (
+              <text key={q} x={x(i)} y={H - 8} textAnchor="middle" className="fill-slate-400 text-[9px]">{q}</text>
+            ))}
+          </motion.g>
           {hover != null && <line x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={H - PAD.bottom} stroke="rgb(255 255 255 / 0.25)" />}
           {series.map((s, k) => (
             <g key={s.label}>
               {pieces(s.values).map((d) => (
-                <path key={d} d={d} fill="none" stroke={SLOTS[k]} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+                <motion.path key={d} d={d} fill="none" stroke={SLOTS[k]} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round"
+                  {...(draw ? { initial: { pathLength: 0, opacity: 0 }, animate: { pathLength: 1, opacity: 1 },
+                    transition: { pathLength: { delay: lineAt(k), duration: LINE_TIME, ease: [0.33, 1, 0.68, 1] },
+                      opacity: { delay: lineAt(k), duration: 0.05 } } } : {})} />
               ))}
-              {s.values.map((v, i) => v != null && (
-                <circle key={i} cx={x(i)} cy={y(v)} r={hover === i ? 5 : 4} fill={SLOTS[k]} stroke={SURFACE} strokeWidth={2} />
-              ))}
+              <motion.g {...fadeIn(draw, lineAt(k) + LINE_TIME * 0.7)}>
+                {s.values.map((v, i) => v != null && (
+                  <circle key={i} cx={x(i)} cy={y(v)} r={hover === i ? 5 : 4} fill={SLOTS[k]} stroke={SURFACE} strokeWidth={2} />
+                ))}
+              </motion.g>
             </g>
           ))}
           {ends.map((e) => (
-            <text key={e.k} x={x(e.i) + 8} y={e.y} dy="0.32em" className="fill-slate-200 font-mono text-[9px] font-semibold">
+            <motion.text key={e.k} x={x(e.i) + 8} y={e.y} dy="0.32em" className="fill-slate-200 font-mono text-[9px] font-semibold"
+              {...fadeIn(draw, lineAt(e.k) + LINE_TIME)}>
               {code(series[e.k], homeCode)}
-            </text>
+            </motion.text>
           ))}
           {/* Hover targets: a full-height band per quarter, wider than the marks */}
           {quarters.map((q, i) => (
@@ -102,14 +119,14 @@ export function FareChart({ trends, homeCode }: { trends: FlightTrends; homeCode
         )}
       </div>
       {series.length > 1 && (
-        <figcaption className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-300">
+        <motion.figcaption {...fadeIn(draw, AXES_AT)} className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-300">
           {series.map((s, k) => (
             <span key={s.label} className="flex items-center gap-1.5">
               <span className="h-0.5 w-4 rounded-full" style={{ background: SLOTS[k] }} />
               {name(s)}
             </span>
           ))}
-        </figcaption>
+        </motion.figcaption>
       )}
       <table className="sr-only">
         <caption>Average each-way fare by quarter, {chart.years}</caption>

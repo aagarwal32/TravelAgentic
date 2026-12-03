@@ -216,7 +216,10 @@ the thread above. The chat routes need sign-in too:
 Replies use `CHAT_PROMPT` (US trips only, short, never a live price) with the newest 12
 messages and, once a plan exists, its facts from `services/agent/plan_facts.py`. When a run
 finishes a plan, `SUMMARY_PROMPT` writes 2-4 sentences from those facts, saved as the
-chat's next message and returned as the trip's `message`. Limits are in `routes/chats.py`
+chat's next message and returned as the trip's `message`. If the hotels couldn't be
+centered on the place asked for, a code-written sentence (`area_note`) leads the summary.
+Earlier plans in the chat are marked as replaced for replies, and planning again also
+reads what the latest plan used, so answers given on question cards carry over. Limits are in `routes/chats.py`
 (`LIMITS`): 40 messages and 5 plans per chat, 150 messages and 15 plans per user per day.
 
 Starting and resuming return `{id, pause, constraints, results, message}`; `pause` is the

@@ -44,7 +44,9 @@ def plan_facts(values: dict) -> Optional[dict]:
         facts["hotels"] = [{"name": p.get("name"), "role": p["role"].replace("_", " "), "total_usd": p["total_price"],
                             "per_night_usd": p["per_night"], "rating": p.get("rating"), "km_from_center": p["distance_km"]}
                            for p in picks[:HOTELS_IN_FACTS]]
-        facts["stay"] = {"checkin": hotels.get("checkin"), "checkout": hotels.get("checkout")}
+        # km_from_center is measured from here: the place asked for when the search used it
+        facts["stay"] = {"checkin": hotels.get("checkin"), "checkout": hotels.get("checkout"),
+                         "hotels_near": _hotels_near(hotels.get("area"))}
     elif hotels:
         facts["hotels"] = hotels.get("reason") or "no hotels found"
     if c.get("budget") is not None:
@@ -58,12 +60,38 @@ def plan_facts(values: dict) -> Optional[dict]:
         notes.append("the route has little recent fare history")
     if hotels.get("sandbox"):
         notes.append("hotel prices are sandbox test prices and may differ when booking")
-    area = hotels.get("area") or {}
-    if area and area.get("status") != "used":
-        notes.append(f"no hotels fit near {area.get('name') or area.get('query')}, so these are near the city center")
     if notes:
         facts["notes"] = notes
+    missed = area_note(hotels.get("area"))
+    if missed:
+        facts["area_note"] = missed
     return facts
+
+
+def _hotels_near(area: Optional[dict]) -> str:
+    return (area.get("name") or area["query"]) if area and area.get("status") == "used" else "the city center"
+
+
+# Why the hotels aren't near the place the traveler asked for (HotelArea status)
+AREA_MISSED = {
+    "over_budget": "nothing near {area} fits the budget",
+    "no_hotels": "no hotels near {area} had rooms for these dates",
+    "too_far": "{area} is too far from the destination city",
+    "not_found": "the hotel search couldn't find {area}",
+    "lookup_failed": "the hotel search couldn't look up {area} right now",
+}
+
+
+def area_note(area: Optional[dict]) -> Optional[str]:
+    """A sentence saying the hotels aren't near the place asked for, or None when they are
+    (or no place was asked for). Code-written and always in the summary (UI feedback 10:
+    the chat promised hotels by Disney World, and the plan quietly used the city center)."""
+    if not area or area.get("status") == "used":
+        return None
+    reason = AREA_MISSED.get(area.get("status"), AREA_MISSED["lookup_failed"])
+    name = area.get("name") or area["query"]
+    return (f"You asked to stay near {name}, but {reason.format(area=name)}, "
+            "so these hotels are near the city center.")
 
 
 def facts_text(facts: dict) -> str:
@@ -72,7 +100,7 @@ def facts_text(facts: dict) -> str:
 
 def fallback_summary(facts: dict) -> str:
     """A summary from templates, for when the AI call fails."""
-    parts = []
+    parts = [facts["area_note"]] if facts.get("area_note") else []
     flight = facts.get("recommended_flight")
     if flight:
         stops = "nonstop" if flight["stops"] == 0 else f"{flight['stops']} stop{'s' if flight['stops'] > 1 else ''}"

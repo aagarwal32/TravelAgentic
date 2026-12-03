@@ -1,7 +1,8 @@
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { bookingUrl, googleFlightsUrl } from './bookingLinks.ts'
 import { FareChart } from './FareChart.tsx'
+import { fareFacts } from './fareFacts.ts'
 import { hotelDetails, type HotelDetails, type Stay } from './hotels.ts'
 import { clock, day, duration, money, nextDay } from './format.ts'
 import { recommendedOffer, type FlightOffer, type FlightOffers, type FlightSlice, type FlightTrends, type HotelOptions, type HotelPick, type Place, type TripResponse } from './types.ts'
@@ -73,7 +74,7 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
 
       {budget && <motion.div {...rise(i++)}><BudgetBar budget={budget} flight={flightCost} hotel={picks[0]?.total_price} /></motion.div>}
 
-      {trends && trends.status === 'ok' && <motion.div {...rise(i++)}><FareInsight trends={trends} homeCode={trends.search_airports?.origin[0]} /></motion.div>}
+      {trends && trends.status === 'ok' && <motion.div {...rise(i++)}><FareInsight trends={trends} offers={offers} travelers={travelers} chartKey={trip.id} homeCode={trends.search_airports?.origin[0]} /></motion.div>}
 
       {offers && (
         <motion.section {...rise(i++)} aria-label="Flights" className="grid grid-cols-[minmax(0,1fr)] gap-3">
@@ -155,26 +156,70 @@ function BudgetBar({ budget, flight, hotel }: { budget: number; flight?: number;
   )
 }
 
-function FareInsight({ trends, homeCode }: { trends: FlightTrends; homeCode?: string }) {
+// Charts that have drawn in once this page load (by trip): opening one again just shows it.
+// In memory only, so a reload draws it again.
+const drawnCharts = new Set<string>()
+
+// The fare card: what the fares mean for this trip in a sentence or two, with the fare
+// history behind a button (UI feedback 6: the quarterly averages aren't prices for these
+// dates, so they're there for whoever wants them, not in the way)
+function FareInsight({ trends, offers, travelers, chartKey, homeCode }: {
+  trends: FlightTrends; offers?: FlightOffers; travelers: number; chartKey: string; homeCode?: string
+}) {
   const fits = trends.budget_check?.fits
+  const facts = fareFacts(trends, offers, travelers)
+  const reduce = useReducedMotion()
+  const [open, setOpen] = useState(false)
+  const [draw, setDraw] = useState(false) // decided when it opens: only the first time
+  const hasChart = !!trends.chart?.series.some((s) => s.values.some((v) => v != null))
+  const toggle = () => {
+    if (!open) { setDraw(!reduce && !drawnCharts.has(chartKey)); drawnCharts.add(chartKey) }
+    setOpen(!open)
+  }
   return (
-    <div className="glass rounded-3xl p-5">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm text-slate-300">Typical fare on this route</p>
-          <p className="font-mono text-2xl text-white">{money(trends.home?.avg_fare)}<span className="text-sm text-slate-400"> each way</span></p>
-          {trends.home?.limited_history && (
-            <p className="text-xs text-amber-200/80">Few recent fares on this route, so this is a rough guide.</p>
-          )}
-        </div>
+    <div className="glass grid gap-4 rounded-3xl p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {hasChart ? (
+          <button type="button" onClick={toggle} aria-expanded={open} aria-controls="fare-chart"
+            className="flex items-center gap-2 rounded-full border border-white/15 py-1.5 pr-4 pl-3 text-sm font-medium text-slate-100 transition
+              hover:border-white/30 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50
+              aria-expanded:bg-white/10">
+            {/* A line graph: axes and a rising line */}
+            <svg aria-hidden viewBox="0 0 20 20" className="size-4 text-sky-300" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 3v14h14" />
+              <path d="m6 12.5 3.2-3.5 2.6 2.4L16 6.5" />
+            </svg>
+            {open ? 'Hide fare chart' : 'Display fare chart'}
+          </button>
+        ) : <p className="text-sm text-slate-300">Fares on this route</p>}
         {fits != null && (
           <span className={`rounded-full px-3 py-1 text-xs font-medium ${fits ? 'bg-emerald-400/15 text-emerald-300' : 'bg-rose-400/15 text-rose-300'}`}>
             {fits ? 'Fits your budget' : 'Tight for your budget'}
           </span>
         )}
       </div>
-      <FareChart trends={trends} homeCode={homeCode} />
-      {trends.chart && <p className="mt-2 text-[10px] text-slate-500">Average each-way fare by quarter, {trends.chart.years} (DOT)</p>}
+      {/* Opening grows the card, then the chart draws in; hiding is quick */}
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div id="fare-chart" key="chart" className="-my-2 overflow-hidden py-2"
+            initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1, transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] } }}
+            exit={{ height: 0, opacity: 0, transition: { duration: 0.12, ease: 'easeIn' } }}>
+            <FareChart trends={trends} homeCode={homeCode} draw={draw} />
+            {trends.chart && <p className="mt-2 text-[10px] text-slate-500">Average each-way fare by quarter, {trends.chart.years} (DOT)</p>}
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {facts.length > 0 && (
+        <ul className="grid gap-2 text-sm">
+          {facts.map((f) => (
+            <li key={f.text} className="flex gap-2.5 text-slate-200">
+              <span aria-hidden className={`mt-[7px] size-1.5 shrink-0 rounded-full ${
+                f.tone === 'good' ? 'bg-emerald-300' : f.tone === 'bad' ? 'bg-amber-300' : 'bg-slate-400'}`} />
+              {f.text}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }

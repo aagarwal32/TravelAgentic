@@ -71,6 +71,60 @@ names that satisfy the length limits.
 
 ## Fixed
 
+### F34. The chat promised hotels by Disney World; the plan used the city center (UI feedback 10)
+
+Asked "which hotel is closest to Disney World?", the chat offered to "set the destination
+to Disney World", and the next plan still centered hotels on Orlando. The chat prompt
+didn't say the planner can center hotels on one named place (`hotel_area`); the condense
+step could drop the wish as a "maybe"; and when the area lookup missed, only a note in the
+facts said so. Now `CHAT_PROMPT` lists what re-planning can change (including one place to
+stay near, named in full, with the destination staying the city), `CONDENSE_PROMPT` writes
+an asked-about place as "hotel near <place>", the facts say where hotel distances are
+measured from (`stay.hotels_near`), and a missed area is a code-written sentence
+(`area_note` in `plan_facts.py`) that leads the summary. The card answers that were also
+lost on re-planning are F33.
+
+### F33. After planning again, the chat "corrected" an earlier plan's summary
+
+Planning Nashville → Kansas City, then planning again and answering Tampa on a question
+card, left the chat history holding the Nashville summary and a planning request that still
+said Nashville (card answers never reach the messages). The next reply took that summary
+for its own mistake about the Tampa plan and apologized for it, and a third plan would have
+gone back to Nashville. `routes/chats.py` now marks earlier plans' requests and summaries as
+replaced (`_text`), notes that cards may have changed the latest request, and gives the
+condense step the trip the latest plan actually used (`_transcript`). `CHAT_PROMPT` and
+`CONDENSE_PROMPT` say how to read those marks.
+
+### F32. The map dove to the destination for a moment as planning started (UI feedback 8)
+
+When planning started, the map entered its searching phase before the first live step had
+played. With no live focus yet, `TripMap.tsx` fell back to an older move: fly close to the
+destination (zoom 13) and orbit it. Then the first live step (`places`) framed the whole
+route and the camera jumped back out. Now, until that first step plays, the map frames the
+route the same way (`ROUTE_VIEW` in `live/reduce.ts`, shared with `places`), so the live
+steps carry on from where it already is. The searching orbit was removed. Driving trips
+have no `places` step: they go from the route view to the hotel area, their first live
+move.
+
+### F31. The fare chart wasn't about the user's dates (UI feedback 6)
+
+The results led with a chart of quarterly average fares for each nearby airport. Those
+are history, not prices for these dates. The fare card (`Results.tsx` `FareInsight`) now
+leads with facts from `src/fareFacts.ts` (checked by `fareFacts.check.ts`). They're
+built from the results' numbers, with no AI call, so a sentence never states a price the
+results don't hold:
+- How the recommended fare compares with the typical fare for the airports it uses. A
+  round trip is split in half, to match DOT's each-way averages; within $10 or 5% is
+  "about typical".
+- Whether a nearby airport was cheaper, from the searches for these dates
+  (`flight_offers.searches`: totals for all travelers). It falls back to the fare
+  history's savings, worded "typically".
+
+The chart sits behind a **Display fare chart** button. The first time it opens on a page
+load, the axes fade in and then each line draws in. After that it just shows (an
+in-memory set of trips already drawn). Hiding takes 0.12 s. The live panel's "Skip to
+results" was removed: results can't show before they exist.
+
 ### F30. No way to go back a step during planning (UI feedback 5)
 
 A wrong answer (a wrong city, say) couldn't be undone; the user had to start over.

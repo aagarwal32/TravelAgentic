@@ -103,6 +103,20 @@ class ChatRouteTests(unittest.TestCase):
             lines(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "Is that nonstop?"}))
         self.assertIn('"total_usd":248.3', self.replies[-1][0])
 
+    def test_the_summary_leads_with_a_missed_area_in_code_not_the_ai(self):
+        seen = []
+        facts = {"hotels": [], "area_note": "You asked to stay near Walt Disney World Resort, but it's too far."}
+
+        def summary(model, prompt, text):
+            seen.append(text)
+            return "Here's your plan."
+        chat_id, _ = self.start()
+        with patch.object(trips, "plan_facts", lambda values: facts), patch.object(trips, "generate", summary):
+            self.client.post(f"/api/chats/{chat_id}/plan")
+            trip = self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"value": "fly"}}).json()
+        self.assertEqual(trip["message"], "You asked to stay near Walt Disney World Resort, but it's too far. Here's your plan.")
+        self.assertNotIn("area_note", seen[0])   # not said twice
+
     def test_planning_again_starts_the_plan_over(self):
         chat_id, _ = self.start()
         self.client.post(f"/api/chats/{chat_id}/plan")
@@ -166,9 +180,37 @@ class HistoryTests(unittest.TestCase):
                 Message(role="user", content="Fly from Chicago to Austin", data={"kind": "plan"}),
                 Message(role="assistant", content="Here's your plan.", data={"kind": "summary"}),
                 Message(role="assistant", content="Anything else?")]
-        self.assertEqual(chats._history(msgs), [
-            {"role": "user", "content": "Chicago to Austin\n\n(Pressed Plan this trip: Fly from Chicago to Austin)"},
-            {"role": "assistant", "content": "Here's your plan.\n\nAnything else?"}])
+        history = chats._history(msgs)
+        self.assertEqual([turn["role"] for turn in history], ["user", "assistant"])
+        self.assertTrue(history[0]["content"].startswith("Chicago to Austin\n\n(Pressed Plan this trip: Fly from Chicago to Austin."))
+        self.assertIn("question cards may have changed details", history[0]["content"])
+        self.assertEqual(history[1]["content"], "Here's your plan.\n\nAnything else?")
+
+    # Planned Nashville, then planned again and answered Tampa on a card: the reply took the
+    # Nashville summary for its own mistake and "corrected" it
+    PLANNED_TWICE = [
+        Message(role="user", content="Fly from Nashville to Kansas City", data={"kind": "plan"}),
+        Message(role="assistant", content="Your flight is BNA to MCI.", data={"kind": "summary"}),
+        Message(role="user", content="Fly from Nashville to Kansas City.", data={"kind": "plan"}),
+        Message(role="assistant", content="Your flight is TPA to MCI.", data={"kind": "summary"}),
+        Message(role="user", content="Which hotel is closest to downtown?")]
+
+    def test_an_earlier_plan_is_marked_as_replaced(self):
+        history = chats._history(self.PLANNED_TWICE)
+        self.assertEqual([turn["role"] for turn in history], ["user", "assistant", "user", "assistant", "user"])
+        self.assertIn("earlier plan, since replaced: Fly from Nashville", history[0]["content"])
+        self.assertEqual(history[1]["content"], "(Summary of an earlier plan, since replaced: Your flight is BNA to MCI.)")
+        self.assertIn("question cards may have changed details", history[2]["content"])
+        self.assertEqual(history[3]["content"], "Your flight is TPA to MCI.")   # the current plan's, unmarked
+
+    def test_planning_again_starts_from_what_the_last_plan_used(self):
+        transcript = chats._transcript(self.PLANNED_TWICE, {"from": "Tampa, FL", "to": "Kansas City, MO"})
+        self.assertEqual(transcript.splitlines(), [
+            "Traveler (an earlier plan, since replaced): Fly from Nashville to Kansas City",
+            "Traveler: Fly from Nashville to Kansas City.",
+            'Agent (the trip the latest plan used, after the traveler\'s answers): {"from":"Tampa, FL","to":"Kansas City, MO"}',
+            "Traveler: Which hotel is closest to downtown?"])
+        self.assertNotIn("the latest plan used", chats._transcript(self.PLANNED_TWICE, None))   # still on its cards
 
 
 class PlanFactsTests(unittest.TestCase):
@@ -192,6 +234,25 @@ class PlanFactsTests(unittest.TestCase):
         self.assertTrue(any("Delta" in note for note in facts["notes"]))
         self.assertTrue(any("sandbox" in note for note in facts["notes"]))
         self.assertIsNone(plan_facts({"constraints": {}}))   # nothing planned yet
+
+    def with_area(self, status, name="Walt Disney World Resort"):
+        hotels = {**self.VALUES["hotel_options"], "area": {
+            "query": "Walt Disney World Resort, Orlando, FL", "status": status, "name": name, "km_from_city_center": 30}}
+        return plan_facts({**self.VALUES, "hotel_options": hotels})
+
+    def test_hotel_distances_say_where_they_are_measured_from(self):
+        self.assertEqual(plan_facts(self.VALUES)["stay"]["hotels_near"], "the city center")
+        facts = self.with_area("used")
+        self.assertEqual(facts["stay"]["hotels_near"], "Walt Disney World Resort")
+        self.assertNotIn("area_note", facts)
+
+    def test_a_missed_area_is_said_plainly(self):
+        facts = self.with_area("over_budget")
+        self.assertEqual(facts["stay"]["hotels_near"], "the city center")
+        self.assertEqual(facts["area_note"], "You asked to stay near Walt Disney World Resort, but nothing near "
+                         "Walt Disney World Resort fits the budget, so these hotels are near the city center.")
+        self.assertIn("couldn't find Walt Disney World Resort, Orlando, FL", self.with_area("not_found", name=None)["area_note"])
+        self.assertTrue(fallback_summary(facts).startswith("You asked to stay near Walt Disney World Resort"))
 
     def test_fallback_summary_when_the_ai_is_unavailable(self):
         text = fallback_summary(plan_facts(self.VALUES))
