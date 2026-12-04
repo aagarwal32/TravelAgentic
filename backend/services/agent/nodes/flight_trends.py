@@ -12,6 +12,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from db.database import SessionLocal
+from services.agent.events import emit, money
 from models.location import Airport
 from services.agent.state import (CandidateDates, FlightTrends, TripConstraints,
                                   TripState, empty_result, flight_skip_reason)
@@ -21,7 +22,8 @@ from services.fare_trends_service import (
     get_quarterly_fares_for_markets, get_route_fare_for_markets, has_fresh_history,
     quarters_in_window, recent_quarters, select_alternative, select_departure_dates, select_near_miss,
 )
-from services.location_service import (NO_LOCATION_DATA, LocationDataMissing, drive_minutes,
+from services.fare_trends_service import ALTERNATIVE_MAX_HOME_FARE_RATIO, NEAR_MISS_MAX_DISTANCE_KM
+from services.location_service import (ALTERNATIVE_MARKET_RADIUS_KM, NO_LOCATION_DATA, LocationDataMissing, drive_minutes,
                                        market_airport_codes, nearby_alternative_markets, place_label,
                                        search_airport_codes)
 
@@ -137,7 +139,117 @@ def _hub(nearby: list, passenger_totals: dict, exclude: set) -> Optional[object]
     return None if busiest.market_id in exclude else busiest
 
 
-def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> FlightTrends:
+CANDIDATES_SHOWN = 8    # nearby markets shown on the live map per side, closest first (picks always)
+KEPT_REASON = {"alternative": "at least 20% cheaper", "near_miss": "a little cheaper, and close",
+               "hub": "the busiest airport nearby"}
+
+
+def _verdict(candidate: FareCandidate, kind: Optional[str], home_fare: Optional[float], stale: bool,
+             winner: Optional[tuple[str, FareCandidate]] = None) -> tuple[str, str]:
+    """(verdict, short reason) for one nearby market, mirroring select_alternative,
+    select_near_miss and _hub: the kind it was picked as, or "skipped" and why. winner is
+    the side's alternative (its main airport code and candidate), to name what beat it."""
+    if kind:
+        return kind, KEPT_REASON[kind]
+    if candidate.fare is None:
+        return "skipped", "no recent fare history" if stale else "no fares for these dates"
+    if home_fare is None:
+        return "skipped", f"{winner[0]} was picked instead" if winner else "no home fare to compare with"
+    if candidate.fare >= home_fare:
+        return "skipped", f"not cheaper ({money(candidate.fare)} vs {money(home_fare)})"
+    pct = round(100 * (home_fare - candidate.fare) / home_fare)
+    if candidate.fare <= ALTERNATIVE_MAX_HOME_FARE_RATIO * home_fare:
+        # Qualified, but one alternative per side: cheaper, or closer at a similar fare (select_alternative)
+        if winner is None:
+            return "skipped", f"{pct}% cheaper"
+        code, best = winner
+        return "skipped", (f"{pct}% cheaper, but {code} is cheaper" if best.fare is not None and best.fare < candidate.fare
+                           else f"{pct}% cheaper, but {code} is closer at a similar fare")
+    if candidate.distance_km > NEAR_MISS_MAX_DISTANCE_KM:
+        return "skipped", f"only {pct}% cheaper, and {round(candidate.distance_km)} km away"
+    return "skipped", f"only {pct}% cheaper"
+
+
+def _emit_airports(db: Session, c: TripConstraints, result: FlightTrends, considered: dict,
+                   verified: dict[str, int]) -> None:
+    """Live-map events: the two cities; per side, every nearby airport weighed with its
+    verdict (candidates), then the airports to search (airports); then the main points
+    as sentences: each airport kept and one summary of the skipped ones."""
+    origin, destination = c.origin_place, c.destination_place
+    emit("places", origin={"name": place_label(origin), "lat": origin.latitude, "lon": origin.longitude},
+         destination={"name": place_label(destination), "lat": destination.latitude, "lon": destination.longitude})
+    home = result["home"]
+    if not home["has_data"]:
+        emit("say", text="No fare history for this route, so I'll search live prices only.")
+    elif home.get("limited_history"):
+        emit("say", text=f"Only a few recent fares on {home['route']}, so its typical "
+                         f"{money(home['avg_fare'])} each way is a rough guide.")
+    # Each weighed market's main airport, ranked for the user's city like the search airports
+    mains = {}
+    for side, trends_side, place in (("origin", "departure", origin), ("destination", "arrival", destination)):
+        for market, *_ in considered.get(trends_side, []):
+            codes = market_airport_codes(db, place, verified, market.market_id)
+            if codes:
+                mains[(side, market.market_id)] = codes[0]
+    codes = {code for side in result["search_airports"].values() for code in side} | set(mains.values())
+    rows = {airport.iata: airport for airport in db.scalars(select(Airport).where(Airport.iata.in_(codes)))}
+    notes = []   # said after both sides are pinned, so the map shows an airport before it's explained
+    for side, trends_side, place in (("origin", "departure", origin), ("destination", "arrival", destination)):
+        weighed = sorted(considered.get(trends_side, []), key=lambda entry: entry[0].distance_km)
+        shown = [entry for i, entry in enumerate(weighed) if i < CANDIDATES_SHOWN or entry[2]]
+        winner = next(((mains.get((side, market.market_id)), candidate) for market, candidate, kind, _ in weighed
+                       if kind == "alternative"), None)
+        candidates, skipped = [], []
+        for market, candidate, kind, stale in shown:
+            code = mains.get((side, market.market_id))
+            airport = rows.get(code)
+            if airport is None:
+                continue
+            verdict, reason = _verdict(candidate, kind, home["avg_fare"], stale, winner)
+            candidates.append({"code": code, "name": airport.city or airport.name, "lat": airport.latitude,
+                               "lon": airport.longitude, "distance_km": round(market.distance_km),
+                               "avg_fare": _money(candidate.fare), "verdict": verdict, "reason": reason})
+            if verdict == "skipped":
+                skipped.append(f"{airport.city or code} ({reason})")
+        listed = []
+        for code in result["search_airports"][side]:
+            option = next((o for o in result["options"] if o["side"] == trends_side and code in o["airports"]), None)
+            airport = rows.get(code)
+            if airport is None:
+                continue
+            listed.append({"code": code, "name": airport.name, "lat": airport.latitude, "lon": airport.longitude,
+                           "role": option["kind"] if option else "home",
+                           "drive_min": result["drive_minutes"][side].get(code),
+                           "avg_fare": option["avg_fare"] if option else home["avg_fare"],
+                           "saves_each_way": option["savings_each_way"] if option else None})
+            if option is None:
+                continue
+            place_name = airport.city or code
+            if option["kind"] == "alternative" and option["savings_each_way"]:
+                notes.append(f"{place_name} ({code}) averages {money(option['savings_each_way'])} less each way. "
+                             "Checking it too.")
+            elif option["kind"] == "hub":
+                notes.append(f"Also checking {place_name} ({code}), the busiest airport nearby, for nonstops.")
+            elif option["kind"] == "near_miss":
+                notes.append(f"Also checking {place_name} ({code}): a little cheaper on average.")
+        # Your own airports first, then each nearby one weighed (the map drops them in this order)
+        home_entries = [{"code": a["code"], "name": rows[a["code"]].city or a["name"], "lat": a["lat"], "lon": a["lon"],
+                         "distance_km": None, "avg_fare": home["avg_fare"], "verdict": "home",
+                         "reason": f"{a['drive_min']} min drive" if a["drive_min"] is not None else "your airport"}
+                        for a in listed if a["role"] == "home"]
+        emit("candidates", side=side, radius_km=ALTERNATIVE_MARKET_RADIUS_KM,
+             center={"name": place_label(place), "lat": place.latitude, "lon": place.longitude},
+             home_fare=home["avg_fare"], candidates=home_entries + candidates)
+        emit("airports", side=side, airports=listed)
+        if skipped:
+            named = ", ".join(skipped[:3]) + (f" and {len(skipped) - 3} more" if len(skipped) > 3 else "")
+            notes.append(f"Skipped near {place_label(place)}: {named}.")
+    for text in notes:
+        emit("say", text=text)
+
+
+def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> tuple[FlightTrends, dict]:
+    """(the trends result, each side's weighed markets with their verdicts for the live map)."""
     origin, destination = c.origin_place, c.destination_place
     origin_id, destination_id = origin.dot_market_id, destination.dot_market_id
     if c.depart_date is not None:
@@ -153,18 +265,23 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
     years = set(home_trend.get("years_covered", []))
     options = []
     series = [{"label": home_label,
-               "values": [_money(home_quarters[q]) for q in QUARTER_MONTHS], "home": True}]
+               "values": [_money(home_quarters[q]) for q in QUARTER_MONTHS], "home": True, "kind": "home"}]
     seasonal_alternatives = []
     selected, near_misses, hubs = {}, {}, {}
     recent = recent_quarters(db)
+
+    stale = set()   # (side, market) pairs without fresh history, for the live map's reasons
 
     def candidate_fare(side: str, market_id: int) -> Optional[float]:
         """The route's trip-quarter fare, or None when its history is thin or stale."""
         a = market_id if side == "departure" else origin_id
         b = destination_id if side == "departure" else market_id
         if not has_fresh_history(db, a, b, quarters, recent):
+            stale.add((side, market_id))
             return None
         return get_route_fare_for_markets(db, a, b, quarters)
+
+    considered = {}   # side -> [(market, FareCandidate, verdict, reason)], for the live map
 
     for side, place in (("departure", origin), ("arrival", destination)):
         nearby = nearby_alternative_markets(db, place, sizes.passenger_totals, verified)
@@ -176,6 +293,9 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
         hub = _hub(nearby, sizes.passenger_totals,
                    {picked.market_id for picked in (choice, near) if picked is not None})
         selected[side], near_misses[side], hubs[side] = choice, near, hub
+        picked_kinds = {m.market_id: kind for m, kind in ((choice, "alternative"), (near, "near_miss"), (hub, "hub")) if m}
+        considered[side] = [(market, candidate, picked_kinds.get(market.market_id), (side, market.market_id) in stale)
+                            for market, candidate in zip(nearby, candidates)]
         hub_fare = next((candidate.fare for candidate in candidates
                          if hub is not None and candidate.market_id == hub.market_id), None)
         # The alternative is suggested and charted. A near miss and the hub are only
@@ -200,16 +320,19 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
                             "savings_each_way": (_money(home_fare - picked.fare)
                                                  if home_fare is not None and picked.fare is not None else None),
                             "suggested": suggested, "kind": kind, **_largest_carrier(db, a, b)})
-            if not suggested:
-                continue
-            years.update(trend.get("years_covered", []))
+            # Every airport weighed is charted (a line per airport); only the alternative's
+            # seasons also pick the candidate dates
             seasonal = get_quarterly_fares_for_markets(db, a, b)
-            seasonal_alternatives.append(seasonal)
-            series.append({"label": f"{'From' if side == 'departure' else 'To'} {market_label} ({'/'.join(codes)})",
-                           "values": [_money(seasonal[q]) for q in QUARTER_MONTHS], "home": False})
+            values = [_money(seasonal[q]) for q in QUARTER_MONTHS]
+            if any(v is not None for v in values):
+                years.update(trend.get("years_covered", []))
+                series.append({"label": f"{'From' if side == 'departure' else 'To'} {market_label} ({'/'.join(codes)})",
+                               "values": values, "home": False, "kind": kind})
+            if suggested:
+                seasonal_alternatives.append(seasonal)
     candidates = _candidate_dates(c, home_quarters, seasonal_alternatives)
     if not candidates:
-        return empty_result("empty", "no representable return dates within the departure window")
+        return empty_result("empty", "no representable return dates within the departure window"), {}
     cost = estimate_flight_cost(home_fare, c.travelers, c.trip_type)
     search_airports = {
         key: search_airport_codes(
@@ -220,7 +343,7 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
         for key, side, place in (("origin", "departure", origin),
                                  ("destination", "arrival", destination))
     }
-    return {
+    result: FlightTrends = {
         "status": "ok",
         "home": {"route": home_label, "avg_fare": _money(home_fare), "has_data": home_fare is not None,
                  # e.g. Champaign → Denver: 3 rows, none in Oct-Dec, so $324 is an all-year mean
@@ -246,19 +369,25 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> Fligh
         "budget_check": {"typical_trip_total": _money(cost),
                          "fits": None if cost is None or c.budget is None else cost <= c.budget},
     }
+    return result, considered
 
 
 def flight_trends(state: TripState) -> dict:
     c = TripConstraints(**state["constraints"])
     skip = flight_skip_reason(c)
     if skip:
+        emit("stage", status="skipped")
         return {"flight_trends": empty_result("skipped", skip)}
     missing = _missing_dates(c)
     if missing:
         return {"flight_trends": empty_result("empty", missing)}
+    emit("stage", status="started")
     try:
         with SessionLocal() as db:
-            result = _analyze(db, c, read_verified_airport_markets(db))
+            verified = read_verified_airport_markets(db)
+            result, considered = _analyze(db, c, verified)
+            if result["status"] == "ok":
+                _emit_airports(db, c, result, considered, verified)
     except (LocationDataMissing, AirportMetadataUnavailable) as exc:
         result = empty_result("empty", str(exc))
     except SQLAlchemyError:

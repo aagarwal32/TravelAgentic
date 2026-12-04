@@ -145,7 +145,11 @@ PLACE_FIELDS = {"origin": "origin_place", "destination": "destination_place"}
 
 def compute_missing(c: TripConstraints) -> list[str]:
     missing = []
+    drive = c.mode == "drive"
     for f in REQUIRED:
+        if f == "trip_type" and drive:
+            # A drive has no fares that depend on it; its stay length is asked below
+            continue
         if getattr(c, f) is None:
             missing.append(f)
         elif f in PLACE_FIELDS and getattr(c, PLACE_FIELDS[f]) is None:
@@ -154,7 +158,13 @@ def compute_missing(c: TripConstraints) -> list[str]:
     has_dates = c.depart_date or (c.flexible_start and c.flexible_end)
     if not has_dates:
         missing.append("depart_date")
-    if c.trip_type == "round_trip" and c.return_date is None and c.trip_nights is None:
+    if drive:
+        # Hotels are all a drive plans, so it needs a stay length: nights (a number box),
+        # unless a return date was already given. Asked even for an exact departure, where a
+        # flight would ask for the return date: a drive's return needs no flight dates.
+        if c.return_date is None and c.trip_nights is None:
+            missing.append("trip_nights")
+    elif c.trip_type == "round_trip" and c.return_date is None and c.trip_nights is None:
         # A return date or nights the user already gave needs no follow-up. Otherwise an
         # exact departure asks for the return date; a window (or no departure yet) asks
         # for nights, so the departure stays flexible and later steps know the stay length
@@ -227,7 +237,8 @@ class RouteOption(TypedDict):
     distance_km: float               # from the place's center to the closest of them
     avg_fare: Optional[float]
     savings_each_way: Optional[float]   # vs the home route; None if either has no data
-    # True: the alternative (>= 20% cheaper), suggested and charted. False: a near miss
+    # True: the alternative (>= 20% cheaper), suggested; its seasons pick the candidate
+    # dates. Every option is charted (ChartSeries.kind). False: a near miss
     # (within 150 km, 10-20% cheaper or >= $75 saved per trip) or the hub, only searched;
     # the reply mentions them when live prices beat the home airports.
     suggested: bool
@@ -244,6 +255,9 @@ class ChartSeries(TypedDict):
     label: str                       # "From Chicago (ORD/MDW)"
     values: list[Optional[float]]    # Q1..Q4 averages over all years; None = no data
     home: bool                       # the route the user asked for
+    # "home", or the option's kind: every airport weighed is charted (one line each) when
+    # its route has any quarterly fare; only the alternative also picks candidate dates
+    kind: Literal["home", "alternative", "near_miss", "hub"]
 
 
 class FareChart(TypedDict):
@@ -359,25 +373,32 @@ class FlightOffers(TypedDict):
     searches_made: NotRequired[int]          # guarded search attempts, including failed/blocked calls
     searches: NotRequired[list[FlightSearchLog]]   # one entry per attempt, in search order
     fetched_at: NotRequired[str]
-    cheapest_total: NotRequired[Optional[float]]   # hotel_search subtracts it from the budget
+    cheapest_total: NotRequired[Optional[float]]   # cheapest shortlisted total, for display
+    # The offer the trip would book (best_balance, else the cheapest): hotel dates and
+    # budget, the boarding pass and the map follow it. Set whenever status is "ok".
+    recommended_offer_id: NotRequired[str]
     shortlist: NotRequired[list[FlightOffer]]      # up to 20, chosen in code; every searched
                                                    # airport pair keeps its cheapest offer
     # Duffel is searched with no stop limit. With max_connections set, the shortlist keeps
     # only offers within it; if there are none, the fewest stops found, and this is True.
     stops_relaxed: NotRequired[bool]
     coverage: NotRequired[list[CoverageNote]]     # largest airlines missing from the results
+    airports: NotRequired[dict[str, list[float]]]  # {"ORD": [lon, lat]} for every shortlist airport (map)
 
 
 class HotelPick(TypedDict):
     # Why it was picked: "cheapest" (1), "better_value" (1: a bit pricier, better rated),
     # "upscale" (up to 3: nicer hotels still within hotel_budget)
-    role: Literal["cheapest", "better_value", "upscale"]
+    role: Literal["cheapest", "better_value", "upscale", "other"]   # other: fills up to 3 when nothing beats the cheapest
     hotel_id: str
     name: Optional[str]
     total_price: float               # whole stay, all rooms
     per_night: float
     rating: Optional[float]          # guest rating, 0-10
     distance_km: float               # from the destination's center
+    latitude: NotRequired[float]     # LiteAPI's position, for the frontend map
+    longitude: NotRequired[float]
+    address: NotRequired[str]        # street address, e.g. "701 E 11th St"
     matched_amenities: NotRequired[list[str]]
     missing_amenities: NotRequired[list[str]]
     # Set only when the AI matched hotel_preferences: "good" or "partial", and a short why.
@@ -396,6 +417,8 @@ class HotelArea(TypedDict):
     status: Literal["used", "not_found", "too_far", "lookup_failed", "over_budget", "no_hotels"]
     name: Optional[str]                  # LiteAPI's name for the place, when found
     km_from_city_center: Optional[float]
+    latitude: NotRequired[float]         # where LiteAPI put it (also when too far), for the map
+    longitude: NotRequired[float]
 
 
 class HotelOptions(TypedDict):
@@ -406,7 +429,7 @@ class HotelOptions(TypedDict):
     checkin: NotRequired[str]
     checkout: NotRequired[str]
     rooms: NotRequired[int]
-    hotel_budget: NotRequired[float]         # trip budget minus the cheapest flight, if any
+    hotel_budget: NotRequired[float]         # trip budget minus the recommended flight, if any
     over_budget: NotRequired[bool]           # even the cheapest hotel doesn't fit
     picks: NotRequired[list[HotelPick]]      # up to 5, cheapest first, all within hotel_budget
     radius_m: NotRequired[int]
@@ -424,7 +447,8 @@ class TripState(TypedDict):
     optional_asked: NotRequired[bool]          # optional stack already shown
     field_error: NotRequired[Optional[str]]    # error text for the next card
     # Places offered on an open "Which Greenville?" card, as card options
-    # ({"destination_place": [{"value": "us-sc-greenville", "label": "Greenville, SC"}, ...]}).
+    # ({"destination_place": [{"value": "us-sc-greenville", "label": "Greenville, SC",
+    #   "latitude": 34.85, "longitude": -82.39}, ...]}).
     # Saved by extract so clarify builds the card without a database lookup.
     place_choices: NotRequired[dict[str, list[dict]]]
     messages: Annotated[list, add_messages]   

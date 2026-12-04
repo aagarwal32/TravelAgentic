@@ -1,5 +1,7 @@
+import re
 from typing import Optional
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
+from pydantic_core import PydanticCustomError
 
 
 class UserRegisterRequest(BaseModel):
@@ -8,6 +10,27 @@ class UserRegisterRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     first_name: Optional[str] = Field(default=None, max_length=25)
     last_name: Optional[str] = Field(default=None, max_length=25)
+
+    @field_validator("username")
+    @classmethod
+    def reject_email_username(cls, value: str) -> str:
+        if re.fullmatch(r"[^\s@]+@[^\s@]+", value.strip()):
+            raise PydanticCustomError("email_username", "Choose a username other than an email address.")
+        return value
+
+
+class EmailRequest(BaseModel):
+    email: EmailStr
+
+
+class EmailLinkRequest(BaseModel):
+    token: SecretStr
+    password: SecretStr
+
+
+class GoogleSignInRequest(BaseModel):
+    credential: str = Field(min_length=1, max_length=16384)
+    password: Optional[str] = Field(default=None, max_length=128)
 
 
 class UserResponse(BaseModel):

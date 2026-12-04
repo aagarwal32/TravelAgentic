@@ -1,5 +1,9 @@
 # Trip-intake agent
 
+> [!WARNING]
+> **⚠️ Before changing code, read [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md)**: open
+> problems (including a live Duffel key in the shared `.env`) and fixes that must not be undone.
+
 The LangGraph agent in `backend/services/agent/` turns a user's trip request into
 validated trip details (`TripConstraints` in `state.py`) before planning starts.
 
@@ -32,7 +36,7 @@ first request ─► extract ─┬─ required detail missing → clarify      
 
 | Card | Input |
 |---|---|
-| Fly or drive, one-way or round trip, layovers | buttons |
+| Fly or drive, one-way or round trip (flights only), layovers | buttons |
 | Travelers, budget | number |
 | Return date | date picker |
 | Departure date | date or range picker, **or** typed text ("sometime in March") |
@@ -94,7 +98,8 @@ an exact departure asks for the return date and a departure window asks for nigh
 
 | Trip | What intake needs | Card asked if missing |
 |---|---|---|
-| One-way | departure date or window | none |
+| Drive (never asked one-way or round trip) | departure date or window, and `trip_nights` or `return_date` | "How many nights do you want to stay?" (number, 1 to 30), even after an exact departure: hotels are all a drive plans |
+| One-way flight | departure date or window | none |
 | Round trip, exact departure date | `return_date` or `trip_nights` (code fills in the other) | "When do you want to come back?" (date picker, from the departure date) |
 | Round trip, departure window | `return_date` or `trip_nights`; both are kept if supplied and compatible | "How many nights do you want to stay?" (number, 1 to 30) |
 
@@ -186,12 +191,79 @@ graph's structure is sent. Git ignores the generated image.
 
 ## Using the graph from a route
 
-The graph uses in-memory checkpoints: state lasts while the process runs and is lost
-on restart. A chat route starts a chat with
-`graph.invoke(start_state(text, model), config)` and resumes after each card with
-`graph.invoke(Command(resume=answer), config)`, using the same thread id each time
-(`chat-<chat id>`). The pause value (`result["__interrupt__"][0].value`) is the card
-or the optional stack to show.
+`routes/trips.py` serves the graph over HTTP. Every route needs a signed-in user (the
+session cookie from `/api/auth/session` or `/google`, or a bearer token) and sees only
+that user's trips; another user's trip id is a 404.
+
+| Route | What it does |
+|---|---|
+| `POST /api/trips {text}` | Starts a trip: a `chats` row (title = the text) and the graph thread `chat-<id>` (`start_state(text, model)`) |
+| `POST /api/trips/{id}/resume {resume}` | Answers the card it paused on (`Command(resume=answer)`) |
+| `POST /api/trips/{id}/back` | Back to the question before the current one: replays the graph from the checkpoint where it was first asked (found by walking this trip's checkpoint parents, skipping the same card re-asked), so the later answers are dropped. No AI or search calls; 409 when there's no earlier question. Trips report `can_go_back` |
+| `GET /api/trips` | The user's trips, newest first: id, title, destination, status (`asking`, `planning`, `stopped`, `done`) |
+| `GET /api/trips/{id}` | A saved trip, as the two routes above return it (the frontend reopens it after a refresh) |
+| `DELETE /api/trips/{id}` | Deletes the trip and its saved graph state |
+
+A trip is one **chat** (`routes/chats.py`): its messages are in `messages`, its plan is
+the thread above. The chat routes need sign-in too:
+
+| Route | What it does |
+|---|---|
+| `POST /api/chats {text}` | A new chat starting with this message; streams the agent's reply |
+| `POST /api/chats/{id}/messages {text}` | The next message; streams the reply as `{"type": "chat"}`, `{"type": "text", "delta"}` pieces, then `{"type": "message"}` (or `{"error", "status"}`) |
+| `GET /api/chats/{id}` | Messages (`kind`: `chat`, `plan` for a planning request, `summary` for the plan summary), the plan as the trip routes return it (or null), and usage against the limits |
+| `POST /api/chats/{id}/plan {request?}` | Plans from the conversation (condensed by one AI call, `CONDENSE_PROMPT`) or from `request` (a boarding-pass edit); streams like the trip routes. Planning again starts the plan over |
+
+Replies use `CHAT_PROMPT` (US trips only, short, never a live price) with the newest 12
+messages and, once a plan exists, its facts from `services/agent/plan_facts.py`. When a run
+finishes a plan, `SUMMARY_PROMPT` writes 2-4 sentences from those facts, saved as the
+chat's next message and returned as the trip's `message`. If the hotels couldn't be
+centered on the place asked for, a code-written sentence (`area_note`) leads the summary.
+Earlier plans in the chat are marked as replaced for replies, and planning again also
+reads what the latest plan used, so answers given on question cards carry over. Limits are in `routes/chats.py`
+(`LIMITS`): 40 messages and 5 plans per chat, 150 messages and 15 plans per user per day.
+Planning from the query box (`POST /api/trips`) checks the daily plan limit too.
+
+Starting and resuming return `{id, pause, constraints, results, message}`; `pause` is the
+card or optional stack to show, or null once planning is done. Graph state is saved with
+LangGraph's `SqliteSaver` in the `DATABASE_URL` file (in memory for any other database).
+Each user keeps their newest `MAX_SAVED_TRIPS` (30); starting another deletes the oldest
+and its saved state (not while it's planning or answering: the next new chat does). The graph runs in a worker thread: a second request on a running trip
+gets 409, and closing a stream stops the run after its current step.
+
+### Live progress events
+
+With `?stream=true` the answer is newline-delimited JSON, in this order of kinds:
+
+- **Progress events** while a planning node works: `{"seq", "type", "node", ...}`, sent
+  by `emit()` in `services/agent/events.py` (the full list of types and fields is in
+  its docstring). The frontend's map and status line read them:
+
+  | type | what it shows |
+  |---|---|
+  | `stage` | a planning node started or was skipped |
+  | `say` | one status sentence, from a code template (never the AI) |
+  | `places` | the two cities |
+  | `candidates` | per side, the search radius (400 km) and every airport weighed, yours first: position, distance, usual fare, `verdict` (home, alternative, near miss, hub or skipped) and a short `reason` ("32% cheaper, but IND is cheaper", "no recent fare history") |
+  | `airports` | each side's search airports: position, role (home, alternative, near miss, hub), drive minutes, average fare |
+  | `flight_search` | one Duffel search: `started`, then `done` (offers, cheapest), `empty` or `failed` |
+  | `flight_pick` | the recommended offer (`recommended_offer_id`) |
+  | `hotel_center` | where the hotel search is centered: the hotel area, then the city on a fallback (`because`) |
+  | `hotel_ring` | each radius as it's `searching`, then `done` (listed, priced, fit) |
+  | `hotels` | the picks with their positions |
+
+- `{"node": name}` when a node finishes (untyped: progress events also carry `node`,
+  so clients tell them apart by `type`).
+- `{"type": "ping"}` every 15 s while a step runs, to keep proxies from closing the stream.
+- Last, `{"trip": {...}}` or `{"error": ..., "status": ...}`.
+
+The final `trip` is the source of truth; events only show progress, with numbers from
+the same data. Under `invoke()` (the terminal demo, the non-streaming route, unit tests)
+`emit` does nothing. Example (Urbana → Orlando, staying near Walt Disney World):
+`places` → `airports` CMI (home), IND (alternative), PIA (near miss), ORD (hub) → a
+`flight_search` started/done pair per route → `flight_pick` IND → `hotel_center` Walt
+Disney World → `hotel_ring` 3, 8, 15 km → `hotel_center` Orlando (`because:
+over_budget`) → `hotel_ring` 10 km → `hotels`.
 
 ## Places (origin and destination)
 
@@ -351,7 +423,9 @@ tests also assert every successful payload field and its nested contract.
   marks an offer `from_alternative_airport` when its airport is in a trends option
   (suggested alternative, near miss or hub). All Duffel calls
   go through one guarded client limited by `DUFFEL_DAILY_SEARCH_LIMIT`. It writes
-  up to 20 shortlisted offers with measured `metrics` and `cheapest_total`, and a
+  up to 20 shortlisted offers with measured `metrics`, `cheapest_total`,
+  `recommended_offer_id` (the `best_balance` offer, else the cheapest: the flight the
+  hotel dates, hotel budget and frontend follow; `flight_service.recommended_offer`), and a
   `searches` list with each search's airports, dates, kind (`home`, `alternative`,
   `near_miss`, `hub`), offer count, cheapest price or error, so a route with no flights is
   visible.
@@ -377,9 +451,13 @@ tests also assert every successful payload field and its nested contract.
     the fewest stops found instead of nothing and sets `stops_relaxed: true`.
   - **Missing airlines (`coverage`).** Duffel doesn't sell every airline (Delta,
     United and Southwest are missing for us). When a searched route's largest
-    airline in Table 6 (`largest_carrier`, at least 30% of passengers) has no offer,
-    a note names it with its share, its homepage and a Google Flights link for the
-    same airports and dates. The app only shows these links; it never reads those
+    airline in Table 6 (`largest_carrier`, at least 30% of passengers) has no offer
+    while other airlines on that route do, a note names it with its share, its
+    homepage and a Google Flights link for the same airports and dates. A route with
+    no offers at all gets no note (it says nothing about one airline).
+  - **Sales horizon.** Airlines sell about 330 days ahead (`SALES_HORIZON_DAYS`). Probe
+    dates whose return (or one-way flight) is later are dropped; when none are left,
+    nothing is searched and `reason` says flights aren't on sale that far ahead. The app only shows these links; it never reads those
     sites.
   - `MAX_SEARCHES_PER_TRIP = 10` in `nodes/flight_search.py` caps each node run at
     ten guarded search attempts, in addition to the client's daily limit. Failed or
@@ -406,10 +484,13 @@ tests also assert every successful payload field and its nested contract.
     credentials or the allowance block further requests. It reports failures in
     `reason` and retains usable offers with `"ok"` status. A search with no usable
     offers returns `"empty"`, so hotels retain the full budget.
-- **`hotel_search`**: the stay dates (from the cheapest shortlisted flight, else trends'
-  first candidate dates, else the trip's own dates), rooms (one per 2 travelers) and
-  the hotel budget (budget minus `cheapest_total`). With no stay length (no
-  `trip_nights` and no return date, e.g. a one-way trip), it is `"skipped"`. These
+- **`hotel_search`**: the stay dates (from the recommended flight, `recommended_offer_id`,
+  else trends' first candidate dates, else the trip's own dates), rooms (one per 2
+  travelers) and the hotel budget (budget minus the recommended flight's total). A
+  flight landing before 6 am local time checks in the night before
+  (`EARLY_ARRIVAL_HOUR`). With no stay length (no `trip_nights` and no return date), it
+  is `"skipped"`; one-way flights are offered an optional nights card so they can get
+  hotels (a drive's nights are required). These
   inputs already work in the stub. Without flight/trend dates, a window plus
   return and nights uses return minus nights for check-in. Otherwise it uses the
   exact departure or window start, with checkout from the return date or nights.
@@ -475,7 +556,8 @@ radius and percentage thresholds; dollars are rounded only for presentation.
 `suggested: false`: the closest other candidate within 150 km that is cheaper than
 home but misses the 20% rule, and is at least 10% cheaper or saves at least $75 for
 the trip (fare savings × travelers × directions). It needs a home fare. It is
-searched by flight search but not charted or used for candidate dates; the reply
+searched by flight search and charted (every airport weighed gets a line in
+`chart.series`, with its `kind`), but not used for candidate dates; the reply
 mentions it only when live prices confirm it. Colorado Springs → Denver (18.3%,
 115 km) and Santa Barbara → Los Angeles (18.8%, 125 km) are near misses.
 

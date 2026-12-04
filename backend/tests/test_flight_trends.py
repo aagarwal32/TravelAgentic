@@ -139,10 +139,11 @@ class FlightTrendsTests(unittest.TestCase):
                     self.assertGreater(option["avg_fare"], 0)
                 self.assertGreaterEqual(option["distance_km"], 0)
                 self.assertLessEqual(option["distance_km"], 400)
-            suggested = [o for o in result["options"] if o["suggested"]]
-            self.assertEqual(len(result["chart"]["series"]), len(suggested) + 1)
-            self.assertEqual([s["home"] for s in result["chart"]["series"]],
-                             [True] + [False] * len(suggested))
+            # Home first, then a line per weighed airport with fare history (at most one per option)
+            charted = result["chart"]["series"]
+            self.assertEqual([(s["home"], s["kind"]) for s in charted[:1]], [(True, "home")])
+            self.assertLessEqual(len(charted), len(result["options"]) + 1)
+            self.assertTrue(all(not s["home"] and s["kind"] in ("alternative", "near_miss", "hub") for s in charted[1:]))
             for series in result["chart"]["series"]:
                 self.assertEqual(set(series), set(ChartSeries.__annotations__))
                 self.assertEqual(len(series["values"]), 4)
@@ -288,6 +289,64 @@ class FlightTrendsTests(unittest.TestCase):
         self.assertEqual(result["options"][0]["airports"], ["MDW", "ORD"])
         self.assertIsNone(result["options"][0]["savings_each_way"])
 
+    def test_events_send_the_places_and_each_search_airport(self):
+        events = []
+        with patch.object(node, "emit", side_effect=lambda event_type, **fields: events.append({"type": event_type, **fields})):
+            result = self.run_node()
+        self.assertEqual(events[0], {"type": "stage", "status": "started"})
+        places = next(e for e in events if e["type"] == "places")
+        self.assertEqual(set(places["origin"]), {"name", "lat", "lon"})
+        for side in ("origin", "destination"):
+            sent = next(e for e in events if e["type"] == "airports" and e["side"] == side)["airports"]
+            self.assertEqual([a["code"] for a in sent], result["search_airports"][side])
+            for airport in sent:
+                self.assertIsInstance(airport["lat"], float)
+                self.assertEqual(airport["drive_min"], result["drive_minutes"][side][airport["code"]])
+        roles = {a["code"]: a["role"] for e in events if e["type"] == "airports" for a in e["airports"]}
+        self.assertEqual((roles["CMI"], roles["MDW"]), ("home", "alternative"))
+        self.assertTrue(any(e["type"] == "say" and "(MDW)" in e["text"] for e in events))
+        json.dumps(events, allow_nan=False)
+
+    def test_candidates_show_every_airport_weighed_with_why(self):
+        self.real_selection()
+        self.add_fares(4, 2, [(2024, 1), (2024, 2), (2024, 3), (2024, 4)], 140)   # STL: fresh and 30% cheaper
+        events = []
+        with patch.object(node, "emit", side_effect=lambda event_type, **fields: events.append({"type": event_type, **fields})):
+            self.run_node()
+        origin = next(e for e in events if e["type"] == "candidates" and e["side"] == "origin")
+        self.assertEqual(origin["radius_km"], 400)
+        verdicts = {c["code"]: (c["verdict"], c["reason"]) for c in origin["candidates"]}
+        self.assertEqual(verdicts["STL"], ("alternative", "at least 20% cheaper"))
+        self.assertEqual(verdicts["MDW"], ("hub", "the busiest airport nearby"))
+        # The candidates come before the search airports, and the skipped ones are summed up once
+        kinds = [e["type"] for e in events]
+        self.assertLess(kinds.index("candidates"), kinds.index("airports"))
+        summary = [e["text"] for e in events if e["type"] == "say" and e["text"].startswith("Skipped near")]
+        self.assertLessEqual(len(summary), 2)   # at most one per side
+        self.assertTrue(all(c["reason"] for e in events if e["type"] == "candidates" for c in e["candidates"]))
+
+    def test_verdicts_mirror_the_selection_rules(self):
+        from services.fare_trends_service import FareCandidate
+        verdict = lambda fare, km=50, kind=None, stale=False: node._verdict(FareCandidate(1, fare, km), kind, 200.0, stale)
+        self.assertEqual(verdict(150, kind="alternative"), ("alternative", "at least 20% cheaper"))
+        self.assertEqual(verdict(None, stale=True), ("skipped", "no recent fare history"))
+        self.assertEqual(verdict(210), ("skipped", "not cheaper ($210 vs $200)"))
+        self.assertEqual(verdict(150), ("skipped", "25% cheaper"))
+        # Named against the side's alternative: cheaper, or closer at a similar fare
+        win = lambda fare: ("IND", FareCandidate(2, fare, 169))
+        self.assertEqual(node._verdict(FareCandidate(1, 150, 300), None, 200.0, False, win(140)),
+                         ("skipped", "25% cheaper, but IND is cheaper"))
+        self.assertEqual(node._verdict(FareCandidate(1, 150, 300), None, 200.0, False, win(160)),
+                         ("skipped", "25% cheaper, but IND is closer at a similar fare"))
+        self.assertEqual(verdict(180, km=300), ("skipped", "only 10% cheaper, and 300 km away"))
+        self.assertEqual(verdict(190), ("skipped", "only 5% cheaper"))
+
+    def test_skipped_trends_send_only_a_skipped_stage(self):
+        events = []
+        with patch.object(node, "emit", side_effect=lambda event_type, **fields: events.append({"type": event_type, **fields})):
+            self.run_node({**TRIP, "mode": "drive"})
+        self.assertEqual(events, [{"type": "stage", "status": "skipped"}])
+
     def test_search_airports_are_each_markets_main_airport_home_first(self):
         result = self.run_node()
         # Without sizes, the closest airport is the main one. EWR is in the home market
@@ -352,7 +411,8 @@ class FlightTrendsTests(unittest.TestCase):
         self.assertEqual([(o["airports"], o["suggested"]) for o in hub], [(["STL"], False)])
         self.assertIsNone(hub[0]["avg_fare"])   # thin history: still searched, just no average
         self.assertEqual(result["search_airports"]["origin"], ["CMI", "STL"])
-        self.assertEqual(len(result["chart"]["series"]), 1)   # the hub isn't charted
+        # Charted from its quarterly history, even though it's too thin for an average
+        self.assertIn("hub", [s["kind"] for s in result["chart"]["series"]])
 
     def test_no_separate_hub_when_the_busiest_market_is_already_the_alternative(self):
         self.real_selection()
@@ -400,14 +460,16 @@ class FlightTrendsTests(unittest.TestCase):
             db.add(self.fare_row(7, 99, 1, 900, passengers=10000))
             db.commit()
 
-    def test_near_miss_is_searched_but_not_suggested_or_charted(self):
+    def test_near_miss_is_searched_and_charted_but_not_suggested(self):
         self.add_near_miss_market()
         result = self.run_node()
         departure = [(o["airports"], o["avg_fare"], o["suggested"])
                      for o in result["options"] if o["side"] == "departure"]
         self.assertEqual(departure, [(["MDW", "ORD"], 150, True), (["BMI"], 170, False)])
         self.assertEqual(result["search_airports"]["origin"], ["CMI", "MDW", "BMI"])
-        self.assertNotIn("BMI", json.dumps(result["chart"]))
+        # Every airport weighed gets its own line on the chart
+        self.assertIn(("From Market 7, IL (BMI)", "near_miss"),
+                      [(s["label"], s["kind"]) for s in result["chart"]["series"]])
 
     def test_near_miss_needs_to_be_close_and_cheaper_enough(self):
         self.add_near_miss_market(lat=41.9)  # 15% cheaper but about 210 km away

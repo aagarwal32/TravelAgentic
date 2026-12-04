@@ -15,13 +15,15 @@ every price, stay in code; see pick_hotels.
 import json
 from datetime import date, datetime, timedelta, timezone
 from math import ceil
-from typing import Optional
+from typing import Callable, Optional
 
 from services.agent.state import (FlightOffers, FlightTrends, HotelArea, HotelOptions, HotelPick,
                                   TripConstraints, TripState, empty_result)
+from services.agent.events import emit, money
 from services.agent.llm import generate
 from services.agent.nodes.extract import parse_json_object
 from services.agent.prompts import HOTEL_PREFERENCES_PROMPT
+from services.flight_service import recommended_offer as pick_offer
 from services.hotel_service import AMENITY_FACILITIES, facility_names, find_area, search_hotels_with_prices
 from services.liteapi_client import LiteAPIError
 
@@ -41,6 +43,9 @@ AMENITY_POINTS = 0.5
 BETTER_VALUE_MAX_PRICE_RATIO = 1.25
 BETTER_VALUE_MIN_GAIN = 1.0
 UPSCALE_PICKS = 3
+# When nothing beats the cheapest pick (it's also the best), still show this many hotels
+# in all, filling with the next cheapest as "other": one option isn't a choice
+MIN_PICKS = 3
 
 # Preference step tuning (see rate_preferences).
 # Rating points a hotel gains when the AI says it fits hotel_preferences.
@@ -52,14 +57,36 @@ MAX_FACILITIES_SHOWN = 40
 WHY_MAX_CHARS = 120
 
 
-def _flight_stay(offers: FlightOffers) -> Optional[tuple[date, Optional[date]]]:
-    """Check-in = the cheapest shortlisted flight's arrival day; check-out = its return departure day."""
-    shortlist = offers.get("shortlist") or []
-    if offers.get("status") != "ok" or not shortlist:
+# Arrivals before this local hour need the previous night's room
+EARLY_ARRIVAL_HOUR = 6
+
+
+def recommended_offer(offers: Optional[FlightOffers]) -> Optional[dict]:
+    """The flight the trip would book: the one flight_search names in recommended_offer_id.
+
+    Results without the id (saved before it existed) fall back to the same rule,
+    flight_service.recommended_offer: best_balance, else the cheapest.
+    """
+    shortlist = (offers or {}).get("shortlist") or []
+    if not offers or offers.get("status") != "ok" or not shortlist:
         return None
-    cheapest = min(shortlist, key=lambda offer: offer["total_amount"])
-    checkin = date.fromisoformat(cheapest["outbound"]["arrive_at"][:10])
-    inbound = cheapest.get("inbound")
+    wanted = offers.get("recommended_offer_id")
+    named = next((offer for offer in shortlist if offer.get("offer_id") == wanted), None) if wanted else None
+    return named or pick_offer(shortlist)
+
+
+def _flight_stay(offers: FlightOffers) -> Optional[tuple[date, Optional[date]]]:
+    """Check-in = the recommended flight's arrival day; check-out = its return departure day.
+
+    A flight landing before EARLY_ARRIVAL_HOUR (local time) checks in the day before, so
+    someone landing at 1 a.m. already has a room for that night.
+    """
+    flight = recommended_offer(offers)
+    if flight is None:
+        return None
+    arrival = datetime.fromisoformat(flight["outbound"]["arrive_at"])
+    checkin = arrival.date() - timedelta(days=1 if arrival.hour < EARLY_ARRIVAL_HOUR else 0)
+    inbound = flight.get("inbound")
     return checkin, date.fromisoformat(inbound["depart_at"][:10]) if inbound else None
 
 
@@ -109,12 +136,11 @@ def room_count(travelers: int) -> int:
 
 
 def hotel_budget(state: TripState) -> float:
-    """The trip budget minus the cheapest flight, if flights found offers; never below 0."""
+    """The trip budget minus the recommended flight, if flights found offers; never below 0."""
     budget = TripConstraints(**state["constraints"]).budget or 0.0
-    offers = state.get("flight_offers")
-    cheapest = offers.get("cheapest_total") if offers and offers["status"] == "ok" else None
-    if cheapest is not None:
-        budget -= cheapest
+    flight = recommended_offer(state.get("flight_offers"))
+    if flight is not None:
+        budget -= flight["total_amount"]
     return round(max(budget, 0.0), 2)
 
 
@@ -141,6 +167,10 @@ def _pick(hotel: dict, role: str) -> HotelPick:
     pick: HotelPick = {"role": role, "hotel_id": hotel["hotel_id"], "name": hotel.get("name"),
                        "total_price": hotel["total_price"], "per_night": hotel["per_night"],
                        "rating": hotel.get("rating"), "distance_km": hotel["distance_km"]}
+    # Where it is, for the frontend map pin and booking link
+    for key in ("latitude", "longitude", "address"):
+        if hotel.get(key) is not None:
+            pick[key] = hotel[key]
     if "matched_amenities" in hotel:
         pick.update(matched_amenities=hotel["matched_amenities"], missing_amenities=hotel["missing_amenities"])
     if hotel.get("preference_fit"):
@@ -162,6 +192,8 @@ def _locate_area(c: TripConstraints) -> tuple[HotelArea, Optional[dict]]:
         return area, None
     area.update(name=found["name"], km_from_city_center=found["km_from_center"],
                 status="used" if found["status"] == "found" else found["status"])
+    if found.get("latitude") is not None and found.get("longitude") is not None:
+        area.update(latitude=found["latitude"], longitude=found["longitude"])
     if area["status"] != "used":
         return area, None
     return area, {"latitude": found["latitude"], "longitude": found["longitude"]}
@@ -209,6 +241,9 @@ def pick_hotels(hotels: list[dict]) -> tuple[list[HotelPick], bool]:
       least BETTER_VALUE_MIN_GAIN better (_quality); the best such hotel, cheaper on a tie.
     - upscale (up to 3): the pricier rest, better than the cheapest pick, split into price
       bands with the best hotel of each, so the 3 aren't near-duplicates at one price.
+    - other: when those give fewer than MIN_PICKS, the next cheapest of the rest that
+      cost at least the cheapest pick and, when rated hotels exist, are rated
+      RATING_FLOOR+ (they fit the budget but aren't better than the cheapest pick).
     """
     pool = sorted(hotels, key=lambda hotel: hotel["total_price"])
     floor_applied = False
@@ -239,16 +274,55 @@ def pick_hotels(hotels: list[dict]) -> tuple[list[HotelPick], bool]:
         members = nicer[band * len(nicer) // bands:(band + 1) * len(nicer) // bands]
         best = max(members, key=lambda hotel: (_quality(hotel), -hotel["total_price"]))
         picks.append(_pick(best, "upscale"))
+    chosen = {pick["hotel_id"] for pick in picks}
+    for hotel in rest:   # already cheapest first
+        if len(picks) >= MIN_PICKS:
+            break
+        # Never one the cheapest rule passed over: cheaper than it, or under the rating floor
+        # (a trusted rating) when rated hotels exist
+        skipped = hotel["total_price"] < cheapest["total_price"] or (rated and (_rating(hotel) or 0) < RATING_FLOOR)
+        if hotel["hotel_id"] not in chosen and not skipped:
+            picks.append(_pick(hotel, "other"))
+            chosen.add(hotel["hotel_id"])
     return sorted(picks, key=lambda pick: pick["total_price"]), floor_applied
+
+
+FALLBACK_SAY = {
+    "over_budget": "Nothing near {area} fits the budget, so looking near the city center.",
+    "no_hotels": "No hotels near {area}, so looking near the city center.",
+    "too_far": "{area} is too far from {city}, so looking near the city center.",
+    "not_found": "Couldn't find {area}, so looking near the city center.",
+    "lookup_failed": "Couldn't look up {area} right now, so looking near the city center.",
+}
+
+
+def _ring_events(on_widen_from: list) -> Callable[[dict], None]:
+    """on_progress for search_hotels_with_prices: a hotel_ring event per radius, and a
+    status sentence when the search has to widen."""
+    def report(info: dict) -> None:
+        if info["status"] == "searching" and on_widen_from:
+            emit("say", text=f"Few hotels fit within {on_widen_from[-1]:g} km; widening to {info['radius_km']:g} km.")
+        emit("hotel_ring", **info)
+        if info["status"] == "done":
+            on_widen_from.append(info["radius_km"])
+    return report
+
+
+def _center_event(name: str, lat: float, lon: float, source: str, because: Optional[str] = None) -> None:
+    emit("hotel_center", name=name, lat=lat, lon=lon, source=source,
+         **({"because": because} if because else {}))
 
 
 def hotel_search(state: TripState) -> dict:
     c = TripConstraints(**state["constraints"])
     if c.destination_place is None:
+        emit("stage", status="skipped")
         return {"hotel_options": empty_result("skipped", "destination not resolved to a place")}
     stay = stay_dates(state)
     if stay is None:
+        emit("stage", status="skipped")
         return {"hotel_options": empty_result("skipped", "no stay length (one-way trip without nights)")}
+    emit("stage", status="started")
     checkin, checkout = stay
     travelers = c.travelers or 1
     requested = c.hotel_amenities or []
@@ -261,23 +335,33 @@ def hotel_search(state: TripState) -> dict:
         "unmet_hard": [], "rating_floor_applied": False, "preferences_used": False,
     }
     if result["hotel_budget"] <= 0:
-        result.update(over_budget=True, reason="no budget left for hotels after the cheapest flight")
+        result.update(over_budget=True, reason="no budget left for hotels after the recommended flight")
         return {"hotel_options": result}
     area, spot = _locate_area(c) if c.hotel_area else (None, None)
     if area is not None:
         result["area"] = area
     search_args = (checkin, checkout, travelers, result["rooms"])
     search_options = {"max_total": result["hotel_budget"], "mode": c.mode, "amenities": amenities}
+    place = c.destination_place
+    city = f"{place.city}, {place.state}"
     try:
         found = None
         if spot is not None:
-            found = search_hotels_with_prices(spot, *search_args, **search_options, near_area=True)
+            emit("say", text=f"Looking for hotels near {area['name'] or area['query']}.")
+            _center_event(area["name"] or area["query"], spot["latitude"], spot["longitude"], "area")
+            found = search_hotels_with_prices(spot, *search_args, **search_options, near_area=True,
+                                              on_progress=_ring_events([]))
             if not found["hotels"]:
                 # Nothing near the place fits: say so and show hotels around the city instead
                 area["status"] = "over_budget" if found["cheapest"] else "no_hotels"
                 found = None
         if found is None:
-            found = search_hotels_with_prices(c.destination_place, *search_args, **search_options)
+            because = area["status"] if area is not None else None
+            emit("say", text=FALLBACK_SAY[because].format(area=area["name"] or area["query"], city=city)
+                 if because else f"Looking for hotels near the center of {city}.")
+            _center_event(city, place.latitude, place.longitude, "city", because)
+            found = search_hotels_with_prices(place, *search_args, **search_options,
+                                              on_progress=_ring_events([]))
     except LiteAPIError as exc:  # includes the daily call limit; never crash the graph
         result["reason"] = f"hotel search failed: {exc}"
         return {"hotel_options": result}
@@ -301,6 +385,13 @@ def hotel_search(state: TripState) -> dict:
     if picks:
         result.update(status="ok", picks=picks)
         del result["reason"]
+        prices = [pick["total_price"] for pick in picks]
+        emit("say", text=f"Found {len(picks)} hotel{'s' if len(picks) != 1 else ''} from "
+                         f"{money(min(prices))} to {money(max(prices))} for the stay.")
+        emit("hotels", sandbox=result.get("sandbox", False), picks=[
+            {"hotel_id": pick["hotel_id"], "name": pick.get("name"), "lat": pick.get("latitude"),
+             "lon": pick.get("longitude"), "role": pick["role"], "total_price": pick["total_price"]}
+            for pick in picks])
     elif found["unmet_hard"]:
         result.update(unmet_hard=found["unmet_hard"],
                       reason=f"no hotel lists {', '.join(found['unmet_hard'])} within {found['radius_km']:g} km")

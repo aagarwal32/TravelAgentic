@@ -43,7 +43,8 @@ shown with `stops_relaxed: true` instead of an empty result.
 
 **Airlines Duffel doesn't sell.** Our Duffel account has no Delta, United or
 Southwest offers. When a searched route's largest airline in Table 6 (at least 30%
-of its passengers) is missing from the results, `coverage` names it with its share,
+of its passengers) is missing from the results while other airlines on that route
+returned offers, `coverage` names it with its share,
 its homepage and a Google Flights link for the same airports and dates
 (`services/airlines.py`). These are links for the user only; nothing reads those
 sites. Airline access can be requested in the Duffel dashboard (More → Airlines).

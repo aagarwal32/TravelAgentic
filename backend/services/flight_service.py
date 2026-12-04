@@ -477,6 +477,20 @@ def _shortlist_offers(
     return [selected[key] for key in sorted(selected, key=by_price)]
 
 
+def recommended_offer(shortlist: list) -> "FlightOffer | None":
+    """The offer the trip would book: the shortlist's "best_balance" pick, else the cheapest.
+
+    best_balance ranks door to door (price, time with the drive to each airport, stops,
+    layovers), so a slightly cheaper fare into an airport hours away (IAH for Austin)
+    doesn't decide the trip. flight_search names it in recommended_offer_id; hotel_search
+    and the frontend follow that id.
+    """
+    if not shortlist:
+        return None
+    return next((offer for offer in shortlist if "best_balance" in offer.get("tags", [])),
+                min(shortlist, key=lambda offer: offer["total_amount"]))
+
+
 def _search_offers(
     origin: str,
     destination: str,

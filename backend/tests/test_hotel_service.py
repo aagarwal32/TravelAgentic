@@ -70,6 +70,9 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual(params["minRating"], 8)
         self.assertNotIn("facilityIds", result[0])
         self.assertIn(107, result[0]["facility_ids"])  # kept for amenity matching
+        # Position and address ride along for the frontend's map pins and booking links
+        self.assertTrue(all(isinstance(h["latitude"], float) and isinstance(h["longitude"], float) for h in result))
+        self.assertIn("address", result[0])
 
     def test_subkilometre_radius_excludes_outer_candidates_before_rounding(self):
         self.request.return_value = {"data": [
@@ -98,6 +101,28 @@ class HotelServiceTests(unittest.TestCase):
         self.assertTrue(all(isinstance(name, str) for name in result["amenities"]))
         self.assertEqual(len(result["amenities"]), len(set(result["amenities"])))
         self.assertNotIn("email", result)
+
+    def test_details_carry_description_photos_and_rooms(self):
+        # Shaped like LiteAPI's documented /data/hotel response
+        self.request.return_value = {"data": {
+            "name": "Example Inn", "normalizedDescription": "A quiet inn.\n\n  Near the park.  ",
+            "hotelDescription": "<p>ignored when the plain text is there</p>",
+            "hotelImages": [{"url": "https://img/2.jpg", "order": 2}, {"url": "https://img/1.jpg", "order": 5, "defaultImage": True},
+                            {"url": "https://img/2.jpg", "order": 3}],
+            "rooms": [{"roomName": "King Room", "normalizedDescription": "<b>Spacious</b> room", "roomSizeSquare": 28,
+                       "roomSizeUnit": "m2", "maxOccupancy": 2, "bedTypes": [{"quantity": 1, "bedType": "King bed", "bedSize": "193 cm"}],
+                       "roomAmenities": [{"amenitiesId": 1, "name": "Coffee maker"}], "photos": [{"url": "https://img/room.jpg"}]},
+                      {"roomName": None}]}}
+        result = hotels.get_hotel_details("example")
+        self.assertEqual(result["description"], "A quiet inn.\nNear the park.")
+        self.assertEqual(result["images"], ["https://img/1.jpg", "https://img/2.jpg"])   # default first, no repeats
+        self.assertEqual(result["rooms"], [{"name": "King Room", "description": "Spacious room", "size": "28 m2", "sleeps": 2,
+                                            "beds": ["1 King bed (193 cm)"], "amenities": ["Coffee maker"],
+                                            "photo": "https://img/room.jpg"}])
+        # The HTML description is a fallback, without its tags, and long text is cut at a word
+        self.request.return_value = {"data": {"name": "X", "hotelDescription": "<p>" + "word " * 400 + "</p>"}}
+        text = hotels.get_hotel_details("x")["description"]
+        self.assertTrue(text.endswith("…") and "<" not in text and len(text) <= hotels.DESCRIPTION_MAX_CHARS + 1)
 
     def test_missing_details_are_empty(self):
         self.request.return_value = {"data": None}
@@ -395,6 +420,35 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual([hotel["hotel_id"] for hotel in found["hotels"]], ["outer"])
         self.assertEqual((found["priced"], found["radius_km"], found["cheapest"]["hotel_id"]), (3, 12, "outer"))
 
+    def test_a_dense_center_leaves_rates_requests_for_the_wider_radii(self):
+        # Central Park: many hotels within 3 km, all over budget; cheaper ones 8 km out
+        inner = [{"id": f"in{i}", "latitude": 0.001 * i, "longitude": 0} for i in range(6)]
+        outer = inner + [{"id": "out", "latitude": 0.05, "longitude": 0}]
+        self.request.side_effect = [{"data": inner},
+                                    {"data": [{"hotelId": "in0", "price": 900}, {"hotelId": "in1", "price": 950}]},
+                                    {"data": [{"hotelId": "in2", "price": 990}]},
+                                    {"data": outer},
+                                    {"data": [{"hotelId": "in4", "price": 980}]},
+                                    {"data": [{"hotelId": "out", "price": 400}]}]
+        with patch.object(hotels, "PRICE_CANDIDATE_LIMIT", 2), patch.object(hotels, "MIN_AFFORDABLE_HOTELS", 1):
+            found = hotels.search_hotels_with_prices({"latitude": 0, "longitude": 0}, CHECKIN, CHECKOUT, 2,
+                                                     max_total=500, near_area=True)
+        radii = [call.kwargs["params"]["radius"] for call in self.request.call_args_list if "params" in call.kwargs]
+        self.assertEqual(radii, [3_000, 8_000])   # 2 rates requests at 3 km (in4, in5 left), then it widened
+        self.assertEqual([hotel["hotel_id"] for hotel in found["hotels"]], ["out"])
+
+    def test_low_rated_cheap_hotels_dont_stop_the_search(self):
+        listed = [{"id": "hostel", "latitude": 0.001, "longitude": 0, "rating": 3.1, "reviewCount": 400},
+                  {"id": "good", "latitude": 0.002, "longitude": 0, "rating": 8.4, "reviewCount": 900}]
+        self.request.side_effect = [{"data": listed},
+                                    {"data": [{"hotelId": "hostel", "price": 200}]},
+                                    {"data": [{"hotelId": "good", "price": 420}]}]
+        with patch.object(hotels, "PRICE_CANDIDATE_LIMIT", 1), patch.object(hotels, "MIN_AFFORDABLE_HOTELS", 1):
+            found = hotels.search_hotels_with_prices({"latitude": 0, "longitude": 0}, CHECKIN, CHECKOUT, 2,
+                                                     mode="fly", max_total=500)
+        # The 3.1-rated hostel fits the budget but the picks would leave it out: keep pricing
+        self.assertEqual(sorted(hotel["hotel_id"] for hotel in found["hotels"]), ["good", "hostel"])
+
     def test_over_budget_search_reports_the_cheapest_quote_and_stops_at_the_rate_cap(self):
         listed = [{"id": f"h{i}", "latitude": 0.001 * i, "longitude": 0} for i in range(10)]
         self.request.side_effect = [{"data": listed},
@@ -456,6 +510,18 @@ class HotelServiceTests(unittest.TestCase):
         radii = [call.kwargs["params"]["radius"] for call in self.request.call_args_list]
         self.assertEqual(radii, [km * 1000 for km in hotels.AREA_RADIUS_STEPS_KM])
         self.assertEqual(found["unmet_hard"], ["parking"])   # still hard on a drive trip
+
+    def test_on_progress_reports_each_radius_start_and_end(self):
+        no_parking = {"data": [{"id": "h1", "latitude": 0.001, "longitude": 0, "facilityIds": [107]}]}
+        self.request.side_effect = [no_parking] * 3
+        progress = []
+        hotels.search_hotels_with_prices(
+            {"latitude": 0, "longitude": 0}, CHECKIN, CHECKOUT, 2, mode="drive", max_total=600,
+            amenities=["parking"], near_area=True, on_progress=progress.append)
+        steps = hotels.AREA_RADIUS_STEPS_KM
+        self.assertEqual([(p["radius_km"], p["status"]) for p in progress],
+                         [(km, status) for km in steps for status in ("searching", "done")])
+        self.assertEqual(progress[1], {"radius_km": steps[0], "status": "done", "listed": 1, "priced": 0, "fit": 0})
 
     def test_unknown_amenity_fails_before_api(self):
         with self.assertRaises(ValueError):

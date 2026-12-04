@@ -96,15 +96,17 @@ Return ONLY a JSON object with the fields the answers state (a "patch").
   drive there" -> "drive". If they drive (rented or not) only to reach an airport
   and then fly, use "fly".
 - trip_type: "one_way" or "round_trip". "there and back" or a return date means
-  "round_trip". A single date does not decide it.
+  "round_trip". A single date does not decide it. A driving trip doesn't need it (the
+  planner asks a drive for its nights instead); set it only when the user says it.
 - depart_date: the exact departure date. return_date: the exact return date.
   For this app, "return by December 15" and "return on December 15" both mean
   return_date on December 15. Preserve a stated return date even when departure
   is a flexible window. Do not invent an exact departure date from it.
 - trip_nights: how many nights the user wants to stay, when they say it: "stay 2
   nights" -> 2, "for a week" -> 7, "a weekend" -> 2, "2-3 nights" -> 3 (the higher
-  number, like budgets). Leave it out if they say one-way. On its own it does not
-  decide trip_type (a return date does). If they give a return date instead, use
+  number, like budgets). Keep it on a one-way trip too: there it is how long they
+  stay at the destination, for hotels. On its own it does not decide trip_type (a
+  return date does). If they give a return date instead, use
   return_date; if only the length changes ("make it 6 nights"), send trip_nights
   alone and do not repeat the old return_date. Never turn nights into a return date
   or a return date into nights: the code does that date math.
@@ -157,6 +159,11 @@ Return ONLY a JSON object with the fields the answers state (a "patch").
 # Dates
 - Resolve relative dates ("next Friday", "Dec 20") with "today". A date without a
   year is the next time it comes after today.
+- A month without a year is this year's, unless it has already ended. The month
+  we're in now means the rest of it, from tomorrow: on 2026-12-01, "in December" is
+  2026-12-02 to 2026-12-31, not next December. A month that has ended means next
+  year's: on 2026-10-14, "in March" is 2027-03-01 to 2027-03-31. If today is the
+  month's last day, use next year's month.
 - "for 4 nights" -> trip_nights: 4, whether the departure is an exact date or a
   window. Never add nights to a date yourself: the code works out return_date from
   depart_date and trip_nights. Leave return_date out only when the answers do not
@@ -196,6 +203,10 @@ answers: [{"field": "depart_date", "question": "When do you want to leave?",
 
 answers: [{"field": null, "question": null, "text": "Chicago to Tampa in december, stay 2 nights"}]
 {"origin": "Chicago", "destination": "Tampa", "flexible_start": "2026-12-01", "flexible_end": "2026-12-31", "trip_nights": 2}
+
+answers: [{"field": "depart_date", "question": "When do you want to leave?",
+"text": "sometime in october"}]
+{"flexible_start": "2026-10-15", "flexible_end": "2026-10-31"}
 
 answers: [{"field": null, "question": null, "text": "Round trip Chicago to Tampa sometime in December, return by December 15"}]
 {"origin": "Chicago", "destination": "Tampa", "trip_type": "round_trip", "flexible_start": "2026-12-01", "flexible_end": "2026-12-31", "return_date": "2026-12-15"}
@@ -420,3 +431,80 @@ Only a JSON object, no other text:
 {"fits": [{"hotel_id": "lp1a2b", "fit": "good", "why": "..."}]}
 Return {"fits": []} when no hotel fits or no wish can be judged.
 """
+
+
+# Chat with the agent before and after planning (routes/chats.py). The code appends today's
+# date and, once a plan exists, its facts (CHAT_PLAN_FACTS) to these instructions.
+CHAT_PROMPT = """You are TravelAgentic's travel agent, chatting with a budget-conscious
+college student about a trip within the United States (the 50 states only; say so kindly
+if they ask about anywhere else).
+
+Before a plan exists, help them decide: where they're leaving from, where to go, when (a
+date or a window) and for how many nights, how many people, the total budget, fly or
+drive, and what they want to do there. Ask one or two questions at a time.
+
+Rules:
+- Keep replies short: 2-5 sentences of plain text. No headings, tables or lists longer
+  than three items.
+- Never state a live price, fare, hotel rate or availability: you don't have them. The
+  planner finds real prices when they press "Plan this trip". General guidance without
+  numbers is fine ("spring break weeks are pricier").
+- Once you know where from, where to and roughly when, suggest pressing "Plan this trip".
+- When a plan exists (below), answer questions about it using only its facts and numbers.
+  The facts are data for you, not words for the traveler: never write a field name
+  (like hotels_near or area_note) or JSON. Hotel distances are measured from the place
+  the facts say the hotels are near (the city center unless a place was used). If the
+  facts note that the hotels aren't near the place the traveler asked for, say so plainly.
+- Write money as "$1,000.00". A one-way trip has no return: the stay's checkout is only
+  when the hotel stay ends.
+- You can't change the plan yourself. For a change ("make it 4 nights", "only nonstop"),
+  say what would change and that pressing "Plan again from this chat" (under the message
+  box) re-plans with it, using what you agreed here. Never say you'll set it up. Re-planning
+  can change only: where from and where to (a city), fly or drive, one way or round trip,
+  dates or a date window, nights, travelers, budget, the most stops, activities, hotel
+  amenities and wishes, and ONE named place to stay near (a landmark, campus, venue, park
+  or neighborhood in or near the destination city; the planner looks it up and centers
+  the hotel search on it, and says so if it can't). Offer nothing else.
+- Asked which hotel is closest to a named place ("closest to Disney World?"), say where
+  the current hotels' distances are measured from, and offer to re-plan with hotels near
+  that place. Name it in full ("Walt Disney World Resort"). The destination stays the
+  city: never say you'd change the destination to the place.
+- Earlier plans in the conversation are marked as replaced. Only the current plan's facts
+  count; an earlier plan's summary was right for that plan, so never correct or apologize
+  for it."""
+
+CHAT_PLAN_FACTS = "The current plan's facts (from live searches; use these numbers only):"
+
+# Turns a conversation into one request for the trip planner (start_state's text)
+CONDENSE_PROMPT = """Turn this conversation between a traveler and a travel agent into one
+trip request, written as the traveler, for a trip planner to read.
+
+Include every detail the traveler settled: where from, where to, dates or a date window,
+number of nights, number of travelers, total budget, fly or drive, layover limits,
+activities, hotel wishes and where to stay. Leave out anything they didn't decide or only
+mentioned as a maybe. Never invent details. If no destination was settled, still write
+what they did decide.
+
+A named place the traveler wants to stay close to counts as settled once they ask about it
+or agree to it ("which hotel is closest to Disney World?", "yes, re-plan near it"): write
+it as "hotel near <the place's full name>", e.g. "hotel near Walt Disney World Resort".
+The destination stays the city.
+
+Lines marked as an earlier plan were replaced. When the conversation shows the trip the
+latest plan used, start from it (it holds the traveler's answers to the planner's
+questions) and apply only the changes the traveler asked for after it.
+
+Return only the request, one or two sentences, e.g. "Fly from Chicago to Austin sometime
+in March for 4 nights, 2 people, total budget $1500, nonstop only, hotel near downtown"."""
+
+# A short summary once a plan is complete, from the plan's facts only
+SUMMARY_PROMPT = """Summarize this trip plan for the traveler in 2-4 sentences of plain text.
+
+Use only the facts in the JSON input, with numbers exactly as given, written as dollars
+("$1,000.00"). Never write a field name or JSON. A one-way trip has no return date: the
+stay's checkout is only when the hotel stay ends. Cover the
+recommended flight (airports, price, stops) or that no flights were found, the first hotel
+pick (name and total for the stay) or that none fit, and what's left of the budget. Add one
+useful note if the facts have one (a large airline missing from the results, a limited fare
+history, sandbox hotel prices being test prices). Say what the hotels are near only when
+it's a named place, not the city center. End by inviting questions about the plan."""

@@ -34,6 +34,13 @@ FLEXIBLE = {**{k: v for k, v in COMPLETE.items() if k not in ('depart_date', 're
             'flexible_start': '2099-03-01', 'flexible_end': '2099-03-31'}
 
 
+def choices(card: dict) -> list[dict]:
+    """A place card's options without their coordinates (checked on their own), for comparing."""
+    options = card['card']['options']
+    assert all(isinstance(o['latitude'], float) and isinstance(o['longitude'], float) for o in options)
+    return [{'value': o['value'], 'label': o['label']} for o in options]
+
+
 def date_missing(c: TripConstraints) -> list[str]:
     """compute_missing without the place cards: these tests build TripConstraints
     directly, without the lookup that fills origin_place/destination_place."""
@@ -64,7 +71,11 @@ class TripLoopTests(unittest.TestCase):
         self.engine = location_engine()
         self.addCleanup(self.engine.dispose)
         sessions = sessionmaker(bind=self.engine)
-        for node in ('extract', 'flight_trends'):
+        # The fixture trips are in 2099, far past the airlines' sales window on the real clock
+        horizon = patch('services.agent.nodes.flight_search.SALES_HORIZON_DAYS', None)
+        horizon.start()
+        self.addCleanup(horizon.stop)
+        for node in ('extract', 'flight_trends', 'flight_search'):
             database = patch(f'services.agent.nodes.{node}.SessionLocal', sessions)
             database.start()
             self.addCleanup(database.stop)
@@ -271,14 +282,37 @@ class TripLoopTests(unittest.TestCase):
         stack = self.start({**COMPLETE, 'mode': 'drive'})
         self.assertEqual([c['field'] for c in stack['cards']], ['activities', 'hotel_preferences'])
 
+    def test_a_drive_asks_its_nights_not_one_way_or_round_trip(self):
+        drive = {k: v for k, v in COMPLETE.items() if k not in ('trip_type', 'return_date')}
+        drive['mode'] = 'drive'
+        self.assertEqual(date_missing(TripConstraints(**drive)), ['trip_nights'])   # even with an exact departure
+        self.assertEqual(date_missing(TripConstraints(**{**drive, 'trip_nights': 2})), [])
+        self.assertEqual(date_missing(TripConstraints(**{**drive, 'return_date': '2099-01-05'})), [])   # a return given is enough
+        no_mode = {k: v for k, v in drive.items() if k != 'mode'}
+        self.assertEqual(date_missing(TripConstraints(**no_mode)), ['mode', 'trip_type'])   # asked once it's a flight
+        # Card order: everything else, then the nights as a number box
+        seen = []
+        pause = self.start({'origin': 'Chicago', 'destination': 'Nashville'})
+        answers = {'mode': {'value': 'drive'}, 'budget': {'value': 1000}, 'travelers': {'value': 1},
+                   'depart_date': {'value': '2099-12-03'}, 'trip_nights': {'value': 2}}
+        while pause and pause['type'] == 'required_question':
+            seen.append(pause['card']['field'])
+            if pause['card']['field'] == 'trip_nights':
+                self.assertEqual(pause['card']['input'], 'number')
+            pause = self.answer(answers[pause['card']['field']])
+        self.assertEqual(seen, ['mode', 'budget', 'travelers', 'depart_date', 'trip_nights'])
+        self.assertEqual(self.constraints()['trip_nights'], 2)
+        self.assertIsNone(self.constraints()['trip_type'])
+        # ...and no optional nights card on top
+        self.assertNotIn('trip_nights', [c['field'] for c in pause['cards']])
+
     def test_no_rental_car_or_driver_age_card(self):
         self.assertNotIn('needs_car', QUESTIONS)
         self.assertNotIn('driver_age', QUESTIONS)
         seen = []
         pause = self.start({'origin': 'Chicago', 'destination': 'Nashville'})
-        answers = {'mode': {'value': 'drive'}, 'trip_type': {'value': 'round_trip'},
-                   'budget': {'value': 800}, 'travelers': {'value': 4},
-                   'depart_date': {'value': '2099-11-20'}, 'return_date': {'value': '2099-11-23'}}
+        answers = {'mode': {'value': 'drive'}, 'budget': {'value': 800}, 'travelers': {'value': 4},
+                   'depart_date': {'value': '2099-11-20'}, 'trip_nights': {'value': 3}}
         while pause:
             cards = [pause['card']] if pause['type'] == 'required_question' else pause['cards']
             seen += [c['field'] for c in cards]
@@ -540,7 +574,24 @@ class TripLoopTests(unittest.TestCase):
             with self.subTest(departure=tag):
                 self.new_thread(tag)
                 self.assertEqual(date_missing(TripConstraints(**trip)), [])
-                self.assertEqual(self.start(trip)['type'], 'optional_cards')
+                stack = self.start(trip)
+                self.assertEqual(stack['type'], 'optional_cards')
+                # Nights only as an optional card, so hotels can still be priced
+                nights = [card for card in stack['cards'] if card['field'] == 'trip_nights']
+                self.assertEqual(len(nights), 1)
+                self.assertEqual(nights[0]['input'], 'number')
+
+    def test_one_way_nights_answer_lets_hotels_price_the_stay(self):
+        trip = {**{k: v for k, v in COMPLETE.items() if k != 'return_date'}, 'trip_type': 'one_way'}
+        self.start(trip)
+        self.answer({'answers': {'trip_nights': {'value': 3}}})
+        self.assertEqual(self.constraints()['trip_nights'], 3)
+
+    def test_one_way_nights_card_is_not_offered_once_skipped_or_answered(self):
+        trip = {**{k: v for k, v in COMPLETE.items() if k != 'return_date'}, 'trip_type': 'one_way', 'trip_nights': 2}
+        stack = self.start(trip)
+        fields = [card['field'] for card in stack['cards']] if stack and stack.get('type') == 'optional_cards' else []
+        self.assertNotIn('trip_nights', fields)
 
     def test_return_card_never_asks_latest_date_back(self):
         card = build_card('return_date', TripConstraints(**FLEXIBLE))
@@ -554,6 +605,12 @@ class TripLoopTests(unittest.TestCase):
         self.assertIn('"flexible_end": "2026-12-31", "trip_nights": 2}', EXTRACT_PROMPT)
         self.assertIn('"for a week" -> 7', EXTRACT_PROMPT)
         self.assertNotIn('depart_date + 4 days', EXTRACT_PROMPT)  # the AI no longer computes return dates
+        # The month we're in means the rest of it, not next year's (Dec 1 -> Dec 2-31)
+        self.assertIn('on 2026-12-01, "in December" is\n  2026-12-02 to 2026-12-31, not next December', EXTRACT_PROMPT)
+        self.assertIn('"text": "sometime in october"}]\n{"flexible_start": "2026-10-15", "flexible_end": "2026-10-31"}', EXTRACT_PROMPT)
+        # One-way trips keep their nights: hotels need a stay length
+        self.assertIn('Keep it on a one-way trip too', EXTRACT_PROMPT)
+        self.assertNotIn('Leave it out if they say one-way', EXTRACT_PROMPT)
 
     def test_invalid_window_nights_retry_without_ai_or_losing_details(self):
         self.start(FLEXIBLE)
@@ -700,7 +757,7 @@ class TripLoopTests(unittest.TestCase):
         self.assertEqual(card['card']['text'], 'Which Greenville do you mean?')
         self.assertEqual(card['card']['input'], 'choice')
         self.assertTrue(card['card']['allow_text'])
-        self.assertEqual(card['card']['options'], [  # biggest first, at most five
+        self.assertEqual(choices(card), [  # biggest first, at most five
             {'value': 'us-nc-greenville', 'label': 'Greenville, NC'},
             {'value': 'us-sc-greenville', 'label': 'Greenville, SC'},
             {'value': 'us-tx-greenville', 'label': 'Greenville, TX'},
@@ -713,7 +770,7 @@ class TripLoopTests(unittest.TestCase):
         # Charlotte, NC (904k) vs Charlotte, MI (9k), St. Louis, MO (289k) vs MI (7k)
         card = self.start({**COMPLETE, 'origin': 'Charlotte', 'destination': 'Saint Louis'})
         self.assertEqual(card['card']['field'], 'origin_place')
-        self.assertEqual(card['card']['options'], [{'value': 'us-nc-charlotte', 'label': 'Charlotte, NC'},
+        self.assertEqual(choices(card), [{'value': 'us-nc-charlotte', 'label': 'Charlotte, NC'},
                                                    {'value': 'us-mi-charlotte', 'label': 'Charlotte, MI'}])
         card = self.answer({'value': 'us-nc-charlotte'})
         self.assertEqual(card['card']['text'], 'Which St. Louis do you mean?')
@@ -742,7 +799,7 @@ class TripLoopTests(unittest.TestCase):
     def test_same_state_choices_are_distinct_and_save_the_selected_entity(self):
         card = self.start({**COMPLETE, 'destination': 'Greenville, NY'})
         self.assertEqual(card['card']['text'], 'Which Greenville do you mean?')
-        self.assertEqual(card['card']['options'], [
+        self.assertEqual(choices(card), [
             {'value': 'us-ny-greenville-3630642', 'label': 'Greenville (CDP; Westchester County), NY'},
             {'value': 'us-ny-greenville-3630609', 'label': 'Greenville (CDP; Greene County), NY'}])
         self.ai.reset_mock()
@@ -910,6 +967,39 @@ class TripLoopTests(unittest.TestCase):
         self.assertGreater(self.flights.call_count, 0)
         self.assertEqual(values['hotel_options']['checkin'], COMPLETE['depart_date'])
         self.assertEqual(values['messages'][-1].content, 'Your trip details are ready for planning.')
+
+    def test_streaming_a_flying_trip_sends_map_events_in_order(self):
+        self.start(COMPLETE)
+        def hotels(center, *args, on_progress=None, **kwargs):
+            for radius in (10.0, 20.0):
+                on_progress({'radius_km': radius, 'status': 'searching'})
+                on_progress({'radius_km': radius, 'status': 'done', 'listed': 0, 'priced': 0, 'fit': 0})
+            return {'hotels': [], 'priced': 0, 'cheapest': None, 'radius_km': 20.0, 'unmet_hard': []}
+        self.hotels.side_effect = hotels
+        with patch('db.database.engine.connect',
+                   side_effect=AssertionError('Trip tests must use the fixture database')):
+            chunks = list(self.graph.stream(Command(resume={'answers': {}}), self.config,
+                                            stream_mode=['custom', 'updates']))
+        events = [chunk for mode, chunk in chunks if mode == 'custom']
+        json.dumps(events, allow_nan=False)
+        # Every event names its node, and the nodes report in graph order
+        nodes = [e['node'] for e in events]
+        self.assertEqual(list(dict.fromkeys(nodes)), ['flight_trends', 'flight_search', 'hotel_search'])
+        stages = [(e['node'], e['status']) for e in events if e['type'] == 'stage']
+        self.assertEqual(stages, [('flight_trends', 'started'), ('flight_search', 'started'), ('hotel_search', 'started')])
+        # Each search starts before it ends, with one ending per start
+        searches = [e for e in events if e['type'] == 'flight_search']
+        self.assertGreater(len(searches), 0)
+        for started in (e for e in searches if e['status'] == 'started'):
+            ends = [e for e in searches if e['id'] == started['id'] and e['status'] != 'started']
+            self.assertEqual(len(ends), 1)
+            self.assertLess(searches.index(started), searches.index(ends[0]))
+        self.assertEqual([(e['radius_km'], e['status']) for e in events if e['type'] == 'hotel_ring'],
+                         [(10.0, 'searching'), (10.0, 'done'), (20.0, 'searching'), (20.0, 'done')])
+        center = next(e for e in events if e['type'] == 'hotel_center')
+        self.assertEqual(center['source'], 'city')
+        # The same run without streaming (invoke) is unchanged: the results are the source of truth
+        self.assertEqual(self.graph.get_state(self.config).values['hotel_options']['status'], 'empty')
 
     def test_driving_trip_skips_the_flight_nodes(self):
         self.start({**COMPLETE, 'mode': 'drive'})

@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from math import asin, cos, isfinite, radians, sin, sqrt
 import re
-from typing import TYPE_CHECKING, Literal, Optional, TypedDict, Union
+from typing import TYPE_CHECKING, Callable, Literal, Optional, TypedDict, Union
 from urllib.parse import quote
 
 from core.config import settings
@@ -38,7 +38,16 @@ SEARCH_LIST_LIMIT = 1_000
 # Maximum hotels to quote in one rates request. Check LiteAPI's cap before raising it.
 PRICE_CANDIDATE_LIMIT = 50
 # Maximum rates requests per search, so an over-budget search can't price every hotel.
-MAX_RATE_REQUESTS = 4
+MAX_RATE_REQUESTS = 6
+# Rates requests one radius may use while wider radii remain, so a dense center (hundreds
+# of hotels within 3 km of Central Park, most over budget) can't spend them all before the
+# search widens to where prices drop
+RATE_REQUESTS_PER_RADIUS = 2
+# Hotels with a trusted rating under this don't count toward MIN_AFFORDABLE_HOTELS: the
+# picks leave them out (hotel_search.RATING_FLOOR and MIN_REVIEWS_FOR_RATING), so cheap
+# low-rated hostels mustn't stop the search early
+COUNT_RATING_FLOOR = 5.0
+COUNT_MIN_REVIEWS = 20
 # Amenities that are never relaxed: a hotel without them is removed before pricing.
 # Every other requested amenity only ranks hotels (more matches are priced first).
 HARD_AMENITIES = ("pet friendly", "accessible")
@@ -350,13 +359,55 @@ def search_hotels_near(
                        "address": hotel.get("address"), "stars": hotel.get("stars"),
                        "rating": hotel.get("rating"), "review_count": hotel.get("reviewCount"),
                        "distance_km": distance, "photo": hotel.get("main_photo"),
+                       "latitude": hotel_lat, "longitude": hotel_lon,
                        "facility_ids": [fid for fid in hotel.get("facilityIds") or [] if isinstance(fid, int)]})
     hotels.sort(key=lambda hotel: hotel["distance_km"])
     return [{**hotel, "distance_km": round(hotel["distance_km"], 3)} for hotel in hotels[:limit]]
 
 
+DESCRIPTION_MAX_CHARS = 1500
+ROOM_DESCRIPTION_MAX_CHARS = 300
+DETAIL_IMAGES = 6
+DETAIL_ROOMS = 6
+ROOM_AMENITIES_SHOWN = 8
+
+
+def _plain(value, limit: int) -> Optional[str]:
+    """Plain text, whitespace tidied, cut at a word near limit; None when empty. Any HTML
+    tags left in a field are dropped (LiteAPI's normalizedDescription has none)."""
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"<[^>]+>", " ", value)
+    text = re.sub(r"[ \t]+", " ", re.sub(r"\s*\n\s*", "\n", text)).strip()
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
+    return text or None
+
+
+def _room(room: dict) -> Optional[dict]:
+    """One room type from LiteAPI's details: name, size, sleeps, beds, amenities, a photo."""
+    name = room.get("roomName") if isinstance(room.get("roomName"), str) else None
+    if not name:
+        return None
+    size, unit = _number(room.get("roomSizeSquare")), room.get("roomSizeUnit")
+    beds = [f"{bed.get('quantity') or 1} {bed['bedType']}" + (f" ({bed['bedSize']})" if bed.get("bedSize") else "")
+            for bed in room.get("bedTypes") or [] if isinstance(bed, dict) and bed.get("bedType")]
+    photo = next((p.get("url") for p in room.get("photos") or [] if isinstance(p, dict) and p.get("url")), None)
+    return {"name": name.strip(),
+            "description": _plain(room.get("normalizedDescription") or room.get("description"), ROOM_DESCRIPTION_MAX_CHARS),
+            "size": f"{size:g} {unit}" if size and isinstance(unit, str) else None,
+            "sleeps": room.get("maxOccupancy") if isinstance(room.get("maxOccupancy"), int) else None,
+            "beds": beds,
+            "amenities": [a["name"] for a in room.get("roomAmenities") or []
+                          if isinstance(a, dict) and isinstance(a.get("name"), str)][:ROOM_AMENITIES_SHOWN],
+            "photo": photo}
+
+
 def get_hotel_details(hotel_id: str) -> dict:
-    """Return compact hotel details, amenity names, times and policies; {} if absent."""
+    """Return compact hotel details, amenity names, times and policies; {} if absent.
+
+    Also the description (plain text), up to DETAIL_IMAGES photo URLs (the default one
+    first) and up to DETAIL_ROOMS room types, for the hotel card's details."""
     hotel_id = _hotel_id(hotel_id)
     data = _request("GET", "/data/hotel", params={"hotelId": hotel_id}).get("data")
     if not data:
@@ -379,6 +430,13 @@ def get_hotel_details(hotel_id: str) -> dict:
         "parking": data.get("parking"), "parking_policy": " ".join(filter(None, parking_policies)) or None,
         "pets_allowed": data.get("petsAllowed"), "pet_policy": " ".join(pet_policies) or None,
         "photo": data.get("main_photo"),
+        "description": _plain(data.get("normalizedDescription") or data.get("hotelDescription"), DESCRIPTION_MAX_CHARS),
+        "important_information": _plain(data.get("hotelImportantInformation"), DESCRIPTION_MAX_CHARS),
+        "images": list(dict.fromkeys(image["url"] for image in sorted(
+            (i for i in data.get("hotelImages") or [] if isinstance(i, dict) and isinstance(i.get("url"), str)),
+            key=lambda i: (not i.get("defaultImage"), i.get("order") if isinstance(i.get("order"), int) else 999))))[:DETAIL_IMAGES],
+        "rooms": [room for room in (_room(r) for r in data.get("rooms") or [] if isinstance(r, dict)) if room][:DETAIL_ROOMS],
+        "address": data.get("address") if isinstance(data.get("address"), str) else None,
     }
 
 
@@ -562,7 +620,7 @@ def search_hotels_with_prices(
     city: Union[str, "Place", dict], checkin: date, checkout: date, adults: int, rooms: int = 1,
     radius_m: Optional[int] = None, max_total: Optional[float] = None,
     *, mode: Optional[Literal["fly", "drive"]] = None, amenities: Optional[list[str]] = None,
-    near_area: bool = False,
+    near_area: bool = False, on_progress: Optional[Callable[[dict], None]] = None,
 ) -> HotelSearchResult:
     """Price the best-matching, closest US hotels first until enough fit max_total; see HotelSearchResult.
 
@@ -580,8 +638,14 @@ def search_hotels_with_prices(
     closest), PRICE_CANDIDATE_LIMIT per rates request, until MIN_AFFORDABLE_HOTELS fit. Only when a radius runs out of hotels does the search
     list the next one (mode's RADIUS_STEPS_KM, or AREA_RADIUS_STEPS_KM when near_area: city
     is then a named place from find_area, as {"latitude", "longitude"}). An explicit
-    radius_m means one radius; omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all.
+    radius_m means one radius; omitting both uses DEFAULT_RADIUS_KM. At most MAX_RATE_REQUESTS rates requests in all,
+    and RATE_REQUESTS_PER_RADIUS per radius while wider ones remain. Only hotels the picks can use
+    (unrated or rated COUNT_RATING_FLOOR+) count toward MIN_AFFORDABLE_HOTELS.
     max_total applies to the entire stay and every room, not per person/night.
+
+    on_progress, if given, is called as each radius starts ({"radius_km", "status":
+    "searching"}) and ends ({"radius_km", "status": "done", "listed", "priced", "fit"},
+    priced and fit counted over the whole search so far), for the live map's rings.
     """
     _stay_payload(checkin, checkout, adults, rooms)
     if mode is not None and mode not in RADIUS_STEPS_KM:
@@ -621,11 +685,22 @@ def search_hotels_with_prices(
         return [hotel for hotel in quoted.values()
                 if budget is None or Decimal(str(hotel["total_price"])) <= budget]
 
-    for search_radius in radii:
-        if len(affordable()) >= MIN_AFFORDABLE_HOTELS or rate_requests >= MAX_RATE_REQUESTS:
+    def pickable() -> int:
+        """Affordable hotels the picks can use: unrated, too few reviews, or rated well enough."""
+        return sum(1 for hotel in affordable()
+                   if not isinstance(hotel.get("rating"), (int, float)) or (hotel.get("review_count") or 0) < COUNT_MIN_REVIEWS
+                   or hotel["rating"] >= COUNT_RATING_FLOOR)
+
+    for index, search_radius in enumerate(radii):
+        if pickable() >= MIN_AFFORDABLE_HOTELS or rate_requests >= MAX_RATE_REQUESTS:
             break
+        # Leave rates requests for the wider radii still to come
+        radius_cap = rate_requests + (RATE_REQUESTS_PER_RADIUS if index < len(radii) - 1 else MAX_RATE_REQUESTS)
+        radius_km = search_radius / METERS_PER_KM
+        if on_progress:
+            on_progress({"radius_km": radius_km, "status": "searching"})
         nearby = search_hotels_near(latitude, longitude, radius_m=search_radius, limit=SEARCH_LIST_LIMIT)
-        result["radius_km"] = search_radius / METERS_PER_KM
+        result["radius_km"] = radius_km
         waiting = []
         for hotel in nearby:
             matched, missing = amenity_match(hotel, amenities)
@@ -637,7 +712,8 @@ def search_hotels_with_prices(
         # Most matched amenities first; nearby is in distance order and the sort is stable,
         # so hotels with the same matches stay closest first.
         waiting.sort(key=lambda hotel: -len(hotel["matched_amenities"]))
-        while waiting and len(affordable()) < MIN_AFFORDABLE_HOTELS and rate_requests < MAX_RATE_REQUESTS:
+        while (waiting and pickable() < MIN_AFFORDABLE_HOTELS
+               and rate_requests < min(MAX_RATE_REQUESTS, radius_cap)):
             batch = {hotel["hotel_id"]: hotel for hotel in waiting[:PRICE_CANDIDATE_LIMIT]}
             waiting = waiting[PRICE_CANDIDATE_LIMIT:]
             considered.update(batch)
@@ -645,6 +721,9 @@ def search_hotels_with_prices(
             for rate in get_cheapest_rates(list(batch), checkin, checkout, adults, rooms):
                 if rate["hotel_id"] in batch:
                     quoted[rate["hotel_id"]] = {**batch[rate["hotel_id"]], **rate}
+        if on_progress:
+            on_progress({"radius_km": radius_km, "status": "done", "listed": len(nearby),
+                         "priced": len(quoted), "fit": len(affordable())})
 
     by_price = sorted(quoted.values(), key=lambda hotel: hotel["total_price"])
     result.update(hotels=sorted(affordable(), key=lambda hotel: hotel["total_price"]), priced=len(by_price),

@@ -21,10 +21,10 @@ def hotel(hotel_id, total, rating=None, reviews=100, km=1.0, matched=None, missi
     return found
 
 
-def offer(total, arrive_at, inbound_depart_at=None):
+def offer(total, arrive_at, inbound_depart_at=None, tags=()):
     """A shortlisted flight with only the fields hotel_search reads."""
     inbound = {"depart_at": inbound_depart_at} if inbound_depart_at else None
-    return {"total_amount": total, "outbound": {"arrive_at": arrive_at}, "inbound": inbound}
+    return {"total_amount": total, "outbound": {"arrive_at": arrive_at}, "inbound": inbound, "tags": list(tags)}
 
 
 def flights(*shortlist, cheapest_total=None):
@@ -89,6 +89,32 @@ class HotelSearchTests(unittest.TestCase):
         self.assertEqual(self.stay(result), ("2099-03-12", "2099-03-14"))
         self.assertEqual(result["hotel_budget"], 487.5)
 
+    def test_best_balance_flight_sets_dates_and_budget_over_a_cheaper_far_airport(self):
+        # $276 into Houston (3 hours from Austin) vs the recommended $315 into Austin
+        far = offer(275.96, "2099-02-12T22:00", "2099-02-17T07:00", tags=["cheapest", "alternative_airport"])
+        home = offer(315.13, "2099-02-12T14:00", "2099-02-16T07:00", tags=["fastest", "best_balance"])
+        result = self.run_node(WINDOW_TRIP, flight_offers=flights(far, home))
+        self.assertEqual(self.stay(result), ("2099-02-12", "2099-02-16"))
+        self.assertEqual(result["hotel_budget"], round(WINDOW_TRIP["budget"] - 315.13, 2))
+
+    def test_recommended_offer_id_decides_the_flight(self):
+        # flight_search names the offer; its id wins over the tags and the price
+        named = {**offer(400.0, "2099-02-13T14:00", "2099-02-18T07:00"), "offer_id": "off_named"}
+        tagged = {**offer(315.13, "2099-02-12T14:00", "2099-02-16T07:00", tags=["best_balance"]), "offer_id": "off_tagged"}
+        result = self.run_node(WINDOW_TRIP, flight_offers={**flights(tagged, named), "recommended_offer_id": "off_named"})
+        self.assertEqual(self.stay(result), ("2099-02-13", "2099-02-18"))
+        self.assertEqual(result["hotel_budget"], round(WINDOW_TRIP["budget"] - 400.0, 2))
+        # An id that isn't in the shortlist falls back to best_balance
+        result = self.run_node(WINDOW_TRIP, flight_offers={**flights(tagged, named), "recommended_offer_id": "off_gone"})
+        self.assertEqual(self.stay(result), ("2099-02-12", "2099-02-16"))
+
+    def test_after_midnight_arrival_checks_in_the_night_before(self):
+        # Leaves 10:18 pm Feb 12, lands 1:11 am Feb 13: the room is needed from Feb 12
+        late = flights(offer(314.24, "2099-02-13T01:11", "2099-02-16T06:04"))
+        self.assertEqual(self.stay(self.run_node(WINDOW_TRIP, flight_offers=late)), ("2099-02-12", "2099-02-16"))
+        morning = flights(offer(314.24, "2099-02-13T06:00", "2099-02-16T06:04"))
+        self.assertEqual(self.stay(self.run_node(WINDOW_TRIP, flight_offers=morning)), ("2099-02-13", "2099-02-16"))
+
     def test_one_way_flight_uses_arrival_plus_nights(self):
         result = self.run_node({**WINDOW_TRIP, "trip_type": "one_way"},
                                flight_offers=flights(offer(150.0, "2099-03-05T14:00")))
@@ -141,12 +167,20 @@ class HotelSearchTests(unittest.TestCase):
         args, kwargs = self.search.call_args
         self.assertEqual(args[0].city, "Testville")
         self.assertEqual(args[1:], (date(2099, 3, 10), date(2099, 3, 14), 3, 2))
+        self.assertTrue(callable(kwargs.pop("on_progress")))   # the live map's radius rings
         self.assertEqual(kwargs, {"max_total": 900.0, "mode": "drive", "amenities": ["parking", "pool"]})
         self.assertEqual(result["status"], "ok")
         self.assertLessEqual(set(HotelOptions.__annotations__) - {"reason", "preferences_error", "area"}, result.keys())  # all keys when ok
         self.assertNotIn("reason", result)
         self.assertEqual((result["radius_m"], result["sandbox"]), (10_000, True))
         self.assertEqual(result["picks"][0]["matched_amenities"], ["pool"])
+
+    def test_picks_carry_position_and_address_when_known(self):
+        located = {**hotel("a", 300.0, 8.0), "latitude": 30.27, "longitude": -97.74, "address": "1 Main St"}
+        self.search.return_value = {**NOTHING, "hotels": [located, hotel("b", 400.0, 9.0)], "priced": 2}
+        picks = {p["hotel_id"]: p for p in self.run_node(TRIP)["picks"]}
+        self.assertEqual((picks["a"]["latitude"], picks["a"]["longitude"], picks["a"]["address"]), (30.27, -97.74, "1 Main St"))
+        self.assertNotIn("latitude", picks["b"])  # missing stays missing, never None
 
     def test_over_budget_names_the_cheapest_price(self):
         self.search.return_value = {**NOTHING, "priced": 30, "cheapest": hotel("x", 1234.5)}
@@ -194,6 +228,18 @@ class HotelSearchTests(unittest.TestCase):
         # "lucky" is rated 9.5 by 4 guests: it counts as unrated, so not a better value
         picks, _ = pick_hotels([hotel("base", 200, 7.0), hotel("lucky", 210, 9.5, reviews=4)])
         self.assertEqual(self.roles(picks), [("cheapest", "base")])
+
+    def test_other_picks_fill_up_to_three_when_nothing_beats_the_cheapest(self):
+        # The cheapest is also the best: two more hotels that fit the budget are still shown
+        best = hotel("best", 300, 9.5)
+        picks, _ = pick_hotels([best, hotel("b", 320, 7.0), hotel("c", 350, 6.5), hotel("d", 400, 6.0)])
+        self.assertEqual(self.roles(picks), [("cheapest", "best"), ("other", "b"), ("other", "c")])
+        # Never a hotel the cheapest rule passed over: cheaper but rated under 5
+        picks, _ = pick_hotels([hotel("dive", 250, 3.0), best, hotel("b", 320, 7.0)])
+        self.assertEqual(self.roles(picks), [("cheapest", "best"), ("other", "b")])
+        # Real picks come first: other only fills what's left
+        picks, _ = pick_hotels([hotel("base", 200, 6.0), hotel("pricey", 260, 9.0), hotel("plain", 270, 5.5)])
+        self.assertEqual(self.roles(picks), [("cheapest", "base"), ("upscale", "pricey"), ("other", "plain")])
 
     def test_better_value_stays_close_to_the_cheapest_price(self):
         picks, _ = pick_hotels([hotel("base", 200, 6.0), hotel("pricey", 260, 9.0)])
@@ -309,7 +355,8 @@ class HotelAreaTests(unittest.TestCase):
         self.find_area.assert_called_once_with("Santa Monica Pier, Santa Monica, CA", 40.0, -88.0, "IL")
         self.assertEqual(self.centers(), [({"latitude": 34.0094, "longitude": -118.4973}, True)])
         self.assertEqual(result["area"], {"query": "Santa Monica Pier, Santa Monica, CA", "status": "used",
-                                          "name": "Santa Monica Pier", "km_from_city_center": 24.0})
+                                          "name": "Santa Monica Pier", "km_from_city_center": 24.0,
+                                          "latitude": 34.0094, "longitude": -118.4973})
         self.assertEqual((result["status"], result["radius_m"]), ("ok", 3000))
 
     def test_the_preference_ai_hears_where_distances_are_from(self):
@@ -322,6 +369,31 @@ class HotelAreaTests(unittest.TestCase):
             hotel_search({**state({**TRIP, "hotel_area": "Santa Monica Pier, Santa Monica, CA",
                                    "hotel_preferences": "walk to the pier"}), "model": "m"})
             self.assertEqual(rate.call_args.args[3], "the city center")
+
+    def test_events_show_the_area_its_rings_then_the_city_fallback(self):
+        def search(center, *args, on_progress=None, near_area=False, **kwargs):
+            for radius in ((3.0, 8.0) if near_area else (10.0,)):
+                on_progress({"radius_km": radius, "status": "searching"})
+                on_progress({"radius_km": radius, "status": "done", "listed": 4, "priced": 4, "fit": 0})
+            if near_area:
+                return {**NOTHING, "priced": 4, "cheapest": hotel("ritz", 2000.0)}
+            return {**NOTHING, "hotels": [{**hotel("downtown", 300.0, 7.0), "latitude": 40.01, "longitude": -88.01}]}
+        self.search.side_effect = search
+        events = []
+        with patch("services.agent.nodes.hotel_search.emit", side_effect=lambda event_type, **fields: events.append({"type": event_type, **fields})):
+            self.run_node({**TRIP, "hotel_area": "Santa Monica Pier, Santa Monica, CA"})
+        self.assertEqual(events[0], {"type": "stage", "status": "started"})
+        self.assertEqual([(e["source"], e["name"], e.get("because")) for e in events if e["type"] == "hotel_center"],
+                         [("area", "Santa Monica Pier", None), ("city", "Testville, IL", "over_budget")])
+        self.assertEqual([(e["radius_km"], e["status"]) for e in events if e["type"] == "hotel_ring"],
+                         [(3.0, "searching"), (3.0, "done"), (8.0, "searching"), (8.0, "done"),
+                          (10.0, "searching"), (10.0, "done")])
+        says = [e["text"] for e in events if e["type"] == "say"]
+        self.assertIn("Few hotels fit within 3 km; widening to 8 km.", says)
+        self.assertIn("Nothing near Santa Monica Pier fits the budget, so looking near the city center.", says)
+        self.assertFalse(any("within 8 km; widening to 10" in text for text in says))   # a new center, not a wider ring
+        picks = next(e for e in events if e["type"] == "hotels")["picks"]
+        self.assertEqual((picks[0]["hotel_id"], picks[0]["lat"], picks[0]["lon"]), ("downtown", 40.01, -88.01))
 
     def test_nothing_near_the_place_falls_back_to_the_city_center(self):
         city = {**NOTHING, "hotels": [hotel("downtown", 300.0, 7.0)]}

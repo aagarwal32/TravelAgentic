@@ -131,7 +131,9 @@ def resolve_places_for(current: TripConstraints, merged: TripConstraints, picked
             elif len(places) == 1:
                 merged = merged.model_copy(update={place_field: places[0]})
             else:
-                choices[place_field] = [{"value": p.id, "label": place_label(p)} for p in places]
+                # Coordinates let the frontend pin each choice on its map without geocoding
+                choices[place_field] = [{"value": p.id, "label": place_label(p),
+                                         "latitude": p.latitude, "longitude": p.longitude} for p in places]
     return merged, not_found
 
 

@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+/* One neutral typeface everywhere. "font-mono" (prices, times, airport codes) is Inter with
+   tabular figures, so numbers line up without a code-style font. */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+.font-mono { font-variant-numeric: tabular-nums; }
+
+/* Frosted panel floating over the night globe */
+@utility glass {
+  background: linear-gradient(160deg, rgb(30 36 70 / 0.62), rgb(8 10 26 / 0.72));
+  border: 1px solid rgb(255 255 255 / 0.1);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.08) inset, 0 20px 60px rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(22px) saturate(140%);
+}
+
+html { background: #03040c; color-scheme: dark; }
+.mapboxgl-ctrl-logo { opacity: 0.5; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* The query box's typed suggestions: each letter lands green, then fades to neutral grey */
+@keyframes ink { from { color: #6ee7b7; } to { color: #94a3b8; } }
+.ink { animation: ink 1.2s ease-out forwards; }

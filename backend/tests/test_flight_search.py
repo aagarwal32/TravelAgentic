@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import os
 import unittest
 from unittest.mock import call, patch
@@ -9,6 +9,7 @@ from planning_fixtures import TRIP as BASE_TRIP, WINDOW_TRIP as BASE_WINDOW_TRIP
 with patch.dict(os.environ, {
     "SECRET_KEY": "test-only", "DATABASE_URL": "sqlite://", "DEBUG": "false",
 }):
+    from services.agent.nodes import flight_search as fs
     from services.agent.nodes.flight_search import MAX_SEARCHES_PER_TRIP, flight_search
     from services.agent.nodes.hotel_search import hotel_search
     from services.agent.state import FlightOffers
@@ -46,6 +47,10 @@ class FlightSearchTests(unittest.TestCase):
         self.clock = clock.start()
         self.clock.now.return_value = self.now
         self.addCleanup(clock.stop)
+        positions = patch("services.agent.nodes.flight_search.airport_positions",
+                          side_effect=lambda codes: {code: [-87.9, 41.98] for code in codes})
+        self.positions = positions.start()
+        self.addCleanup(positions.stop)
         search = patch("services.agent.nodes.flight_search._search_offers", return_value=[])
         self.search = search.start()
         self.addCleanup(search.stop)
@@ -121,6 +126,11 @@ class FlightSearchTests(unittest.TestCase):
         # Duffel is searched with no stop limit; the limit is applied to the shortlist
         self.assertIsNone(self.search.call_args.kwargs["max_connections"])
         self.assertFalse(result["stops_relaxed"])
+        # The one offer everything else follows (best_balance here, as the only offer)
+        self.assertEqual(result["recommended_offer_id"], result["shortlist"][0]["offer_id"])
+        # Every shortlisted airport gets a map position
+        self.assertEqual(set(result["airports"]), {"ORD", "JFK"})
+        self.assertEqual(self.positions.call_args.args[0], {"ORD", "JFK"})
 
     def test_trends_airports_are_deduplicated_and_alternatives_are_marked(self):
         trends = {"status": "ok", "search_airports": {
@@ -172,6 +182,36 @@ class FlightSearchTests(unittest.TestCase):
         self.search.return_value = [self.offer]
         result = self.run_node(TRIP, flight_trends={**FULL_TRENDS, "drive_minutes": "bad"})
         self.assertNotIn("drive_min", result["shortlist"][0]["metrics"])
+
+    def test_events_track_each_search_and_the_pick(self):
+        trends = {"status": "ok", "search_airports": {"origin": ["ORD", "MKE"], "destination": ["JFK"]},
+                  "options": [{"side": "departure", "airports": ["MKE"], "suggested": False, "kind": "hub"}]}
+        def found(origin, *args, **kwargs):
+            if origin == "MKE":
+                raise DuffelError("Duffel timed out")
+            return [self.offer_from(origin, 420.0, f"off_{origin}")]
+        self.search.side_effect = found
+        events = []
+        with patch("services.agent.nodes.flight_search.emit", side_effect=lambda event_type, **fields: events.append({"type": event_type, **fields})):
+            result = self.run_node(TRIP, flight_trends=trends)
+        searches = [e for e in events if e["type"] == "flight_search"]
+        self.assertEqual([(e["id"], e["status"]) for e in searches],
+                         [("s1", "started"), ("s1", "done"), ("s2", "started"), ("s2", "failed")])
+        self.assertEqual((searches[0]["from"], searches[0]["to"], searches[0]["kind"]), ("ORD", "JFK", "home"))
+        self.assertEqual((searches[1]["offers"], searches[1]["cheapest"]), (1, 420.0))
+        self.assertEqual(searches[3]["error"], "Duffel timed out")
+        pick = next(e for e in events if e["type"] == "flight_pick")
+        self.assertEqual((pick["offer_id"], pick["stops"]), (result["recommended_offer_id"], 0))
+        self.assertNotIn("airports", [e["type"] for e in events])   # trends already sent them
+
+    def test_without_trends_the_airports_are_sent_for_the_map(self):
+        events = []
+        with patch("services.agent.nodes.flight_search.emit", side_effect=lambda event_type, **fields: events.append({"type": event_type, **fields})):
+            self.run_node(TRIP)
+        self.assertEqual([(e["side"], [a["code"] for a in e["airports"]], e["airports"][0]["role"])
+                          for e in events if e["type"] == "airports"],
+                         [("origin", ["ORD"], "home"), ("destination", ["JFK"], "home")])
+        self.assertEqual([e["status"] for e in events if e["type"] == "flight_search"], ["started", "empty"])
 
     def test_hub_offers_are_always_kept(self):
         trends = {"status": "ok", "search_airports": {"origin": ["ORD", "MKE"], "destination": ["JFK"]},
@@ -255,6 +295,33 @@ class FlightSearchTests(unittest.TestCase):
         self.assertEqual(self.run_node(TRIP, flight_trends=self.coverage_trends(share=0.2))["coverage"], [])
         self.search.side_effect = DuffelError("Duffel timed out")
         self.assertEqual(self.run_node(TRIP, flight_trends=self.coverage_trends())["coverage"], [])
+
+    def test_no_note_when_no_airline_had_offers(self):
+        # Zero offers (dates not on sale, no service that day) says nothing about one airline
+        self.search.return_value = []
+        self.assertEqual(self.run_node(TRIP, flight_trends=self.coverage_trends())["coverage"], [])
+
+    def test_trips_past_the_sales_horizon_are_not_searched(self):
+        # The clock is 2099-02-01; sales are open through about 2099-12-28
+        far = {**TRIP, "depart_date": "2100-01-10", "return_date": "2100-01-14"}
+        events = []
+        with patch("services.agent.nodes.flight_search.emit",
+                   side_effect=lambda event_type, **fields: events.append({"type": event_type, **fields})):
+            result = self.run_node(far)
+        self.search.assert_not_called()
+        self.assertEqual((result["status"], result["reason"]), ("empty", fs.TOO_FAR_AHEAD))
+        self.assertIn("this far ahead", next(e["text"] for e in events if e["type"] == "say"))
+        # The return counts: leaving inside the window but back after it is still too far
+        late_return = {**TRIP, "depart_date": "2099-12-20", "return_date": "2100-01-03"}
+        self.assertEqual(self.run_node(late_return)["reason"], fs.TOO_FAR_AHEAD)
+        self.search.assert_not_called()
+
+    def test_a_window_past_the_horizon_searches_only_the_dates_on_sale(self):
+        window = {**WINDOW_TRIP, "flexible_start": "2099-12-01", "flexible_end": "2100-01-31", "trip_nights": 2}
+        self.run_node(window)
+        departed = {item.args[2] for item in self.search.call_args_list}
+        self.assertTrue(departed)
+        self.assertTrue(all(day + timedelta(days=2) <= date(2099, 12, 28) for day in departed), departed)
 
     def test_cap_cuts_the_lowest_priority_routes_first(self):
         result = self.run_node(WINDOW_TRIP, flight_trends=FULL_TRENDS)
@@ -579,3 +646,23 @@ class FlightSearchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AirportPositionTests(unittest.TestCase):
+    def test_positions_come_from_the_airports_table(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from db.database import Base
+        from models.location import Airport
+        from services.agent.nodes.flight_search import airport_positions
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine, tables=[Airport.__table__])
+        Session = sessionmaker(bind=engine)
+        with Session() as db:
+            db.add(Airport(iata="AUS", name="Austin-Bergstrom", city="Austin", state="TX",
+                           latitude=30.19, longitude=-97.67))
+            db.commit()
+        with patch("services.agent.nodes.flight_search.SessionLocal", Session):
+            self.assertEqual(airport_positions({"AUS", "ZZZ"}), {"AUS": [-97.67, 30.19]})
+            self.assertEqual(airport_positions(set()), {})
+        engine.dispose()

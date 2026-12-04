@@ -1,0 +1,142 @@
+# Frontend
+
+Vite + React + TypeScript app for the trip-planning agent. This is the barebones agent
+page: describe a trip, answer the agent's question cards, then see the raw results.
+
+```bash
+cd frontend
+npm install
+npm run dev        # http://localhost:5173
+```
+
+## Chats
+
+Each trip is a chat with the agent. The floating **Chats** panel on the left
+(`ChatList.tsx`; a drawer on small screens) lists them with search, a filter (All,
+Planned, Chatting) and **+ New** (starts a new chat; the nav has no separate "New trip").
+On large screens it shrinks into a sidebar button inside the chat panel's top-left corner
+when the agent starts planning (the panel slides left, giving the map room), and grows
+back out of the button when clicked; its **‹** button collapses it any time. It isn't
+collapsed again in the same plan after you reopen it. A new chat opens on the query box, whose example
+trips are typed out letter by letter (green fading to grey, one line each;
+`TypedSuggestion` in `Conversation.tsx`):
+
+- Type a trip and press **Plan trip** to plan it straight away, or press **Chat with the
+  agent first** to talk it over (`chats.ts`, `POST /api/chats`).
+- **Plan this trip** under the message box plans from the conversation: the agent fills
+  in what it learned and asks only what's still missing (or searches at once).
+- The chat shows the conversation, then the plan (questions, the live map, the results)
+  where it was started, then the agent's short summary; you can keep chatting about the
+  plan and plan again. Boarding-pass edits re-plan inside the same chat.
+- Usage limits (per chat and per day) come back as a message saying what to do.
+- Clicking a hotel card opens it in place with the hotel's details (`hotels.ts`,
+  `GET /api/hotels/{id}`): photos, description, amenities (the ones asked for highlighted),
+  check-in and check-out times, the rooms available for your dates with prices, and room
+  types. The map flies in close to that hotel in 3D. Clicking another hotel card (or pin)
+  switches to that one; a click outside or Esc deselects (the map goes back to the hotels,
+  the card stays open); Minimize closes the card.
+- A finished plan's map stays on the hotels (where the planning playback leaves it); scrolling
+  the results doesn't move it. The round button at the map's top right switches to the whole
+  route (route icon) and back to the hotels (pin icon); "Show on map" on a flight shows the route.
+- The chat sits in its own padded, translucent container; by day the query box's
+  headline and text are dark, over a light haze, so they read against the light map.
+
+## Sign in
+
+The floating navigation bar (`Nav.tsx`) has the pages: **Agent** (`/`, the planner),
+**Explore** (`/explore`, a placeholder for now), and on the right **Login** (`/login`) or,
+once signed in, **Account** (`/account`: your details and saved-trip count, and Sign out).
+Pages live in `pages.tsx`; `router.ts` keeps them in step with the URL and the back button.
+
+Anyone can view every page and type a trip; planning it needs an account, so "Plan trip"
+sends a guest to Login (what they typed is kept). The Login page (`SignIn.tsx`, calls in
+`auth.ts`) has password sign-in with a username or email, account creation, and **Continue
+with Google** when `GOOGLE_CLIENT_ID` is set in `backend/.env` (the app reads it from
+`GET /api/auth/config`). The session is the backend's HTTP-only cookie; a 401 from the trip
+routes returns to Login. The open trip is remembered per user in this browser, so a
+refresh reopens it. The mock backend signs in as a demo user. The whole app uses Inter;
+numbers use its tabular figures (`font-mono` in `index.css`).
+
+- **Google:** add `http://localhost:5173` (the Vite dev origin) to the OAuth client's
+  **Authorized JavaScript origins** in Google Cloud, next to `http://localhost` and
+  `http://localhost:8000`, and open the app at `localhost`, not `127.0.0.1`.
+- The sign-in routes check that the request's Origin matches its Host. The Vite proxy keeps
+  the browser's Host (`changeOrigin: false` in `vite.config.ts`), so they match in dev.
+  `API_TARGET=http://localhost:8767 npm run dev` points the proxy at another backend.
+
+## Backend connection
+
+`src/api.ts` calls the FastAPI trip routes (`backend/routes/trips.py`) when
+`VITE_USE_MOCK=false`, and an in-browser mock (`src/mock.ts`) otherwise. The mock
+follows the agent's card order and answer rules but always asks every required
+question and returns sample results.
+
+```bash
+cp .env.example .env.local   # VITE_USE_MOCK=false: use the real backend
+```
+
+Restart `npm run dev` after changing it. In dev, Vite proxies `/api` to
+`http://localhost:8000`, so start the backend first (see the root README); it needs
+`ANTHROPIC_API_KEY`, `DUFFEL_API_KEY` and `LITEAPI_API_KEY` in `backend/.env`.
+
+| Route | Body |
+|---|---|
+| `POST /api/trips` | `{ "text": "..." }` |
+| `POST /api/trips/{id}/resume` | `{ "resume": { "value": ... } \| { "text": "..." } \| { "answers": {...} } }` |
+| `POST /api/trips/{id}/back` | none: back to the previous question (the **Back** button on question cards, shown when `can_go_back`) |
+
+They return `{ id, pause, can_go_back, constraints, results, message }`; see `src/types.ts`. The app
+calls them with `?stream=true`, which sends progress events (`{"seq", "type", "node",
+...}`: airports, each flight search, the hotel center and radius rings; see
+[docs/agent.md](../docs/agent.md#live-progress-events)) while a step works, `{"node": ...}`
+lines as each agent step finishes, `{"type": "ping"}` every 15 s while a slow step runs,
+then `{"trip": ...}` or `{"error": ..., "status": ...}`. The search panel ticks off steps
+from the `{"node"}` lines; `api.ts` passes progress events to an `onEvent` callback.
+
+- Closing the stream (the app aborts it on "+ New") stops the run after its current
+  step, so an abandoned trip doesn't keep making Duffel or LiteAPI calls.
+- A second request for a trip that is still running gets `409`.
+- Errors show the AI's or the location data's own short message; anything else is
+  logged on the server and shown as a generic "Something went wrong…" line.
+
+## Checks
+
+```bash
+npm run build && npm run lint
+npm test                     # every src/**/*.check.ts below (scripts/run-checks.mjs)
+npm run test:e2e             # Playwright browser tests in tests/ (stubbed API; starts its own dev server)
+# Without Playwright's browsers installed, use your Chrome: PLAYWRIGHT_CHANNEL=chrome npm run test:e2e
+# (or install them once: npx playwright install chromium). Output goes to test-results/, which git ignores.
+
+# Or one check at a time:
+node src/mock.check.ts       # walks the mock through a full trip
+node src/editTrip.check.ts   # boarding-pass edits restate the trip correctly
+node src/bookingLinks.check.ts  # Google Flights / Booking.com links
+node src/api.check.ts        # reading the trip stream: steps, progress events, errors
+node src/format.check.ts     # date labels show the year outside the current year
+node src/live/live.check.ts  # live map playback of a recorded stream (src/live/fixtures)
+node src/map/theme.check.ts  # day/night map by US Central time, and the Account override
+```
+
+## Live planning map
+
+While the agent plans, `src/live/` plays its progress events on the map and in the
+"Working on it" panel. Each side zooms into its 400 km search radius and every airport
+weighed drops in one at a time, yours first: kept ones in their role's color, skipped
+ones grey with ✕, the latest with its reason ("32% cheaper, but IND is cheaper"). Each
+search then draws its arc (dashed while searching, then a price or a grey ✕), the
+recommended route brightens, the camera flies to the hotel area and its search rings
+grow, and the center moves to the city on a fallback. The panel shows the steps, one
+status line for what's on the map right now, and "What I decided": only the agent's
+main points, written by the backend.
+
+- `reduce.ts`: events → playback items (each airport and hotel is its own item) → map
+  state, comments and camera moves. Pure, so `live.check.ts` replays a recorded stream.
+- `usePlayback.ts`: shows one item at a time for its `dwell` time (~45 s for a typical
+  trip), however fast the backend answered; the results appear when playback ends.
+  "2× speed" is in the panel (there's no Skip: results can't show before the backend has
+  them); reduced motion skips to the end.
+- The mock backend plays a scripted run (Chicago → Miami, landing at FLL, with a South
+  Beach hotel area that falls back to downtown), so the map works without API keys.
+- To record a real stream for `src/live/fixtures/`, save the `?stream=true` response
+  lines of a planning request (DevTools → Network → the request → Response).
