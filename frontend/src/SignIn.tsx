@@ -2,7 +2,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { authConfig, googleSignIn, loadGoogle, signIn, signUp, type User } from './auth.ts'
 
-const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-white placeholder:text-slate-400 '
+const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-white placeholder:text-slate-400 light:border-white/15 light:bg-paper light:focus:bg-paper '
   + 'outline-none transition focus:border-sky-300/60 focus:bg-white/10 focus:ring-4 focus:ring-sky-400/15'
 
 // Sign in or create an account, with a password or Google, over the night globe.

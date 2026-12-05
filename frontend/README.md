@@ -19,33 +19,76 @@ when the agent starts planning (the panel slides left, giving the map room), and
 back out of the button when clicked; its **‹** button collapses it any time. It isn't
 collapsed again in the same plan after you reopen it. A new chat opens on the query box, whose example
 trips are typed out letter by letter (green fading to grey, one line each;
-`TypedSuggestion` in `Conversation.tsx`):
+`TypedSuggestion` in `Conversation.tsx`); **Tab** in the empty box fills in the one shown:
 
 - Type a trip and press **Plan trip** to plan it straight away, or press **Chat with the
   agent first** to talk it over (`chats.ts`, `POST /api/chats`).
-- **Plan this trip** under the message box plans from the conversation: the agent fills
+- **Plan this trip** (or **Plan again from this chat**) is offered as a suggestion under the
+  agent's latest message (`Suggestions` in `Conversation.tsx`), not under the message box. It
+  plans from the conversation: the agent fills
   in what it learned and asks only what's still missing (or searches at once).
 - The chat shows the conversation, then the plan (questions, the live map, the results)
   where it was started, then the agent's short summary; you can keep chatting about the
   plan and plan again. Boarding-pass edits re-plan inside the same chat.
+- Question cards have **Back** (the previous question) and **Stop planning** (back to the chat,
+  `POST /api/chats/{id}/plan/stop`; the divider then reads "Planning stopped"). On the optional
+  cards, clicking a chosen option again clears it. Travelers isn't asked: it's 1 unless the
+  request says otherwise.
+- Deleting a chat (the trash icon on hover) asks in its row: Cancel or Delete.
 - Usage limits (per chat and per day) come back as a message saying what to do.
 - Clicking a hotel card opens it in place with the hotel's details (`hotels.ts`,
   `GET /api/hotels/{id}`): photos, description, amenities (the ones asked for highlighted),
   check-in and check-out times, the rooms available for your dates with prices, and room
-  types. The map flies in close to that hotel in 3D. Clicking another hotel card (or pin)
+  types. The photo strip scrolls sideways (or with its ‹ › buttons); clicking a photo opens
+  it larger, where ‹ › or the arrow keys step through them. Each room type is one line;
+  clicking it opens all its details (`Modal.tsx`). The map flies in close to that hotel in 3D. Clicking another hotel card (or pin)
   switches to that one; a click outside or Esc deselects (the map goes back to the hotels,
   the card stays open); Minimize closes the card.
 - A finished plan's map stays on the hotels (where the planning playback leaves it); scrolling
   the results doesn't move it. The round button at the map's top right switches to the whole
   route (route icon) and back to the hotels (pin icon); "Show on map" on a flight shows the route.
+- The pin where the hotel search was centered (the place asked for, ★, or the city) stays with
+  the hotels. In the route view, or whenever the map is well zoomed out from the hotels (by
+  hand or by any camera move: 1.5 zoom levels past their close-up), it stands in for them, as
+  "Orlando · 4 offers"; clicking it flies back to the hotels.
+- The message box is always at the bottom of the chat panel: the conversation (and the plan)
+  scrolls above it, so it stays in view however far up you scroll, and sits at the bottom
+  even when the chat is short. It's hidden only while the planner asks or runs.
 - The chat sits in its own padded, translucent container; by day the query box's
   headline and text are dark, over a light haze, so they read against the light map.
+
+## Date cards
+
+The departure and return cards use our own calendar (`Calendar.tsx`), not the browser's
+date input: two months side by side (one when the card is narrow), days before today (or
+before the card's `min`) disabled, and about a year ahead at most. A range takes two clicks,
+start then end. Arrow keys move by day and week, Page Up/Down by month. Dates are local
+`YYYY-MM-DD` strings built in `dates.ts`, never through `toISOString()`, which would shift
+them to UTC. Checks: `src/dates.check.ts`, `tests/calendar.spec.ts`.
+
+## Light and dark
+
+The app follows the map: light by day, dark at night (US Central time), or whatever
+**Appearance** in Account says (Auto, Light, Dark; `map/theme.ts`). `App.tsx` sets
+`data-theme` on `<html>`, and `index.css` does the rest:
+
+- Components are written for the dark look. In light mode every Tailwind color scale is
+  mirrored (950↔50, 900↔100, … 600↔400, and `white` becomes near-black), so `text-white`
+  is dark text, `bg-slate-950/45` near-white glass, and `text-amber-200` a readable amber-800.
+  `glass` turns to white frosted glass.
+- `light:` styles apply only in light mode, for what the mirror doesn't cover. Inside them,
+  use `paper` for a true white and `ink` for near-black (neither flips), or a hex color.
+- The map's lines and pins have day colors in `map/TripMap.tsx` (`LINES`, `PIN`, `LABEL`):
+  a darker blue route, a red destination pin, and white hotel price pills with dark text (the
+  selected one dark). `amber-300` isn't mirrored, so fills and outlines stay golden; amber
+  text on hotel cards becomes a blue link or grey by day.
 
 ## Sign in
 
 The floating navigation bar (`Nav.tsx`) has the pages: **Agent** (`/`, the planner),
 **Explore** (`/explore`, a placeholder for now), and on the right **Login** (`/login`) or,
-once signed in, **Account** (`/account`: your details and saved-trip count, and Sign out).
+once signed in, **Account** (`/account`: your details and saved-trip count, Appearance, and Sign out;
+clicking Account again goes back to the page you were on).
 Pages live in `pages.tsx`; `router.ts` keeps them in step with the URL and the back button.
 
 Anyone can view every page and type a trip; planning it needs an account, so "Plan trip"

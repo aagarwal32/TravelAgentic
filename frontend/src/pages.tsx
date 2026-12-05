@@ -63,9 +63,9 @@ export function Account({ user, onSignOut, leaving, logoutError, mapTheme, onMap
         </dl>
         <section aria-labelledby="map-look" className="grid gap-3">
           <div>
-            <h2 id="map-look" className="text-sm font-semibold text-white">Map appearance</h2>
+            <h2 id="map-look" className="text-sm font-semibold text-white">Appearance</h2>
             <p className="text-xs text-slate-400">
-              Auto shows a daytime map from {hour(DAY_START_HOUR)} to {hour(NIGHT_START_HOUR)} US Central time, and night otherwise.
+              Light or dark, for the map and the app. Auto is light from {hour(DAY_START_HOUR)} to {hour(NIGHT_START_HOUR)} US Central time, and dark otherwise.
               Saved in this browser.
             </p>
           </div>

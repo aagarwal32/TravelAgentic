@@ -65,6 +65,9 @@ def plan_facts(values: dict) -> Optional[dict]:
     missed = area_note(hotels.get("area"))
     if missed:
         facts["area_note"] = missed
+    over = budget_note(hotels, bool(flight))
+    if over:
+        facts["budget_note"] = over
     return facts
 
 
@@ -94,13 +97,34 @@ def area_note(area: Optional[dict]) -> Optional[str]:
             "so these hotels are near the city center.")
 
 
+def budget_note(hotels: dict, flew: bool) -> Optional[str]:
+    """A sentence saying no hotel fits the budget and these are the cheapest anyway, or None.
+    Code-written and always in the summary, like area_note."""
+    picks = hotels.get("picks") or []
+    if not hotels.get("over_budget") or not picks:
+        return None
+    left = hotels.get("hotel_budget") or 0
+    cheapest = f"the {len(picks)} cheapest found, from ${picks[0]['total_price']:,.2f}" if len(picks) > 1 \
+        else f"the cheapest found, at ${picks[0]['total_price']:,.2f}"
+    if left <= 0:
+        why = "The flight uses the whole budget, so nothing is left for hotels"
+    else:
+        why = f"No hotel fits the ${left:,.2f} left for hotels after the flight" if flew \
+            else f"No hotel fits the ${left:,.2f} budget"
+    return f"{why}; these are {cheapest}. Check their exact room prices, or raise the budget and plan again."
+
+
+# Notes written by code that lead the summary word for word (the AI summarizes the rest)
+LEAD_NOTES = ("area_note", "budget_note")
+
+
 def facts_text(facts: dict) -> str:
     return json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
 
 
 def fallback_summary(facts: dict) -> str:
     """A summary from templates, for when the AI call fails."""
-    parts = [facts["area_note"]] if facts.get("area_note") else []
+    parts = [facts[key] for key in LEAD_NOTES if facts.get(key)]
     flight = facts.get("recommended_flight")
     if flight:
         stops = "nonstop" if flight["stops"] == 0 else f"{flight['stops']} stop{'s' if flight['stops'] > 1 else ''}"

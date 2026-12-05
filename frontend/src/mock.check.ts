@@ -20,7 +20,6 @@ const steps: [string, unknown][] = [
   ['mode', { value: 'fly' }],
   ['trip_type', { value: 'round_trip' }],
   ['budget', { value: 1500 }],
-  ['travelers', { value: 2 }],
   ['depart_date', { value: { start: '2027-03-01', end: '2027-03-31' } }],
   ['trip_nights', { value: 4 }], // a date window asks for nights, not a return date
 ]
@@ -35,6 +34,7 @@ assert.deepEqual(r.pause.cards.map((c) => c.field), ['max_connections', 'activit
 r = await resumeTrip(r.id, { answers: { max_connections: { value: 0 } } })
 assert.equal(field(r), 'done')
 assert.equal(r.constraints.max_connections, 0)
+assert.equal(r.constraints.travelers, 1) // never asked: one traveler unless the request says more
 assert.equal((r.constraints.destination_place as { state: string }).state, 'SC')
 assert.ok(r.results.flight_offers && r.results.hotel_options)
 // The backend names the recommended offer; its id wins over tags and price
@@ -47,7 +47,7 @@ assert.equal(recommendedOffer({ status: 'empty' }), undefined)
 
 // A one-way trip without nights is offered the nights card with the optional ones
 let one = await startTrip('anything')
-for (const [, answer] of [...steps.slice(0, 4), ['trip_type', { value: 'one_way' }], ...steps.slice(5, 8)] as [string, unknown][])
+for (const [, answer] of [...steps.slice(0, 4), ['trip_type', { value: 'one_way' }], ...steps.slice(5, 7)] as [string, unknown][])
   one = await resumeTrip(one.id, answer)
 assert.ok(one.pause?.type === 'optional_cards')
 assert.ok(one.pause.cards.some((c) => c.field === 'trip_nights'))

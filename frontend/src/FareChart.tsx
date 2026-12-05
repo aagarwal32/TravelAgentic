@@ -7,7 +7,7 @@ import type { FlightTrends } from './types.ts'
 // glass panel's surface (#131833): every adjacent pair clears CVD ΔE 8 and normal-vision
 // ΔE 15, all ≥ 3:1 contrast. Fixed order: the home route is always slot 1.
 const SLOTS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181']
-const SURFACE = '#131833'
+const SURFACE = 'var(--chart-surface)' // the card behind the chart, by theme (index.css)
 const W = 340, H = 170, PAD = { left: 40, right: 40, top: 12, bottom: 26 }
 
 type Series = NonNullable<FlightTrends['chart']>['series'][number]
@@ -68,7 +68,7 @@ export function FareChart({ trends, homeCode, draw = false }: { trends: FlightTr
           <motion.g {...fadeIn(draw, AXES_AT)}>
             {ticks.map((t) => (
               <g key={t}>
-                <line x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} stroke="rgb(255 255 255 / 0.08)" />
+                <line x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} stroke="var(--chart-grid)" />
                 <text x={PAD.left - 6} y={y(t)} dy="0.32em" textAnchor="end" className="fill-slate-400 font-mono text-[9px]">{money(t)}</text>
               </g>
             ))}
@@ -76,7 +76,7 @@ export function FareChart({ trends, homeCode, draw = false }: { trends: FlightTr
               <text key={q} x={x(i)} y={H - 8} textAnchor="middle" className="fill-slate-400 text-[9px]">{q}</text>
             ))}
           </motion.g>
-          {hover != null && <line x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={H - PAD.bottom} stroke="rgb(255 255 255 / 0.25)" />}
+          {hover != null && <line x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={H - PAD.bottom} stroke="var(--chart-hover)" />}
           {series.map((s, k) => (
             <g key={s.label}>
               {pieces(s.values).map((d) => (

@@ -10,8 +10,9 @@ import json
 from datetime import date
 from db.database import SessionLocal
 from services.agent.llm import generate
+from services.agent.nodes.area_hint import suggest_area
 from services.agent.prompts import EXTRACT_PROMPT
-from services.agent.state import PLACE_FIELDS, TripConstraints, TripState, compute_missing
+from services.agent.state import DEFAULT_TRAVELERS, PLACE_FIELDS, TripConstraints, TripState, compute_missing
 from services.agent.nodes.clarify import (COULD_NOT_UNDERSTAND, DATE_FIELDS, ERROR_TEXT,
                                           PLACE_NOT_FOUND, merge_answers)
 from services.location_service import find_places, get_place, normalize_name, place_label
@@ -148,9 +149,16 @@ def extract(state: TripState) -> dict:
     for a in fixed:
         patch.update(fixed_patch(a["field"], a["value"]))
     merged = merge_answers(current, patch)
+    if merged.travelers is None:
+        # Not asked: one traveler unless the request says more (the AI's reading replaces it)
+        merged = merged.model_copy(update={"travelers": DEFAULT_TRAVELERS})
     # Pass merged so the AI sees fixed answers saved this run (e.g. travelers for "$250 each")
     ai = ai_patch(state["model"], merged, typed) if typed else {}
     merged = merge_answers(merged, ai)
+    if any(a["field"] == "hotel_preferences" for a in typed):
+        # The hotel card's answer is the whole of the traveler's hotel wishes (it starts filled
+        # in with the earlier ones): what it leaves out was removed, so it isn't kept
+        merged = merge_answers(merged, {key: ai.get(key) for key in ("hotel_amenities", "hotel_area", "hotel_preferences")})
     choices = dict(state.get("place_choices", {}))
     merged, not_found = resolve_places_for(current, merged, picked, choices)
     missing = compute_missing(merged)
@@ -181,6 +189,11 @@ def extract(state: TripState) -> dict:
         field_error = PLACE_NOT_FOUND
         missing = not_found + [f for f in missing if f not in not_found]
 
-    return {"constraints": merged.model_dump(mode="json"), "missing": missing,
-            "skipped": skipped, "field_error": field_error, "pending_answers": [],
-            "place_choices": choices}
+    out = {"constraints": merged.model_dump(mode="json"), "missing": missing,
+           "skipped": skipped, "field_error": field_error, "pending_answers": [],
+           "place_choices": choices}
+    if (not missing and not state.get("optional_asked") and "area_suggestion" not in state
+            and "hotel_preferences" not in skipped and not merged.hotel_area):
+        # Just before the optional cards: the hotel card's "Near ..." tag (once per plan)
+        out["area_suggestion"] = suggest_area(state.get("model"), merged)
+    return out

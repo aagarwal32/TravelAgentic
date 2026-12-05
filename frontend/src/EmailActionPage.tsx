@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
 import { submitEmailAction, type EmailAction } from './auth.ts'
+import { useMapTheme } from './map/theme.ts'
 
 const pages = {
   'verify-email': { title: 'Verify your email', button: 'Verify email', success: 'Email verified. You can sign in now.' },
@@ -10,6 +11,9 @@ const pages = {
 
 export function EmailActionPage({ action }: { action: EmailAction }) {
   const { title, button, success } = pages[action]
+  // Light or dark like the rest of the app (the same day/night setting)
+  const day = useMapTheme()[2] === 'day'
+  useLayoutEffect(() => { document.documentElement.dataset.theme = day ? 'light' : 'dark' }, [day])
   const needsToken = action === 'verify-email' || action === 'reset-password'
   const [token, setToken] = useState(() => new URLSearchParams(location.hash.slice(1)).get('token') ?? '')
   const [done, setDone] = useState(false)
@@ -40,7 +44,7 @@ export function EmailActionPage({ action }: { action: EmailAction }) {
   }
 
   return (
-    <main className="grid min-h-dvh place-items-center bg-[#03040c] px-4 font-sans text-slate-100">
+    <main className={`grid min-h-dvh place-items-center px-4 font-sans text-slate-100 ${day ? 'bg-[#dbe7f6]' : 'bg-[#03040c]'}`}>
       <section className="glass grid w-full max-w-md gap-5 rounded-[28px] p-7">
         <h1 className="text-3xl font-semibold">{title}</h1>
         {done ? <p role="status">{success}</p> : needsToken && !token ? (
@@ -56,7 +60,7 @@ export function EmailActionPage({ action }: { action: EmailAction }) {
             )}
             <label className="grid gap-2 text-sm text-slate-200">
               {needsToken ? action === 'verify-email' ? 'Signup password' : 'New password' : 'Email'}
-              <input className="rounded-2xl border border-white/15 bg-white/5 px-4 py-3 text-white focus:outline-sky-300"
+              <input className="rounded-2xl border border-white/15 bg-white/5 px-4 py-3 text-white focus:outline-sky-300 light:bg-paper"
                 type={needsToken ? 'password' : 'email'} name={needsToken ? 'password' : 'email'}
                 autoComplete={needsToken ? action === 'verify-email' ? 'current-password' : 'new-password' : 'email'}
                 minLength={needsToken ? 8 : undefined} maxLength={needsToken ? 128 : 255} required />

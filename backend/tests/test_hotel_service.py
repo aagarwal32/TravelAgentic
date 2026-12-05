@@ -381,7 +381,7 @@ class HotelServiceTests(unittest.TestCase):
         self.assertEqual(search.call_args.kwargs["radius_m"], 5000)
 
     def test_mode_search_stops_at_first_radius_when_enough_hotels_fit(self):
-        candidates = [{"id": f"h{i}", "latitude": 0, "longitude": 0} for i in range(5)]
+        candidates = [{"id": f"h{i}", "latitude": 0, "longitude": 0} for i in range(hotels.MIN_AFFORDABLE_HOTELS)]
         rates = [{"hotelId": hotel["id"], "price": 300} for hotel in candidates]
         self.request.side_effect = [{"data": candidates}, {"data": rates}]
 
@@ -389,7 +389,7 @@ class HotelServiceTests(unittest.TestCase):
             {"latitude": 0, "longitude": 0}, CHECKIN, CHECKOUT, 2, mode="fly", max_total=300,
         )
 
-        self.assertEqual(len(found["hotels"]), 5)
+        self.assertEqual(len(found["hotels"]), hotels.MIN_AFFORDABLE_HOTELS)
         self.assertEqual(self.request.call_count, 2)
         self.assertEqual(self.request.call_args_list[0].kwargs["params"]["radius"], 10_000)
         self.assertEqual(self.request.call_args_list[0].kwargs["params"]["limit"], hotels.SEARCH_LIST_LIMIT)
@@ -534,7 +534,7 @@ class HotelServiceTests(unittest.TestCase):
         result = hotels.search_hotels_with_prices(
             {"latitude": 0, "longitude": 0}, CHECKIN, CHECKOUT, 2, mode="drive", radius_m=12_000,
         )
-        self.assertEqual(result, {"hotels": [], "priced": 0, "cheapest": None, "radius_km": 12, "unmet_hard": []})
+        self.assertEqual(result, {"hotels": [], "priced": 0, "cheapest": None, "cheapest_few": [], "radius_km": 12, "unmet_hard": []})
         self.request.assert_called_once()
         self.assertEqual(self.request.call_args.kwargs["params"]["radius"], 12_000)
 
@@ -569,13 +569,13 @@ class HotelServiceTests(unittest.TestCase):
         with patch.object(hotels, "get_city_location", return_value=None), \
              patch.object(hotels, "search_hotels_near") as search:
             self.assertEqual(hotels.search_hotels_with_prices("Unknown", CHECKIN, CHECKOUT, 2),
-                             {"hotels": [], "priced": 0, "cheapest": None, "radius_km": None, "unmet_hard": []})
+                             {"hotels": [], "priced": 0, "cheapest": None, "cheapest_few": [], "radius_km": None, "unmet_hard": []})
         search.assert_not_called()
         with patch.object(hotels, "get_city_location", return_value={"latitude": 0, "longitude": 0}), \
              patch.object(hotels, "search_hotels_near", return_value=[]), \
              patch.object(hotels, "get_cheapest_rates") as rates:
             self.assertEqual(hotels.search_hotels_with_prices("Unknown", CHECKIN, CHECKOUT, 2),
-                             {"hotels": [], "priced": 0, "cheapest": None, "radius_km": 5, "unmet_hard": []})
+                             {"hotels": [], "priced": 0, "cheapest": None, "cheapest_few": [], "radius_km": 5, "unmet_hard": []})
         rates.assert_not_called()
 
     def test_negative_or_nonfinite_budget_fails_before_api(self):

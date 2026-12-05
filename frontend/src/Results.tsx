@@ -4,7 +4,8 @@ import { bookingUrl, googleFlightsUrl } from './bookingLinks.ts'
 import { FareChart } from './FareChart.tsx'
 import { fareFacts } from './fareFacts.ts'
 import { staysByNights } from './editTrip.ts'
-import { hotelDetails, type HotelDetails, type Stay } from './hotels.ts'
+import { hotelDetails, type HotelDetails, type HotelRoom, type Stay } from './hotels.ts'
+import { ArrowButton, Modal } from './Modal.tsx'
 import { clock, day, duration, money, nextDay } from './format.ts'
 import { recommendedOffer, type FlightOffer, type FlightOffers, type FlightSlice, type FlightTrends, type HotelOptions, type HotelPick, type Place, type TripResponse } from './types.ts'
 
@@ -12,7 +13,11 @@ const TAG: Record<string, string> = {
   cheapest: 'Cheapest', fastest: 'Fastest', best_balance: 'Best balance',
   alternative_airport: 'Other airport', home_airport: 'Your airport',
 }
-const ROLE: Record<HotelPick['role'], string> = { cheapest: 'Best price', better_value: 'Best value', upscale: 'Treat yourself', other: 'Another option' }
+const ROLE: Record<HotelPick['role'], string> = { cheapest: 'Best price', better_value: 'Best value', upscale: 'Treat yourself',
+  other: 'Another option', more: 'Another option', over_budget: 'Over budget' }
+// Hotels shown before "Show all" (the backend sends up to 10: its picks first, then more).
+// The map greys the pins of the rest (App.tsx).
+export const HOTELS_SHOWN = 5
 
 const rise = (i: number) => ({
   initial: { opacity: 0, y: 24 }, animate: { opacity: 1, y: 0 },
@@ -48,6 +53,9 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
   const ordered = recommended ? [recommended, ...shortlist.filter((o) => o !== recommended)] : []
   const [allFlights, setAllFlights] = useState(false)
   const flights = allFlights ? ordered : ordered.slice(0, FLIGHTS_SHOWN)
+  const [allHotels, setAllHotels] = useState(false)
+  // A hotel opened from the map stays in the list even when it's past the first few
+  const shownHotels = allHotels ? picks : picks.filter((h, k) => k < HOTELS_SHOWN || h.hotel_id === openHotel)
   let i = 0
 
   return (
@@ -86,7 +94,7 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
         <motion.section {...rise(i++)} aria-label="Hotels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <SectionTitle aside={hotels.sandbox ? 'Sandbox prices' : undefined}>Where to stay</SectionTitle>
           <HotelNotices hotels={hotels} />
-          {picks.length ? picks.map((h) => (
+          {picks.length ? shownHotels.map((h) => (
             <HotelCard key={h.hotel_id} hotel={h} href={bookingUrl(h, where, hotels, travelers)}
               active={activeHotel === h.hotel_id} open={openHotel === h.hotel_id} selected={selectedHotel === h.hotel_id}
               onHover={onHotelHover} onOpen={() => onHotelSelect?.(h.hotel_id)} onDeselect={() => onHotelDeselect?.()}
@@ -103,6 +111,12 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
                 </button>
               </div>
             ) : <Empty>{hotels.reason ?? 'No hotels fit this budget.'}</Empty>}
+          {picks.length > HOTELS_SHOWN && (
+            <button type="button" onClick={() => setAllHotels((all) => !all)}
+              className="justify-self-start rounded-full px-4 py-2 text-sm text-sky-200 transition hover:bg-white/10 hover:text-white">
+              {allHotels ? 'Show fewer hotels' : `Show all ${picks.length} hotels`}
+            </button>
+          )}
         </motion.section>
       )}
     </div>
@@ -284,7 +298,12 @@ function HotelNotices({ hotels }: { hotels: HotelOptions }) {
   const area = hotels.area
   const picks = hotels.picks ?? []
   const fits = picks.filter((p) => p.preference_fit).length
+  const left = hotels.hotel_budget ?? 0
   return <>
+    {hotels.over_budget && picks.length > 0 && (
+      <Notice>{left > 0 ? `No hotel fits the ${money(left)} left for hotels` : 'Nothing is left in the budget for hotels'}, so
+        these are the cheapest found. Check their exact room prices, or raise your budget and plan again.</Notice>
+    )}
     {area && <Notice tone={area.status === 'used' ? 'slate' : 'amber'}>{AREA[area.status]?.(area.name ?? area.query)}</Notice>}
     {hotels.preferences_used && picks.length > 0 && (
       <Notice tone="slate">{fits ? `${fits} of these fit your hotel wishes (noted on each).` : 'None of these clearly fit your hotel wishes.'}</Notice>
@@ -318,7 +337,7 @@ function FlightCard({ offer, travelers, drive, from, to, recommended, shown, onS
     : offer.tags.includes('cheapest') ? 'bg-emerald-400/10 ring-1 ring-inset ring-emerald-300/40' : ''
   return (
     <div onClick={onShow} className={`${card} relative cursor-pointer hover:-translate-y-0.5 ${expired ? 'opacity-50' : ''}
-      ${shown ? 'outline-2 outline-white/70' : ''}`}>
+      ${shown ? 'outline-2 outline-white/70 light:outline-sky-300' : ''}`}>
       {tint && <span aria-hidden className={`pointer-events-none absolute inset-0 rounded-3xl ${tint}`} />}
       <div className="relative">
         {(tags.length > 0 || expired || recommended) && (
@@ -335,7 +354,7 @@ function FlightCard({ offer, travelers, drive, from, to, recommended, shown, onS
           <Leg slice={offer.outbound} />
           {offer.inbound && <Leg slice={offer.inbound} />}
         </div>
-        {drives.map((d) => <p key={String(d)} className="mt-3 text-xs text-amber-200/90">{d}</p>)}
+        {drives.map((d) => <p key={String(d)} className="mt-3 text-xs text-amber-200/90 light:text-[#475569]">{d}</p>)}
         <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/10 pt-3">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <a href={googleFlightsUrl(offer, travelers)} {...external} onClick={(e) => e.stopPropagation()}
@@ -399,10 +418,11 @@ function HotelCard({ hotel, href, active, open, selected, onHover, onOpen, onDes
   useEffect(() => {
     if (!selected) return
     // Another hotel card selects that one instead, so only clicks outside every card deselect
+    // A photo or room dialog opened from the card isn't "outside": closing it keeps the hotel
     const outside = (e: PointerEvent) => {
-      if (!(e.target as Element).closest?.('[data-hotel-card]')) deselect.current()
+      if (!(e.target as Element).closest?.('[data-hotel-card], [data-modal]')) deselect.current()
     }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') deselect.current() }
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('[data-modal]')) deselect.current() }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', esc)
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', esc) }
@@ -415,13 +435,13 @@ function HotelCard({ hotel, href, active, open, selected, onHover, onOpen, onDes
       onClick={() => { if (!selected) onOpen() }}
       onMouseEnter={() => onHover?.(hotel.hotel_id)} onMouseLeave={() => onHover?.(null)}
       className={`glass relative block scroll-mt-24 rounded-3xl p-5 transition-shadow ${open ? 'z-10 shadow-[0_24px_60px_rgba(0,0,0,0.55)]' : 'hover:-translate-y-0.5'}
-        ${selected ? 'outline-2 outline-amber-300/70' : `cursor-pointer ${active ? 'outline-2 outline-amber-300/40' : ''}`}`}>
+        ${selected ? 'outline-2 outline-amber-300/70 light:outline-amber-300' : `cursor-pointer ${active ? 'outline-2 outline-amber-300/40 light:outline-amber-300/70' : ''}`}`}>
       <div className="flex gap-4">
-        <div className="grid size-14 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-300/30 to-fuchsia-400/20 font-mono text-lg font-bold text-amber-200">
+        <div className="grid size-14 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-300/30 to-fuchsia-400/20 font-mono text-lg font-bold text-amber-200 light:from-[#fef3c7] light:to-[#fde68a] light:text-ink">
           {hotel.rating != null ? hotel.rating.toFixed(1) : '—'}
         </div>
         <div className="min-w-0 flex-1">
-          <span className="text-[11px] font-semibold tracking-wider text-amber-200/80 uppercase">{ROLE[hotel.role]}</span>
+          <span className="text-[11px] font-semibold tracking-wider text-amber-200/80 uppercase light:text-[#64748b]">{ROLE[hotel.role]}</span>
           <h4 className="line-clamp-2 font-medium text-white">{hotel.name ?? 'Hotel'}</h4>
           <p className="text-xs text-slate-400">
             {hotel.address ? `${hotel.address} · ` : ''}{hotel.distance_km.toFixed(1)} km from center · {money(hotel.per_night)}/night
@@ -438,7 +458,7 @@ function HotelCard({ hotel, href, active, open, selected, onHover, onOpen, onDes
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
             <a href={href} {...external} onClick={(e) => e.stopPropagation()}
               aria-label={`Book ${hotel.name ?? 'this hotel'}, ${money(hotel.total_price)} total, on Booking.com (opens in a new tab)`}
-              className="text-sm text-amber-200 underline-offset-4 transition hover:text-white hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50">
+              className="text-sm text-amber-200 underline-offset-4 transition hover:text-white hover:underline light:text-[#0369a1] light:hover:text-[#075985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50">
               Book on Booking.com <span aria-hidden>↗</span>
             </a>
             <button type="button" aria-expanded={open} onClick={(e) => { e.stopPropagation(); if (open) onClose(); else onOpen() }}
@@ -494,19 +514,15 @@ function HotelMore({ hotel, stay, wanted }: { hotel: HotelPick; stay: Stay; want
   const amenities = [...details.amenities].sort((a, b) => Number(isWanted(b)) - Number(isWanted(a)))
   const shownAmenities = allAmenities ? amenities : amenities.slice(0, 14)
   return (
-    <div className="mt-4 grid gap-4 border-t border-white/10 pt-4 text-sm">
-      {details.images.length > 0 && (
-        <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
-          {details.images.slice(0, 4).map((src) => (
-            <img key={src} src={src} alt="" loading="lazy" className="h-24 w-36 shrink-0 rounded-2xl object-cover ring-1 ring-white/10" />
-          ))}
-        </div>
-      )}
+    // minmax(0, 1fr): without it the column grows to the photo strip's full width, and the
+    // card (overflow hidden while it opens) cut everything from the photos down at its edge
+    <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-4 border-t border-white/10 pt-4 text-sm">
+      {details.images.length > 0 && <Photos images={details.images} name={hotel.name ?? 'the hotel'} />}
       {details.description && (
         <div>
           <p className={`whitespace-pre-line text-slate-300 ${more ? '' : 'line-clamp-4'}`}>{details.description}</p>
           {details.description.length > 280 && (
-            <button type="button" onClick={() => setMore((m) => !m)} className="mt-1 text-xs text-amber-200 hover:text-white">
+            <button type="button" onClick={() => setMore((m) => !m)} className="mt-1 text-xs text-amber-200 hover:text-white light:text-[#0369a1] light:hover:text-[#075985]">
               {more ? 'Less' : 'More'}
             </button>
           )}
@@ -527,7 +543,7 @@ function HotelMore({ hotel, stay, wanted }: { hotel: HotelPick; stay: Stay; want
               <span key={a} className={`rounded-full px-2 py-0.5 text-[11px] ${isWanted(a) ? 'bg-emerald-400/20 text-emerald-100' : 'bg-white/10 text-slate-200'}`}>{a}</span>
             ))}
             {amenities.length > 14 && (
-              <button type="button" onClick={() => setAllAmenities((v) => !v)} className="px-2 py-0.5 text-[11px] text-amber-200 hover:text-white">
+              <button type="button" onClick={() => setAllAmenities((v) => !v)} className="px-2 py-0.5 text-[11px] text-amber-200 hover:text-white light:text-[#0369a1] light:hover:text-[#075985]">
                 {allAmenities ? 'Fewer' : `+${amenities.length - 14} more`}
               </button>
             )}
@@ -538,11 +554,13 @@ function HotelMore({ hotel, stay, wanted }: { hotel: HotelPick; stay: Stay; want
         <section>
           <h5 className="mb-2 text-[11px] font-semibold tracking-wider text-slate-300 uppercase">Rooms for your dates</h5>
           {details.room_offers_error && <p className="text-xs text-slate-400">{details.room_offers_error}</p>}
-          <ul className="grid gap-1.5">
+          {/* One column no wider than the card: a plain grid column grows to the longest room
+              name (on one line, before it's cut short), pushing the prices out of the card */}
+          <ul className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
             {details.room_offers.map((o, k) => (
               <li key={k} className="flex items-baseline justify-between gap-3 rounded-2xl bg-white/5 px-3 py-2">
                 <span className="min-w-0">
-                  <span className="block truncate text-slate-100">{o.room_name || 'Room'}</span>
+                  <span className="line-clamp-2 break-words text-slate-100" title={o.room_name}>{o.room_name || 'Room'}</span>
                   <span className="text-[11px] text-slate-400">
                     {[o.board_type, o.refundable === true ? 'Free cancellation' : o.refundable === false ? 'Non-refundable' : null].filter(Boolean).join(' · ')}
                   </span>
@@ -555,23 +573,104 @@ function HotelMore({ hotel, stay, wanted }: { hotel: HotelPick; stay: Stay; want
           {details.room_offers.some((o) => o.sandbox) && <p className="mt-1 text-[10px] text-slate-500">Sandbox prices: test prices, not bookable.</p>}
         </section>
       )}
-      {details.rooms.length > 0 && (
-        <section>
-          <h5 className="mb-2 text-[11px] font-semibold tracking-wider text-slate-300 uppercase">Room types</h5>
-          <ul className="grid gap-2">
-            {details.rooms.slice(0, 3).map((r) => (
-              <li key={r.name} className="flex gap-3">
-                {r.photo && <img src={r.photo} alt="" loading="lazy" className="size-14 shrink-0 rounded-xl object-cover ring-1 ring-white/10" />}
-                <div className="min-w-0">
-                  <p className="text-slate-100">{r.name}</p>
-                  <p className="text-[11px] text-slate-400">{[r.size, r.sleeps ? `sleeps ${r.sleeps}` : null, ...r.beds].filter(Boolean).join(' · ')}</p>
-                  {r.amenities.length > 0 && <p className="truncate text-[11px] text-slate-500">{r.amenities.join(', ')}</p>}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
+      {details.rooms.length > 0 && <RoomTypes rooms={details.rooms} />}
+    </div>
+  )
+}
+
+const MAX_PHOTOS = 30
+// The hotel's photos in a strip that scrolls sideways (or with ‹ ›); clicking one opens it
+// larger, where ‹ › (or the arrow keys) step through them all
+function Photos({ images, name }: { images: string[]; name: string }) {
+  const photos = images.slice(0, MAX_PHOTOS)
+  const strip = useRef<HTMLDivElement>(null)
+  const [ends, setEnds] = useState({ start: true, end: photos.length <= 2 })
+  const [shown, setShown] = useState<number | null>(null)
+  const measure = () => {
+    const el = strip.current
+    if (el) setEnds({ start: el.scrollLeft < 4, end: el.scrollLeft + el.clientWidth > el.scrollWidth - 4 })
+  }
+  useEffect(measure, [photos.length])
+  const slide = (dir: number) => strip.current?.scrollBy({ left: dir * strip.current.clientWidth * 0.8, behavior: 'smooth' })
+  const step = (dir: number) => setShown((i) => i == null ? i : (i + dir + photos.length) % photos.length)
+  return (
+    <div className="relative">
+      <div ref={strip} onScroll={measure} className="-mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
+        {photos.map((src, i) => (
+          <button key={src} type="button" onClick={() => setShown(i)} aria-label={`Photo ${i + 1} of ${photos.length}: view larger`}
+            className="shrink-0 snap-start rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/60">
+            <img src={src} alt="" loading="lazy" className="h-24 w-36 rounded-2xl object-cover ring-1 ring-white/10 transition hover:brightness-110" />
+          </button>
+        ))}
+      </div>
+      {!ends.start && <ArrowButton dir="prev" label="Earlier photos" onClick={() => slide(-1)} className="absolute top-8 left-1" />}
+      {!ends.end && <ArrowButton dir="next" label="More photos" onClick={() => slide(1)} className="absolute top-8 right-1" />}
+      {shown != null && (
+        <Modal label={`Photos of ${name}`} wide onClose={() => setShown(null)}
+          onKeyDown={(e) => { if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1) }}>
+          <div className="relative">
+            <img src={photos[shown]} alt={`${name}, photo ${shown + 1} of ${photos.length}`}
+              className="mx-auto max-h-[72dvh] w-full rounded-2xl object-contain" />
+            {photos.length > 1 && <>
+              <ArrowButton dir="prev" label="Previous photo" onClick={() => step(-1)} className="absolute top-1/2 left-2 size-11 -translate-y-1/2" />
+              <ArrowButton dir="next" label="Next photo" onClick={() => step(1)} className="absolute top-1/2 right-2 size-11 -translate-y-1/2" />
+            </>}
+          </div>
+          <p className="mt-3 text-center font-mono text-xs text-slate-400" aria-live="polite">{shown + 1} / {photos.length}</p>
+        </Modal>
       )}
     </div>
+  )
+}
+
+const ROOMS_SHOWN = 4
+// Room types, one short line each; clicking one opens all its details
+function RoomTypes({ rooms }: { rooms: HotelRoom[] }) {
+  const [all, setAll] = useState(false)
+  const [open, setOpen] = useState<HotelRoom | null>(null)
+  const brief = (r: HotelRoom) => [r.size, r.sleeps ? `sleeps ${r.sleeps}` : null, r.beds[0]].filter(Boolean).join(' · ')
+  return (
+    <section>
+      <h5 className="mb-2 text-[11px] font-semibold tracking-wider text-slate-300 uppercase">Room types</h5>
+      <ul className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
+        {(all ? rooms : rooms.slice(0, ROOMS_SHOWN)).map((r) => (
+          <li key={r.name}>
+            <button type="button" onClick={() => setOpen(r)}
+              className="flex w-full items-center gap-3 rounded-2xl bg-white/5 p-2 pr-3 text-left transition hover:bg-white/10
+                focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50">
+              {r.photo
+                ? <img src={r.photo} alt="" loading="lazy" className="size-11 shrink-0 rounded-xl object-cover ring-1 ring-white/10" />
+                : <span aria-hidden className="size-11 shrink-0 rounded-xl bg-white/5" />}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-slate-100">{r.name}</span>
+                {brief(r) && <span className="block truncate text-[11px] text-slate-400">{brief(r)}</span>}
+              </span>
+              <span aria-hidden className="text-slate-500">›</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {rooms.length > ROOMS_SHOWN && (
+        <button type="button" onClick={() => setAll((v) => !v)} className="mt-1.5 text-xs text-amber-200 hover:text-white light:text-[#0369a1] light:hover:text-[#075985]">
+          {all ? 'Fewer room types' : `All ${rooms.length} room types`}
+        </button>
+      )}
+      {open && (
+        <Modal label={open.name} onClose={() => setOpen(null)}>
+          {open.photo && <img src={open.photo} alt="" className="mb-4 max-h-64 w-full rounded-2xl object-cover" />}
+          <h3 className="pr-10 text-lg font-semibold text-white">{open.name}</h3>
+          {brief(open) && <p className="mt-1 text-xs text-slate-400">{[open.size, open.sleeps ? `sleeps ${open.sleeps}` : null, ...open.beds].filter(Boolean).join(' · ')}</p>}
+          {open.description && <p className="mt-3 text-sm whitespace-pre-line text-slate-300">{open.description}</p>}
+          {open.amenities.length > 0 && (
+            <section className="mt-4">
+              <h4 className="mb-2 text-[11px] font-semibold tracking-wider text-slate-300 uppercase">In the room</h4>
+              <ul className="flex flex-wrap gap-1">
+                {open.amenities.map((a) => <li key={a} className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-slate-200">{a}</li>)}
+              </ul>
+            </section>
+          )}
+        </Modal>
+      )}
+    </section>
   )
 }

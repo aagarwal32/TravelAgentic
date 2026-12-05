@@ -1,10 +1,10 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { backTrip, deleteTrip, listTrips, resumeTrip, SignedOut, startTrip, watchSessionExpiry, type OnEvent, type OnStep, type TripSummary } from './api.ts'
-import { getChat, planChat, sendMessage, type ChatMessage } from './chats.ts'
+import { getChat, planChat, sendMessage, stopPlan, type ChatMessage } from './chats.ts'
 import { useElement, useFollowBottom } from './follow.ts'
 import { ChatList, SidebarIcon } from './ChatList.tsx'
-import { Composer, MessageBubble, TypedSuggestion } from './Conversation.tsx'
+import { Composer, MessageBubble, Suggestions, TypedSuggestion } from './Conversation.tsx'
 import { me, signOut, type User } from './auth.ts'
 import { SignIn } from './SignIn.tsx'
 import { Nav } from './Nav.tsx'
@@ -16,7 +16,7 @@ import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts
 import { geocode, km, type LngLat } from './map/geo.ts'
 import { TripMap, type Scene } from './map/TripMap.tsx'
 import { QuestionCard } from './QuestionCard.tsx'
-import { Results } from './Results.tsx'
+import { HOTELS_SHOWN, Results } from './Results.tsx'
 import { Searching } from './Searching.tsx'
 import { LivePanel } from './live/LivePanel.tsx'
 import { candidateKeys, expand, type Item } from './live/reduce.ts'
@@ -69,8 +69,13 @@ function SessionView({ restore, notice, onEnded }: {
   const [page, go] = usePage()
   const [mapTheme, setMapTheme, mapPreset] = useMapTheme() // day/night by US time, or the Account choice
   const day = mapPreset === 'day'
+  // The whole UI follows the map: light by day (index.css mirrors the colors), dark at night
+  useLayoutEffect(() => { document.documentElement.dataset.theme = day ? 'light' : 'dark' }, [day])
   const onAgent = page === 'agent' || (page === 'login' && !!user)
   const [request, setRequest] = useState('')
+  // The example trip on screen in the empty query box; Tab fills it in
+  const suggestion = useRef('')
+  const showSuggestion = useCallback((text: string) => { suggestion.current = text }, [])
   const [answers, setAnswers] = useState<Record<string, Answer>>({})
   const [loading, setLoading] = useState(false)
   const [searching, setSearching] = useState(false)
@@ -228,6 +233,21 @@ function SessionView({ restore, notice, onEnded }: {
   function planFromChat() {
     if (chatId) run((onStep, signal, onEvent) => planChat(chatId, onStep, signal, onEvent))
   }
+  // Leave the question cards for the chat; "Plan this trip" starts over later
+  async function stopPlanning() {
+    if (!trip || loading) return
+    setError(null)
+    try {
+      const chat = await stopPlan(trip.id)
+      setTrip(null); setAnswers({}); setEditing(null); setChatMode(true)
+      setMessages(chat.messages)
+      showLatest.current = true
+      refreshList()
+    } catch (e) {
+      if (e instanceof SignedOut) return
+      setError(e instanceof Error ? e.message : 'Could not stop planning.')
+    }
+  }
   function openChat(id: string) {
     reset()
     setListOpen(false)
@@ -371,8 +391,21 @@ function SessionView({ restore, notice, onEnded }: {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const routeEnd = useMemo(() => (done && toAirport) || destination, [done, toKey, destination])
   const picks = trip?.results.hotel_options?.picks
-  const hotels = useMemo(() => (picks ?? []).flatMap((h) => h.latitude != null && h.longitude != null
-    ? [{ id: h.hotel_id, label: money(h.total_price), coords: [h.longitude, h.latitude] as LngLat }] : []), [picks])
+  // Every hotel gets a pin; those past the first few (behind "Show all") are greyed
+  const hotels = useMemo(() => (picks ?? []).flatMap((h, k) => h.latitude != null && h.longitude != null
+    ? [{ id: h.hotel_id, label: money(h.total_price), coords: [h.longitude, h.latitude] as LngLat, minor: k >= HOTELS_SHOWN }] : []), [picks])
+  // Where the hotel search was centered: the place asked for (when it was used) or the city.
+  // Its pin stays with the hotels, and stands in for them in the route view.
+  const area = trip?.results.hotel_options?.area
+  const usedArea = area?.status === 'used' && area.latitude != null && area.longitude != null ? area : null
+  const cityName = (c.destination_place as { city?: string } | undefined)?.city ?? (c.destination as string | undefined)
+  const centerName = usedArea ? usedArea.name ?? usedArea.query : cityName
+  const hotelCenter = useMemo<Scene['hotelCenter']>(() => {
+    if (!done || !picks?.length || !centerName) return undefined
+    const at: LngLat | undefined = usedArea ? [usedArea.longitude!, usedArea.latitude!] : destination
+    return at && { name: centerName, coords: at, offers: picks.length, area: !!usedArea }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the area compared by value
+  }, [done, picks?.length, centerName, usedArea?.latitude, usedArea?.longitude, destination])
   // The drives at each end of the flight: home to the departure airport, and the arrival
   // airport to the hotels (or the city when no hotel has a position). Shown when the
   // airport is more than a few km away, labelled with the backend's drive estimate.
@@ -400,12 +433,14 @@ function SessionView({ restore, notice, onEnded }: {
   }
   function onHotelClick(id: string) {
     selectHotel(id)
-    document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    // Next frame: a hotel past the first few joins the list once it's open
+    requestAnimationFrame(() => document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
   }
   const agentScene: Scene = {
     phase: !trip ? 'idle' : searching || replaying ? 'searching' : done ? 'results' : 'intake', live: playback.active ? playback.state : undefined,
     origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: (done ? 524 : 464) + (listCollapsed ? COLLAPSED_LIST_WIDTH : CHAT_LIST_WIDTH), onChoose,
-    hotels, hotelFocus: mapView === 'hotels', activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
+    hotels, hotelCenter, onCenterClick: () => { setPinnedHotel(null); setMapView('hotels') },
+    hotelFocus: mapView === 'hotels', activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
     focusHotel: hotels.find((h) => h.id === pinnedHotel)?.coords, // an open hotel card: fly in close
   }
   // Other pages leave the trip as it is and let the globe idle behind them
@@ -418,6 +453,8 @@ function SessionView({ restore, notice, onEnded }: {
   const before = planIndex >= 0 ? messages.slice(0, planIndex + 1) : messages
   const after = planIndex >= 0 ? messages.slice(planIndex + 1) : []
   const chatOpen = !trip || done // the composer shows except while the plan asks or runs
+  // Planning from the chat needs something the traveler said
+  const canPlan = !!chatId && messages.some((m) => m.role === 'user')
   const feed = useRef<HTMLElement>(null), tripTop = useRef<HTMLDivElement>(null)
   const [feedBox, setFeedBox] = useElement<HTMLElement>(), [feedContent, setFeedContent] = useElement<HTMLDivElement>()
   const feedRef = useCallback((el: HTMLElement | null) => { feed.current = el; setFeedBox(el) }, [setFeedBox])
@@ -483,7 +520,7 @@ function SessionView({ restore, notice, onEnded }: {
       {/* Hero: fade the globe behind the headline and prompt. By day a white haze, so the
           headline can be dark text over the light map. */}
       <div aria-hidden className={`pointer-events-none fixed inset-x-0 bottom-0 bg-gradient-to-t transition-opacity duration-700
-        ${day ? 'h-[55vh] from-white/80 via-white/40 to-transparent' : 'h-[70vh] from-[#03040c] via-[#03040c]/85 to-transparent'}
+        ${day ? 'h-[55vh] from-paper/80 via-paper/40 to-transparent' : 'h-[70vh] from-[#03040c] via-[#03040c]/85 to-transparent'}
         ${tripShown ? 'opacity-0' : 'opacity-100'}`} />
 
       <Nav page={page} go={go} user={user} />
@@ -500,15 +537,17 @@ function SessionView({ restore, notice, onEnded }: {
               aria-label="Show chats" aria-expanded={false} title="Show chats"
               // A rounded square whose corner radius barely changes as it grows into the
               // 24px-radius sidebar, so the shape never turns into a pill mid-morph
-              style={{ borderRadius: 14 }}
-              // Inside the chat panel's top-left corner (the panel is at left 24px, top 96px,
-              // with 12px padding), with the panel's own translucent look
-              className={`fixed top-[6.75rem] left-9 z-30 hidden size-10 place-items-center text-slate-100 backdrop-blur-sm
+              style={{ borderRadius: 12 }}
+              // In the chat panel's top-left corner, centered in the header the collapsed panel
+              // leaves (top 96px to 148px, where its content starts scrolling): 32px with 10px
+              // above and below, so content never scrolls right up against it. The panel's
+              // translucent look.
+              className={`fixed top-[6.625rem] left-[2.125rem] z-30 hidden size-8 place-items-center text-slate-100 backdrop-blur-sm
                 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/40 lg:grid
-                ${day ? 'bg-slate-900/45 ring-1 ring-white/15 hover:bg-slate-900/60' : 'bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65'}`}>
+                bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65 light:bg-paper/80 light:ring-ink/10 light:hover:bg-paper`}>
               <motion.span aria-hidden className="grid"
                 initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1, transition: { delay: 0.25, duration: 0.2 } }}>
-                <SidebarIcon className="size-5" />
+                <SidebarIcon className="size-[18px]" />
               </motion.span>
             </motion.button>
           ) : (
@@ -529,7 +568,7 @@ function SessionView({ restore, notice, onEnded }: {
         {/* The finished plan's map view: the route, or the hotels close up. At the chat
             panel's height, in the map's top-right corner. */}
         {done && hotels.length > 0 && routeStart && routeEnd && (
-          <MapViewButton view={mapView} day={day}
+          <MapViewButton view={mapView}
             onToggle={() => { setPinnedHotel(null); setMapView(mapView === 'hotels' ? 'route' : 'hotels') }} />
         )}
         <button type="button" onClick={() => setListOpen(true)}
@@ -552,45 +591,59 @@ function SessionView({ restore, notice, onEnded }: {
           <Explore key="explore" />
         ) : !conversation ? (
           <motion.main key="hero" {...swap} className="relative z-10 flex min-h-dvh flex-col items-center justify-end px-4 pb-[12vh] text-center">
-            {/* Text right on the map: dark by day, light at night */}
-            <p className={`mb-3 text-[11px] font-semibold tracking-[0.35em] uppercase ${day ? 'text-sky-800' : 'text-sky-200/80'}`}>Your AI travel agent</p>
-            <h1 className={`text-5xl font-semibold leading-[1.02] tracking-tight sm:text-7xl ${day
-              ? 'text-slate-900 drop-shadow-[0_2px_16px_rgba(255,255,255,0.7)]' : 'text-white drop-shadow-[0_4px_30px_rgba(0,0,0,0.6)]'}`}>
-              Where to <span className={day ? 'text-emerald-700' : 'text-emerald-300'}>next?</span>
+            {/* Text right on the map: light at night, dark by day (over a white haze) */}
+            <p className="mb-3 text-[11px] font-semibold tracking-[0.35em] text-sky-200/80 uppercase light:text-sky-200">Your AI travel agent</p>
+            <h1 className="text-5xl font-semibold leading-[1.02] tracking-tight text-white drop-shadow-[0_4px_30px_rgba(0,0,0,0.6)] sm:text-7xl
+              light:drop-shadow-[0_2px_16px_rgba(255,255,255,0.7)]">
+              Where to <span className="text-emerald-300">next?</span>
             </h1>
-            <p className={`mt-4 max-w-md ${day ? 'font-medium text-slate-700' : 'text-slate-300'}`}>Describe a trip in your own words. I'll find flights, fares and hotels that fit your budget.</p>
-            <form onSubmit={submit} className="glass mt-8 flex w-full max-w-2xl items-end gap-2 rounded-[28px] p-2 pl-5">
+            <p className="mt-4 max-w-md text-slate-300 light:font-medium">Describe a trip in your own words. I'll find flights, fares and hotels that fit your budget.</p>
+            {/* One line of text is as tall as the button (48px), so they line up; longer text grows
+                upward and the button stays at the bottom */}
+            <form onSubmit={submit} className="glass mt-8 flex w-full max-w-2xl items-end gap-2 rounded-[32px] p-2 pl-5">
               <label className="sr-only" htmlFor="trip">Describe your trip</label>
               <div className="relative min-w-0 flex-1">
-                {/* The suggestion is typed in place of a placeholder, so it can fade from green */}
+                {/* The suggestion is typed in place of a placeholder, so it can fade from green.
+                    Tab in the empty box fills it in. */}
                 {!request && (
-                  <div className="pointer-events-none absolute inset-x-0 top-3 text-left text-lg">
-                    <TypedSuggestion texts={EXAMPLES} />
+                  <div className="pointer-events-none absolute inset-x-0 top-3 flex h-6 items-center gap-3 text-left text-lg leading-6">
+                    <span className="min-w-0 flex-1"><TypedSuggestion texts={EXAMPLES} onShow={showSuggestion} /></span>
+                    <kbd aria-hidden className="hidden shrink-0 rounded-md border border-white/15 px-1.5 font-sans text-[11px] leading-5 text-slate-400 sm:block">Tab</kbd>
                   </div>
                 )}
                 <textarea id="trip" rows={1} value={request} autoFocus aria-describedby="trip-hint"
                   onChange={(e) => setRequest(e.target.value)}
-                  onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey) submit(e as unknown as FormEvent) }}
-                  className="relative max-h-40 min-h-12 w-full resize-none bg-transparent py-3 text-left text-lg text-white outline-none [field-sizing:content]" />
-                <span id="trip-hint" className="sr-only">For example: {EXAMPLES[0]}</span>
+                  onKeyDown={(e: KeyboardEvent) => {
+                    if (e.key === 'Enter' && !e.shiftKey) submit(e as unknown as FormEvent)
+                    // Only while empty, so Tab still moves focus once something is typed
+                    else if (e.key === 'Tab' && !e.shiftKey && !request && suggestion.current) { e.preventDefault(); setRequest(suggestion.current) }
+                  }}
+                  className="relative block max-h-40 min-h-12 w-full resize-none bg-transparent py-3 text-left text-lg leading-6 text-white outline-none [field-sizing:content]" />
+                <span id="trip-hint" className="sr-only">Press Tab to use the example trip shown, such as: {EXAMPLES[0]}</span>
               </div>
               <PrimaryButton disabled={!request.trim() || loading}>{loading ? 'Thinking…' : 'Plan trip'}</PrimaryButton>
             </form>
             <button type="button" onClick={() => { if (!user) { setAuthNotice('Log in to chat with the agent.'); go('login') } else setChatMode(true) }}
               className={`mt-4 rounded-full border px-5 py-2 text-sm backdrop-blur transition focus-visible:outline-none focus-visible:ring-4
-                focus-visible:ring-emerald-300/30 ${day ? 'border-slate-900/15 bg-white/70 font-medium text-slate-800 hover:border-emerald-600/50 hover:text-slate-950'
-                : 'border-white/15 bg-white/5 text-slate-200 hover:border-emerald-300/50 hover:text-white'}`}>
+                focus-visible:ring-emerald-300/30 border-white/15 bg-white/5 text-slate-200 hover:border-emerald-300/50 hover:text-white
+                light:bg-paper/75 light:font-medium`}>
               Chat with the agent first
             </button>
             {error && <ErrorNote>{error}</ErrorNote>}
           </motion.main>
         ) : (
-          <motion.main key="panel" ref={feedRef} {...swap}
-            className={`fixed inset-x-3 bottom-3 z-10 max-h-[62dvh] overflow-y-auto rounded-[28px] p-3 backdrop-blur-sm [scrollbar-width:none]
+          // The panel: the conversation scrolls inside it, and the message box sits below that,
+          // at the panel's bottom however short the chat, always in view (nothing scrolls under it)
+          <motion.main key="panel" {...swap}
+            // overflow-hidden: what scrolls is clipped to the panel's rounded corners, not a rectangle
+            className={`fixed inset-x-3 bottom-3 z-10 flex max-h-[62dvh] flex-col overflow-hidden rounded-[28px] p-3 backdrop-blur-sm
               lg:inset-x-auto lg:top-24 lg:bottom-6 lg:max-h-none ${done ? 'lg:w-[524px]' : 'lg:w-[464px]'}
               lg:transition-[left] lg:duration-500 lg:ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none
               ${listCollapsed ? 'lg:left-6 lg:pt-16' : 'lg:left-[19.5rem]'}
-              ${day ? 'bg-slate-900/45 ring-1 ring-white/10' : 'bg-slate-950/45 ring-1 ring-white/5'}`}>
+              bg-slate-950/45 ring-1 ring-white/5 light:bg-paper/45 light:ring-ink/10`}>
+            {/* Reaches the panel's edges (its padding moved inside), so card outlines and shadows aren't clipped */}
+            {/* Without the message box (the planner asking or running) it runs to the panel's bottom too */}
+            <div ref={feedRef} className={`-mx-3 -mt-3 min-h-0 flex-1 overflow-y-auto px-3 pt-3 [scrollbar-width:none] ${chatOpen ? '' : '-mb-3'}`}>
             <div ref={setFeedContent} className="grid grid-cols-[minmax(0,1fr)] gap-4 pb-3">
               {/* The conversation up to the plan */}
               {!trip && !messages.length && <MessageBubble message={{ id: 'greeting', role: 'assistant', content: GREETING, kind: 'chat', created_at: null }} />}
@@ -618,7 +671,7 @@ function SessionView({ restore, notice, onEnded }: {
                 ) : pause?.type === 'required_question' ? (
                   <motion.form key={`q${step}`} {...swap} onSubmit={submit}
                     className={`glass grid gap-5 rounded-3xl p-6 transition ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
-                    {trip.can_go_back && <BackButton onClick={goBack} disabled={loading} />}
+                    <CardTop onBack={trip.can_go_back ? goBack : undefined} onStop={stopPlanning} disabled={loading} />
                     {pause.error && <ErrorNote>{pause.error}</ErrorNote>}
                     <QuestionCard card={pause.card} onChange={(a) => setAnswer(pause.card.field, a)}
                       onPick={(a) => !loading && run((onStep, signal, onEvent) => resumeTrip(trip.id, a, onStep, signal, onEvent))} onHighlight={onHighlight} />
@@ -628,7 +681,7 @@ function SessionView({ restore, notice, onEnded }: {
                   </motion.form>
                 ) : pause?.type === 'optional_cards' ? (
                   <motion.form key={`o${step}`} {...swap} onSubmit={submit} className="glass grid gap-6 rounded-3xl p-6">
-                    {trip.can_go_back && <BackButton onClick={goBack} disabled={loading} />}
+                    <CardTop onBack={trip.can_go_back ? goBack : undefined} onStop={stopPlanning} disabled={loading} />
                     <div>
                       <p className="text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Optional</p>
                       <h2 className="text-2xl font-semibold tracking-tight text-white">Anything else?</h2>
@@ -644,7 +697,7 @@ function SessionView({ restore, notice, onEnded }: {
                     openHotel={openHotel} onHotelSelect={selectHotel} onHotelDeselect={() => setPinnedHotel(null)}
                     onHotelClose={() => { setPinnedHotel(null); setOpenHotel(null) }}
                     shownFlight={routeFlight?.offer_id} onShowFlight={(id) => { setShownFlight(id); setMapView('route') }}
-                    onAddNights={() => { onEdit('return'); document.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' }) }} /></motion.div>
+                    onAddNights={() => { onEdit('return'); feed.current?.scrollTo({ top: 0, behavior: 'smooth' }) }} /></motion.div>
                 )}
               </AnimatePresence>
               </>}
@@ -653,13 +706,19 @@ function SessionView({ restore, notice, onEnded }: {
               {pendingReply != null && (
                 <MessageBubble pending message={{ id: 'pending', role: 'assistant', content: pendingReply || '…', kind: 'chat', created_at: null }} />
               )}
-              {error && <ErrorNote>{error}</ErrorNote>}
-              {chatOpen && (
-                <Composer onSend={chat} onPlan={planFromChat} busy={loading || pendingReply != null} autoFocus={!trip}
-                  canPlan={!!chatId && messages.some((m) => m.role === 'user')} planLabel={trip ? 'Plan again from this chat' : 'Plan this trip'}
-                  disabledReason={user ? null : 'Log in to chat with the agent'} />
+              {/* What to do next, under the agent's latest message */}
+              {chatOpen && !replaying && pendingReply == null && canPlan && (
+                <Suggestions disabled={loading} items={[{ label: trip ? 'Plan again from this chat' : 'Plan this trip', onClick: planFromChat }]} />
               )}
+              {error && <ErrorNote>{error}</ErrorNote>}
             </div>
+            </div>
+            {chatOpen && (
+              <div className="shrink-0 pt-1">
+                <Composer onSend={chat} busy={loading || pendingReply != null} autoFocus={!trip}
+                  disabledReason={user ? null : 'Log in to chat with the agent'} />
+              </div>
+            )}
           </motion.main>
         )}
       </AnimatePresence>
@@ -667,17 +726,23 @@ function SessionView({ restore, notice, onEnded }: {
   )
 }
 
-// Back to the previous question, at the top of a question card
-function BackButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+// The top of a question card: Back to the previous question (when there is one) on the
+// left, and Stop planning (back to the chat) on the right
+function CardTop({ onBack, onStop, disabled }: { onBack?: () => void; onStop: () => void; disabled?: boolean }) {
+  const small = 'flex items-center gap-1 rounded-full py-1 text-xs font-medium text-slate-300 transition hover:bg-white/10 hover:text-white '
+    + 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50 disabled:opacity-50'
+  const icon = (d: string) => (
+    <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d={d} />
+    </svg>
+  )
   return (
-    <button type="button" onClick={onClick} disabled={disabled}
-      className="-mt-2 -mb-3 -ml-2 flex items-center gap-1 justify-self-start rounded-full py-1 pr-3 pl-2 text-xs font-medium text-slate-300 transition
-        hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50 disabled:opacity-50">
-      <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12.5 5 7.5 10l5 5" />
-      </svg>
-      Back
-    </button>
+    <div className="-mx-2 -mt-2 -mb-3 flex items-center justify-between">
+      {onBack ? <button type="button" onClick={onBack} disabled={disabled} className={`${small} pr-3 pl-2`}>{icon('M12.5 5 7.5 10l5 5')}Back</button> : <span />}
+      <button type="button" onClick={onStop} disabled={disabled} className={`${small} pr-2 pl-3`}>
+        Stop planning{icon('M6 6l8 8M14 6l-8 8')}
+      </button>
+    </div>
   )
 }
 
@@ -698,13 +763,13 @@ function ErrorNote({ children }: { children: ReactNode }) {
 
 // Round map button: on the hotels it offers the route (a route icon); on the route it offers
 // the hotels again (a pin icon)
-function MapViewButton({ view, day, onToggle }: { view: 'hotels' | 'route'; day: boolean; onToggle: () => void }) {
+function MapViewButton({ view, onToggle }: { view: 'hotels' | 'route'; onToggle: () => void }) {
   const label = view === 'hotels' ? 'Show the route' : 'Show the hotels'
   return (
     <button type="button" onClick={onToggle} aria-label={label} title={label}
       className={`fixed top-24 right-4 z-20 grid size-11 place-items-center rounded-full text-slate-100 backdrop-blur-sm transition-colors
         hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/40 lg:right-6
-        ${day ? 'bg-slate-900/45 ring-1 ring-white/15 hover:bg-slate-900/60' : 'bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65'}`}>
+        bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65 light:bg-paper/80 light:ring-ink/10 light:hover:bg-paper`}>
       <AnimatePresence mode="wait" initial={false}>
         <motion.svg key={view} aria-hidden viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8"
           strokeLinecap="round" strokeLinejoin="round"

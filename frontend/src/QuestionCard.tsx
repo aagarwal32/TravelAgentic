@@ -1,4 +1,6 @@
 import { useId, useState } from 'react'
+import { Calendar } from './Calendar.tsx'
+import { shortName } from './dates.ts'
 import type { Answer, Card, Option } from './types.ts'
 
 type Props = {
@@ -9,8 +11,8 @@ type Props = {
   compact?: boolean
 }
 
-const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-white placeholder:text-slate-400 '
-  + 'outline-none transition focus:border-sky-300/60 focus:bg-white/10 focus:ring-4 focus:ring-sky-400/15 [color-scheme:dark]'
+const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-white placeholder:text-slate-400 light:border-white/15 light:bg-paper light:focus:bg-paper '
+  + 'outline-none transition focus:border-sky-300/60 focus:bg-white/10 focus:ring-4 focus:ring-sky-400/15 [color-scheme:dark] light:[color-scheme:light]'
 
 // One agent card. Reports {value} for pickers and {text} for typed answers, the only
 // two shapes the backend accepts (clarify.to_pending); null means "not answered".
@@ -37,7 +39,7 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
   let body
   switch (card.input) {
     case 'text':
-      body = typed('Type your answer')
+      body = card.tags || card.prefill ? <TagField card={card} onChange={onChange} /> : typed('Type your answer')
       break
     case 'choice':
       body = <>
@@ -46,7 +48,12 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
             <button key={String(o.value)} type="button" aria-pressed={picked === o.value}
               onMouseEnter={() => onHighlight?.(o)} onMouseLeave={() => onHighlight?.(null)}
               onFocus={() => onHighlight?.(o)} onBlur={() => onHighlight?.(null)}
-              onClick={() => { pick(o.value); onPick?.({ value: o.value }) }}
+              onClick={() => {
+                // On an optional card, clicking the chosen option again clears it (a required
+                // card submits on the first click, so there's nothing to clear)
+                if (!onPick && picked === o.value) { setPicked(undefined); onChange(null); return }
+                pick(o.value); onPick?.({ value: o.value })
+              }}
               className="rounded-full border border-white/15 bg-white/5 px-4 py-2 text-sm font-medium text-slate-100 transition
                 hover:border-sky-300/60 hover:bg-sky-300/10 hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-400/30
                 aria-pressed:border-sky-300 aria-pressed:bg-sky-300 aria-pressed:text-slate-950 aria-pressed:shadow-[0_0_24px_rgba(56,189,248,0.5)]">
@@ -64,13 +71,15 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
         onChange={(e) => e.target.value === '' ? (setPicked(undefined), onChange(null)) : pick(Number(e.target.value))} />
       break
     case 'date':
-      body = <input type="date" aria-labelledby={id} className={input}
-        min={typeof card.min === 'string' ? card.min : undefined}
-        onChange={(e) => e.target.value ? pick(e.target.value) : onChange(null)} />
+      body = <>
+        <Calendar label="Return date" range={false} start={start} end="" min={typeof card.min === 'string' ? card.min : undefined}
+          onChange={(d) => { setStart(d); pick(d) }} />
+        <DateSummary text={start ? `Coming back ${shortName(start)}` : 'Pick a day'} />
+      </>
       break
     case 'date_or_range':
       body = <>
-        <div role="radiogroup" aria-label="Date type" className="inline-flex rounded-full border border-white/10 bg-white/5 p-1 text-sm">
+        <div role="radiogroup" aria-label="Date type" className="inline-flex justify-self-start rounded-full border border-white/10 bg-white/5 p-1 text-sm">
           {[false, true].map((r) => (
             <button key={String(r)} type="button" role="radio" aria-checked={range === r} onClick={() => dates(r, start, '')}
               className="rounded-full px-4 py-1.5 text-slate-300 transition aria-checked:bg-white/15 aria-checked:text-white">
@@ -78,12 +87,12 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
             </button>
           ))}
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <input type="date" aria-label={range ? 'Earliest departure' : 'Departure date'} value={start} className={input}
-            onChange={(e) => dates(range, e.target.value, end)} />
-          {range && <input type="date" aria-label="Latest departure" value={end} min={start} className={input}
-            onChange={(e) => dates(range, start, e.target.value)} />}
-        </div>
+        <Calendar label={range ? 'Departure window' : 'Departure date'} range={range} start={start} end={end}
+          onChange={(s, e) => dates(range, s, e)} />
+        <DateSummary text={!start ? (range ? 'Pick the earliest day you could leave' : 'Pick a day')
+          : !range ? `Leaving ${shortName(start)}`
+            : !end ? `From ${shortName(start)}: now pick the latest day`
+              : `Any day from ${shortName(start)} to ${shortName(end)}`} />
         {card.allow_text && typed('Or describe it, like "sometime in March"')}
       </>
       break
@@ -96,5 +105,63 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
       </legend>
       {body}
     </fieldset>
+  )
+}
+
+// One line under a calendar saying what's picked, or what to pick next
+function DateSummary({ text }: { text: string }) {
+  return <p aria-live="polite" className="-mt-1 px-1 text-sm text-slate-300">{text}</p>
+}
+
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, k) => x === b[k])
+
+// The hotel card's answer box: chosen tags inside it (click one to remove it), then what's
+// typed; offered tags below it (click to add): common amenities and the AI's "Near ..." place.
+// It starts with the request's hotel wishes; left as it was, nothing is sent (they're kept).
+// Changed, the answer is the tags and text as one line, which replaces the earlier wishes.
+function TagField({ card, onChange }: { card: Card; onChange: (answer: Answer | null) => void }) {
+  const start = card.prefill ?? { tags: [], text: '' }
+  const [chosen, setChosen] = useState<string[]>(start.tags)
+  const [text, setText] = useState(start.text)
+  const offered = (card.tags ?? []).filter((t) => !chosen.includes(t))
+  const report = (tags: string[], typed: string) => {
+    setChosen(tags); setText(typed)
+    if (sameList(tags, start.tags) && typed.trim() === start.text.trim()) onChange(null)
+    else onChange({ text: [...tags, typed.trim()].filter(Boolean).join(', ') })
+  }
+  const near = (t: string) => t.startsWith('Near ')
+  return (
+    <div className="grid gap-2">
+      <div className="flex min-h-12 flex-wrap items-center gap-1.5 rounded-2xl border border-white/10 bg-white/5 px-2.5 py-2 transition
+        focus-within:border-sky-300/60 focus-within:bg-white/10 focus-within:ring-4 focus-within:ring-sky-400/15
+        light:border-white/15 light:bg-paper light:focus-within:bg-paper">
+        {chosen.map((t) => (
+          <button key={t} type="button" onClick={() => report(chosen.filter((x) => x !== t), text)} aria-label={`Remove ${t}`}
+            className="flex items-center gap-1 rounded-full bg-sky-300/20 py-1 pr-2 pl-2.5 text-sm text-sky-100 transition hover:bg-rose-400/20 hover:text-rose-100
+              focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50">
+            {t}<span aria-hidden className="text-xs opacity-70">✕</span>
+          </button>
+        ))}
+        <input aria-label="Anything else you want in a hotel" value={text} onChange={(e) => report(chosen, e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Backspace' && !text && chosen.length) report(chosen.slice(0, -1), text) }}
+          placeholder={chosen.length ? 'Anything else?' : 'Type what you want, or add a tag below'}
+          className="min-w-32 flex-1 bg-transparent px-1.5 py-1 text-white outline-none placeholder:text-slate-400" />
+      </div>
+      {offered.length > 0 && (
+        <div role="group" aria-label="Add a tag" className="flex flex-wrap gap-1.5">
+          {offered.map((t) => (
+            <button key={t} type="button" onClick={() => report([...chosen, t], text)}
+              className={`flex items-center gap-1 rounded-full border py-1 pr-3 pl-2 text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50
+                ${near(t) ? 'border-amber-300/40 bg-amber-300/10 text-amber-100 hover:bg-amber-300/20 light:text-ink'
+                  : 'border-white/15 text-slate-200 hover:border-sky-300/50 hover:bg-sky-300/10 hover:text-white'}`}>
+              {near(t)
+                ? <svg aria-hidden viewBox="0 0 20 20" className="size-3.5" fill="currentColor"><path d="M10 2.5c.4 3.6 1.9 5.1 5.5 5.5-3.6.4-5.1 1.9-5.5 5.5-.4-3.6-1.9-5.1-5.5-5.5 3.6-.4 5.1-1.9 5.5-5.5Z" /></svg>
+                : <span aria-hidden className="w-3.5 text-center">+</span>}
+              {t}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }

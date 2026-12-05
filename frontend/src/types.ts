@@ -11,6 +11,10 @@ export type Card = {
   options?: Option[]
   min?: number | string // number cards: a number; return_date: an ISO date
   max?: number
+  // The hotel card: tags to click into the answer (common amenities, the AI's "Near ..."
+  // place), and what it starts with (the request's hotel wishes)
+  tags?: string[]
+  prefill?: { tags: string[]; text: string }
 }
 
 // What resuming the graph takes: a picked value or typed text, never both.
@@ -87,13 +91,15 @@ export type FlightTrends = {
 }
 
 export type HotelPick = {
-  role: 'cheapest' | 'better_value' | 'upscale' | 'other'; hotel_id: string; name: string | null
+  // more: after the 5 picks, shown with "Show all"; over_budget: none fits, the cheapest few
+  role: 'cheapest' | 'better_value' | 'upscale' | 'other' | 'more' | 'over_budget'; hotel_id: string; name: string | null
   total_price: number; per_night: number; rating: number | null; distance_km: number
   matched_amenities?: string[]; missing_amenities?: string[]; preference_fit?: 'good' | 'partial'; preference_why?: string
   latitude?: number; longitude?: number; address?: string
 }
 export type HotelArea = {
   query: string; name: string | null; km_from_city_center: number | null
+  latitude?: number; longitude?: number // where the place is, when found
   status: 'used' | 'not_found' | 'too_far' | 'lookup_failed' | 'over_budget' | 'no_hotels'
 }
 export type HotelOptions = {

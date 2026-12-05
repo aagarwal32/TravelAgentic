@@ -5,16 +5,118 @@
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Inter", ui-sans-serif, system-ui, sans-serif;
+  /* True white and near-black in both themes (white itself flips in light mode, below) */
+  --color-paper: #fff;
+  --color-ink: oklch(20.8% 0.042 265.755);
+}
+
+/* light:… styles apply only in light mode (day, or the Account setting) */
+@custom-variant light (&:where([data-theme=light], [data-theme=light] *));
+
+/* Light mode. The UI is written for the dark night globe; by day (data-theme="light" on
+   <html>, set from the same day/night setting as the map) every color scale is mirrored:
+   950<->50, 900<->100, 800<->200, 700<->300, 600<->400. So text-white and text-slate-100
+   become dark text, the slate-950/45 panels near-white glass, text-amber-200 a readable
+   amber-800, and accent buttons (bg-emerald-400 with text-slate-950) a darker green with
+   light text. Where light mode needs a true white, use paper (bg-paper), which never flips. */
+:root[data-theme=light] {
+  --color-white: oklch(20.8% 0.042 265.755); /* slate-900 */
+  --color-black: #fff;
+  --color-slate-50: oklch(12.9% 0.042 264.695);
+  --color-slate-100: oklch(20.8% 0.042 265.755);
+  --color-slate-200: oklch(27.9% 0.041 260.031);
+  --color-slate-300: oklch(37.2% 0.044 257.287);
+  --color-slate-400: oklch(44.6% 0.043 257.281);
+  --color-slate-600: oklch(70.4% 0.04 256.788);
+  --color-slate-700: oklch(86.9% 0.022 252.894);
+  --color-slate-800: oklch(92.9% 0.013 255.508);
+  --color-slate-900: oklch(96.8% 0.007 247.896);
+  --color-slate-950: oklch(98.4% 0.003 247.858);
+  --color-sky-50: oklch(29.3% 0.066 243.157);
+  --color-sky-100: oklch(39.1% 0.09 240.876);
+  --color-sky-200: oklch(44.3% 0.11 240.79);
+  --color-sky-300: oklch(50% 0.134 242.749);
+  --color-sky-400: oklch(58.8% 0.158 241.966);
+  --color-sky-600: oklch(74.6% 0.16 232.661);
+  --color-sky-700: oklch(82.8% 0.111 230.318);
+  --color-sky-800: oklch(90.1% 0.058 230.902);
+  --color-sky-900: oklch(95.1% 0.026 236.824);
+  --color-sky-950: oklch(97.7% 0.013 236.62);
+  --color-amber-50: oklch(27.9% 0.077 45.635);
+  --color-amber-100: oklch(41.4% 0.112 45.904);
+  --color-amber-200: oklch(47.3% 0.137 46.201);
+  --color-amber-300: oklch(82.8% 0.189 84.429); /* amber-400, not mirrored: fills and outlines stay golden, not dark orange */
+  --color-amber-400: oklch(66.6% 0.179 58.318);
+  --color-amber-600: oklch(82.8% 0.189 84.429);
+  --color-amber-700: oklch(87.9% 0.169 91.605);
+  --color-amber-800: oklch(92.4% 0.12 95.746);
+  --color-amber-900: oklch(96.2% 0.059 95.617);
+  --color-amber-950: oklch(98.7% 0.022 95.277);
+  --color-emerald-50: oklch(26.2% 0.051 172.552);
+  --color-emerald-100: oklch(37.8% 0.077 168.94);
+  --color-emerald-200: oklch(43.2% 0.095 166.913);
+  --color-emerald-300: oklch(50.8% 0.118 165.612);
+  --color-emerald-400: oklch(59.6% 0.145 163.225);
+  --color-emerald-600: oklch(76.5% 0.177 163.223);
+  --color-emerald-700: oklch(84.5% 0.143 164.978);
+  --color-emerald-800: oklch(90.5% 0.093 164.15);
+  --color-emerald-900: oklch(95% 0.052 163.051);
+  --color-emerald-950: oklch(97.9% 0.021 166.113);
+  --color-rose-50: oklch(27.1% 0.105 12.094);
+  --color-rose-100: oklch(41% 0.159 10.272);
+  --color-rose-200: oklch(45.5% 0.188 13.697);
+  --color-rose-300: oklch(51.4% 0.222 16.935);
+  --color-rose-400: oklch(58.6% 0.253 17.585);
+  --color-rose-600: oklch(71.2% 0.194 13.428);
+  --color-rose-700: oklch(81% 0.117 11.638);
+  --color-rose-800: oklch(89.2% 0.058 10.001);
+  --color-rose-900: oklch(94.1% 0.03 12.58);
+  --color-rose-950: oklch(96.9% 0.015 12.422);
+  --color-fuchsia-50: oklch(29.3% 0.136 325.661);
+  --color-fuchsia-100: oklch(40.1% 0.17 325.612);
+  --color-fuchsia-200: oklch(45.2% 0.211 324.591);
+  --color-fuchsia-300: oklch(51.8% 0.253 323.949);
+  --color-fuchsia-400: oklch(59.1% 0.293 322.896);
+  --color-fuchsia-600: oklch(74% 0.238 322.16);
+  --color-fuchsia-700: oklch(83.3% 0.145 321.434);
+  --color-fuchsia-800: oklch(90.3% 0.076 319.62);
+  --color-fuchsia-900: oklch(95.2% 0.037 318.852);
+  --color-fuchsia-950: oklch(97.7% 0.017 320.058);
+  --color-orange-50: oklch(26.6% 0.079 36.259);
+  --color-orange-100: oklch(40.8% 0.123 38.172);
+  --color-orange-200: oklch(47% 0.157 37.304);
+  --color-orange-300: oklch(55.3% 0.195 38.402);
+  --color-orange-400: oklch(64.6% 0.222 41.116);
+  --color-orange-600: oklch(75% 0.183 55.934);
+  --color-orange-700: oklch(83.7% 0.128 66.29);
+  --color-orange-800: oklch(90.1% 0.076 70.697);
+  --color-orange-900: oklch(95.4% 0.038 75.164);
+  --color-orange-950: oklch(98% 0.016 73.684);
+  --chart-grid: rgb(15 23 42 / 0.1);
+  --chart-hover: rgb(15 23 42 / 0.3);
+  --chart-surface: #fff;
+  color-scheme: light;
+  background: #a9c6ea;
+}
+:root {
+  --chart-grid: rgb(255 255 255 / 0.08);
+  --chart-hover: rgb(255 255 255 / 0.25);
+  --chart-surface: #131833;
 }
 
 .font-mono { font-variant-numeric: tabular-nums; }
 
-/* Frosted panel floating over the night globe */
+/* Frosted panel floating over the night globe; by day, white frosted glass */
 @utility glass {
   background: linear-gradient(160deg, rgb(30 36 70 / 0.62), rgb(8 10 26 / 0.72));
   border: 1px solid rgb(255 255 255 / 0.1);
   box-shadow: 0 1px 0 rgb(255 255 255 / 0.08) inset, 0 20px 60px rgb(0 0 0 / 0.45);
   backdrop-filter: blur(22px) saturate(140%);
+  :where([data-theme=light]) & {
+    background: linear-gradient(160deg, rgb(255 255 255 / 0.9), rgb(248 250 252 / 0.84));
+    border-color: rgb(15 23 42 / 0.08);
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.9) inset, 0 16px 44px rgb(15 23 42 / 0.16);
+  }
 }
 
 html { background: #03040c; color-scheme: dark; }
@@ -26,4 +128,6 @@ html { background: #03040c; color-scheme: dark; }
 
 /* The query box's typed suggestions: each letter lands green, then fades to neutral grey */
 @keyframes ink { from { color: #6ee7b7; } to { color: #94a3b8; } }
+@keyframes ink-light { from { color: #047857; } to { color: #64748b; } }
 .ink { animation: ink 1.2s ease-out forwards; }
+:where([data-theme=light]) .ink { animation-name: ink-light; }

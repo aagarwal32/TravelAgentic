@@ -138,7 +138,9 @@ class TripConstraints(BaseModel):
                     raise ValueError("return_date and trip_nights require a departure outside the window")
         return self
 
-REQUIRED = ["origin", "destination", "mode", "trip_type", "budget", "travelers"]
+# Travelers isn't asked: it's 1 unless the user says otherwise (extract sets it)
+REQUIRED = ["origin", "destination", "mode", "trip_type", "budget"]
+DEFAULT_TRAVELERS = 1
 OPTIONAL = ["max_connections", "activities", "hotel_preferences"]
 # The place field that belongs to each city text field
 PLACE_FIELDS = {"origin": "origin_place", "destination": "destination_place"}
@@ -389,7 +391,9 @@ class FlightOffers(TypedDict):
 class HotelPick(TypedDict):
     # Why it was picked: "cheapest" (1), "better_value" (1: a bit pricier, better rated),
     # "upscale" (up to 3: nicer hotels still within hotel_budget)
-    role: Literal["cheapest", "better_value", "upscale", "other"]   # other: fills up to 3 when nothing beats the cheapest
+    # other: fills up to 3 when nothing beats the cheapest; more: up to 10 in all, after the
+    # picks ("Show all"); over_budget: none fits the hotel budget, so the cheapest few anyway
+    role: Literal["cheapest", "better_value", "upscale", "other", "more", "over_budget"]
     hotel_id: str
     name: Optional[str]
     total_price: float               # whole stay, all rooms
@@ -430,7 +434,7 @@ class HotelOptions(TypedDict):
     checkout: NotRequired[str]
     rooms: NotRequired[int]
     hotel_budget: NotRequired[float]         # trip budget minus the recommended flight, if any
-    over_budget: NotRequired[bool]           # even the cheapest hotel doesn't fit
+    over_budget: NotRequired[bool]           # none fits: the picks are the cheapest few, over budget
     picks: NotRequired[list[HotelPick]]      # up to 5, cheapest first, all within hotel_budget
     radius_m: NotRequired[int]
     unknown_amenities: NotRequired[list[str]]
@@ -451,6 +455,9 @@ class TripState(TypedDict):
     #   "latitude": 34.85, "longitude": -82.39}, ...]}).
     # Saved by extract so clarify builds the card without a database lookup.
     place_choices: NotRequired[dict[str, list[dict]]]
+    # A place the AI thinks this trip would want to stay near ("Disney World"), offered as a
+    # tag on the hotel card; None when nothing stands out. Asked for once, before that card.
+    area_suggestion: NotRequired[Optional[str]]
     messages: Annotated[list, add_messages]   
     constraints: dict                       
     missing: list[str]

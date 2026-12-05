@@ -27,8 +27,11 @@ DEFAULT_RADIUS_KM = 5
 RADIUS_STEPS_KM = {"fly": (10, 20, 40), "drive": (25, 40)}
 # Total radii around a named place (find_area) instead of a city: a landmark is a point.
 AREA_RADIUS_STEPS_KM = (3, 8, 15)
-# Stop pricing after this many unique hotels have a quote within the stay budget.
-MIN_AFFORDABLE_HOTELS = 5
+# Stop pricing after this many unique hotels have a quote within the stay budget (the
+# results show up to 10: the 5 picks, then more behind "Show all").
+MIN_AFFORDABLE_HOTELS = 10
+# When none fits the budget, this many of the cheapest quoted hotels are kept to show anyway
+CHEAPEST_KEPT = 3
 # Maximum candidate hotels search_hotels_near lists by default.
 HOTEL_LIST_LIMIT = 50
 # Hotels to list per radius in search_hotels_with_prices. LiteAPI has no sort option,
@@ -606,6 +609,7 @@ class HotelSearchResult(TypedDict):
     hotels: list[dict]        # quoted within max_total, cheapest first
     priced: int               # hotels that came back with a quote, in or over budget
     cheapest: Optional[dict]  # the cheapest quoted hotel even if over budget; None if nothing was quoted
+    cheapest_few: list[dict]  # the CHEAPEST_KEPT cheapest quoted hotels, in budget or not, cheapest first
     radius_km: Optional[float]  # the widest radius listed; None if no list call was made
     unmet_hard: list[str]     # hard amenities no listed hotel had all of; [] when some hotel did
 
@@ -664,7 +668,7 @@ def search_hotels_with_prices(
     if unknown:
         raise ValueError(f"no facility IDs for amenity tags {unknown}")
     hard = hard_amenities(amenities, mode)
-    result: HotelSearchResult = {"hotels": [], "priced": 0, "cheapest": None, "radius_km": None,
+    result: HotelSearchResult = {"hotels": [], "priced": 0, "cheapest": None, "cheapest_few": [], "radius_km": None,
                                  "unmet_hard": []}
     if isinstance(city, str):
         location = get_city_location(city)
@@ -727,6 +731,6 @@ def search_hotels_with_prices(
 
     by_price = sorted(quoted.values(), key=lambda hotel: hotel["total_price"])
     result.update(hotels=sorted(affordable(), key=lambda hotel: hotel["total_price"]), priced=len(by_price),
-                  cheapest=by_price[0] if by_price else None,
+                  cheapest=by_price[0] if by_price else None, cheapest_few=by_price[:CHEAPEST_KEPT],
                   unmet_hard=hard if hard and result["radius_km"] is not None and not found_hard else [])
     return result

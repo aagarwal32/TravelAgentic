@@ -103,6 +103,20 @@ class ChatRouteTests(unittest.TestCase):
             lines(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "Is that nonstop?"}))
         self.assertIn('"total_usd":248.3', self.replies[-1][0])
 
+    def test_the_summary_leads_with_the_budget_note_in_code_not_the_ai(self):
+        seen = []
+        facts = {"hotels": [], "budget_note": "No hotel fits the $600.00 budget; these are the 3 cheapest found."}
+
+        def summary(model, prompt, text):
+            seen.append(text)
+            return "Here's your plan."
+        chat_id, _ = self.start()
+        with patch.object(trips, "plan_facts", lambda values: facts), patch.object(trips, "generate", summary):
+            self.client.post(f"/api/chats/{chat_id}/plan")
+            trip = self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"value": "fly"}}).json()
+        self.assertEqual(trip["message"], "No hotel fits the $600.00 budget; these are the 3 cheapest found. Here's your plan.")
+        self.assertNotIn("budget_note", seen[0])
+
     def test_the_summary_leads_with_a_missed_area_in_code_not_the_ai(self):
         seen = []
         facts = {"hotels": [], "area_note": "You asked to stay near Walt Disney World Resort, but it's too far."}
@@ -123,6 +137,42 @@ class ChatRouteTests(unittest.TestCase):
         self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"value": "fly"}})
         again = self.client.post(f"/api/chats/{chat_id}/plan").json()
         self.assertIsNotNone(again["pause"])   # a fresh run, paused on its first card again
+
+    def test_stopping_the_questions_goes_back_to_chatting(self):
+        chat_id, _ = self.start()
+        self.client.post(f"/api/chats/{chat_id}/plan")   # paused on its first card
+        chat = self.client.post(f"/api/chats/{chat_id}/plan/stop").json()
+        self.assertIsNone(chat["trip"])
+        plan = [m for m in chat["messages"] if m["kind"] == "plan"]
+        self.assertTrue(plan[-1]["stopped"])
+        self.assertEqual(self.client.get("/api/trips").json()[0]["status"], "chatting")
+        # The chat carries on, and its reply knows nothing was planned
+        lines(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "Actually, what about April?"}))
+        self.assertIn("stopped before answering the planner's questions", self.replies[-1][1][-1]["content"])
+        self.assertNotIn(chats.CHAT_PLAN_FACTS, self.replies[-1][0])
+        # Planning again works, and still counts the stopped plan
+        with patch.dict(chats.LIMITS, {"plans_per_chat": 1}):
+            self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan").status_code, 429)
+        self.assertIsNotNone(self.client.post(f"/api/chats/{chat_id}/plan").json()["pause"])
+
+    def test_only_questions_can_be_stopped(self):
+        chat_id, _ = self.start()
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/stop").status_code, 409)   # nothing planned
+        self.client.post(f"/api/chats/{chat_id}/plan")
+        self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"value": "fly"}})
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/stop").status_code, 409)   # finished
+        self.assertIsNotNone(self.client.get(f"/api/chats/{chat_id}").json()["trip"])   # and kept
+
+    def test_a_running_step_cant_be_stopped(self):
+        chat_id, _ = self.start()
+        self.client.post(f"/api/chats/{chat_id}/plan")
+        trips._busy.add(trips._thread(int(chat_id)))
+        try:
+            r = self.client.post(f"/api/chats/{chat_id}/plan/stop")
+        finally:
+            trips._busy.discard(trips._thread(int(chat_id)))
+        self.assertEqual(r.status_code, 409)
+        self.assertIsNotNone(self.client.get(f"/api/chats/{chat_id}").json()["trip"])
 
     def test_an_edit_plans_its_own_request_without_condensing(self):
         chat_id, _ = self.start()
@@ -152,6 +202,7 @@ class ChatRouteTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/chats/{chat_id}").status_code, 404)
         self.assertEqual(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "hi"}).status_code, 404)
         self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan").status_code, 404)
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/stop").status_code, 404)
         app.dependency_overrides.pop(get_current_user)
         self.assertEqual(self.client.post("/api/chats", json={"text": "hi"}).status_code, 401)
 
@@ -212,6 +263,14 @@ class HistoryTests(unittest.TestCase):
             "Traveler: Which hotel is closest to downtown?"])
         self.assertNotIn("the latest plan used", chats._transcript(self.PLANNED_TWICE, None))   # still on its cards
 
+    def test_a_stopped_plan_is_marked_so(self):
+        msgs = [Message(role="user", content="Fly from Chicago to Austin", data={"kind": "plan", "stopped": True}),
+                Message(role="user", content="Make it April")]
+        self.assertIn("stopped before answering the planner's questions, so nothing was planned",
+                      chats._history(msgs)[0]["content"])
+        self.assertEqual(chats._transcript(msgs, None).splitlines()[0],
+                         "Traveler (started planning, then stopped before answering the planner's questions): Fly from Chicago to Austin")
+
 
 class PlanFactsTests(unittest.TestCase):
     VALUES = {
@@ -234,6 +293,24 @@ class PlanFactsTests(unittest.TestCase):
         self.assertTrue(any("Delta" in note for note in facts["notes"]))
         self.assertTrue(any("sandbox" in note for note in facts["notes"]))
         self.assertIsNone(plan_facts({"constraints": {}}))   # nothing planned yet
+
+    def over_budget(self, hotel_budget, flight=True):
+        picks = [{"role": "over_budget", "name": n, "total_price": t, "per_night": t / 4, "rating": 7.0, "distance_km": 2.0}
+                 for n, t in (("Budget Inn", 820.0), ("Motel Six", 860.0), ("Value Stay", 910.0))]
+        values = {**self.VALUES, "hotel_options": {**self.VALUES["hotel_options"], "over_budget": True,
+                                                   "hotel_budget": hotel_budget, "picks": picks}}
+        if not flight:
+            values = {k: v for k, v in values.items() if k != "flight_offers"}
+        return plan_facts(values)
+
+    def test_over_budget_hotels_come_with_a_note_that_leads_the_summary(self):
+        note = self.over_budget(600.0)["budget_note"]
+        self.assertEqual(note, "No hotel fits the $600.00 left for hotels after the flight; these are the 3 cheapest found, "
+                               "from $820.00. Check their exact room prices, or raise the budget and plan again.")
+        self.assertTrue(self.over_budget(600.0, flight=False)["budget_note"].startswith("No hotel fits the $600.00 budget;"))
+        self.assertTrue(self.over_budget(0.0)["budget_note"].startswith("The flight uses the whole budget"))
+        self.assertNotIn("budget_note", plan_facts(self.VALUES))   # hotels that fit: no note
+        self.assertTrue(fallback_summary(self.over_budget(600.0)).startswith("No hotel fits"))
 
     def with_area(self, status, name="Walt Disney World Resort"):
         hotels = {**self.VALUES["hotel_options"], "area": {

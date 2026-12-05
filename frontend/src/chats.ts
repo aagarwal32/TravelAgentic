@@ -9,6 +9,7 @@ const useMock = import.meta.env?.VITE_USE_MOCK !== 'false'
 export type ChatMessage = {
   id: number | string; role: 'user' | 'assistant'; content: string
   kind: 'chat' | 'plan' | 'summary' // plan: a planning request; summary: the agent's summary of a plan
+  stopped?: boolean // a planning request left while the planner was asking questions
   created_at: string | null
 }
 export type Chat = { id: string; title: string | null; messages: ChatMessage[]; trip: TripResponse | null }
@@ -62,6 +63,15 @@ export async function planChat(id: string, onStep?: OnStep, signal?: AbortSignal
   })
   if (!res.ok || !res.body) throw await failure(res)
   return readTripStream(res.body, onStep, onEvent)
+}
+
+// Leave the planner while it asks questions: the unfinished plan is dropped and the chat is
+// back to chatting (its planning request is marked stopped). Returns the chat.
+export async function stopPlan(id: string): Promise<Chat> {
+  if (useMock) return { id, title: null, messages: mockChats.get(id)?.messages ?? [], trip: null }
+  const res = await fetchPrivate(`/api/chats/${encodeURIComponent(id)}/plan/stop`, { method: 'POST' })
+  if (!res.ok) throw await failure(res)
+  return res.json()
 }
 
 // In-browser stand-in for the mock backend: a canned reply, typed out
