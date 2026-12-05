@@ -138,7 +138,9 @@ class TripConstraints(BaseModel):
                     raise ValueError("return_date and trip_nights require a departure outside the window")
         return self
 
-REQUIRED = ["origin", "destination", "mode", "trip_type", "budget", "travelers"]
+# Travelers isn't asked: it's 1 unless the user says otherwise (extract sets it)
+REQUIRED = ["origin", "destination", "mode", "trip_type", "budget"]
+DEFAULT_TRAVELERS = 1
 OPTIONAL = ["max_connections", "activities", "hotel_preferences"]
 # The place field that belongs to each city text field
 PLACE_FIELDS = {"origin": "origin_place", "destination": "destination_place"}

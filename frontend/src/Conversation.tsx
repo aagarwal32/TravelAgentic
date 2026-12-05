@@ -10,7 +10,7 @@ export function MessageBubble({ message, pending }: { message: ChatMessage; pend
     return (
       <div className="flex items-center gap-3 px-1 text-[11px] text-slate-400">
         <span className="h-px flex-1 bg-white/10" />
-        <span className="max-w-[80%] truncate">Planning: {message.content}</span>
+        <span className="max-w-[80%] truncate">{message.stopped ? 'Planning stopped' : 'Planning'}: {message.content}</span>
         <span className="h-px flex-1 bg-white/10" />
       </div>
     )
@@ -67,13 +67,15 @@ export function Composer({ onSend, onPlan, busy, planLabel, canPlan, disabledRea
 
 // Example trips typed into the empty query box, one character at a time: each letter lands
 // green and fades to grey. Kept to one line; each stays a while before the next.
+// onShow reports the example on screen, so Tab can fill it in.
 const TYPE_MS = 45, HOLD_MS = 5200, FADE_MS = 450
-export function TypedSuggestion({ texts }: { texts: string[] }) {
+export function TypedSuggestion({ texts, onShow }: { texts: string[]; onShow?: (text: string) => void }) {
   const [index, setIndex] = useState(0)
   const [count, setCount] = useState(0)
   const [leaving, setLeaving] = useState(false)
   const text = texts[index % texts.length]
   const still = prefersReducedMotion()
+  useEffect(() => { onShow?.(text) }, [text, onShow])
   useEffect(() => {
     if (still) {
       const timer = setTimeout(() => setIndex((i) => i + 1), HOLD_MS)

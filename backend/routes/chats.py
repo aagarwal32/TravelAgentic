@@ -59,8 +59,14 @@ def _kind(message: Message) -> str:
     return (message.data or {}).get("kind", "chat")
 
 
+def _stopped(message: Message) -> bool:
+    """A planning request the traveler stopped while the planner was asking questions."""
+    return bool((message.data or {}).get("stopped"))
+
+
 def _out(message: Message) -> dict:
     return {"id": message.id, "role": message.role, "content": message.content, "kind": _kind(message),
+            "stopped": _stopped(message),
             "created_at": message.created_at.isoformat() if message.created_at else None}
 
 
@@ -110,6 +116,8 @@ def _text(m: Message, i: int, latest: int) -> str:
     latest request is marked as possibly changed by the question cards (the Tampa answer
     never reaches the messages)."""
     kind = _kind(m)
+    if kind == "plan" and _stopped(m):
+        return f"(Pressed Plan this trip, then stopped before answering the planner's questions, so nothing was planned: {m.content})"
     if kind == "plan" and i < latest:
         return f"(Pressed Plan this trip for an earlier plan, since replaced: {m.content})"
     if kind == "plan":
@@ -236,6 +244,9 @@ def _transcript(messages: list[Message], trip: dict | None) -> str:
         if _kind(m) == "summary":
             continue
         who = "Traveler" if m.role == "user" else "Agent"
+        if _kind(m) == "plan" and _stopped(m):
+            out.append(f"{who} (started planning, then stopped before answering the planner's questions): {m.content}")
+            continue
         if _kind(m) == "plan" and i < latest:
             out.append(f"{who} (an earlier plan, since replaced): {m.content}")
             continue
@@ -243,6 +254,29 @@ def _transcript(messages: list[Message], trip: dict | None) -> str:
         if i == latest and trip:
             out.append(f"Agent (the trip the latest plan used, after the traveler's answers): {facts_text(trip)}")
     return "\n".join(out)
+
+
+@router.post("/{chat_id}/plan/stop")
+def stop_plan(chat_id: int, user: CurrentUser, db: Session = Depends(get_db)) -> dict:
+    """Leave the planner while it asks questions: the unfinished plan is dropped (the chat
+    is back to chatting) and its request is marked stopped. It still counts as a plan, since
+    reading the request already used the AI. Returns the chat like GET /chats/{id}."""
+    chat = _owned(db, user, chat_id)
+    thread = _thread(chat.id)
+    with _busy_lock:   # held so a resume can't start while the plan is deleted
+        if thread in _busy:
+            raise HTTPException(409, "The agent is still working on this step. Wait for it to finish.")
+        if not trips.graph.get_state(_config(thread)).interrupts:
+            raise HTTPException(409, "There are no questions to stop.")
+        latest = db.scalars(select(Message).where(Message.chat_id == chat.id)
+                            .order_by(Message.created_at.desc(), Message.id.desc())).all()
+        plan = next((m for m in latest if _kind(m) == "plan"), None)
+        if plan is not None:
+            plan.data = {**(plan.data or {}), "stopped": True}   # a new dict, so the JSON column saves
+        chat.updated_at = func.now()
+        db.commit()
+        trips.graph.checkpointer.delete_thread(thread)
+    return get_chat(chat_id, user, db)
 
 
 @router.post("/{chat_id}/plan")

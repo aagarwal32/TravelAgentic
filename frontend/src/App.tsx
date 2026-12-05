@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { backTrip, deleteTrip, listTrips, resumeTrip, SignedOut, startTrip, watchSessionExpiry, type OnEvent, type OnStep, type TripSummary } from './api.ts'
-import { getChat, planChat, sendMessage, type ChatMessage } from './chats.ts'
+import { getChat, planChat, sendMessage, stopPlan, type ChatMessage } from './chats.ts'
 import { useElement, useFollowBottom } from './follow.ts'
 import { ChatList, SidebarIcon } from './ChatList.tsx'
 import { Composer, MessageBubble, TypedSuggestion } from './Conversation.tsx'
@@ -71,6 +71,9 @@ function SessionView({ restore, notice, onEnded }: {
   const day = mapPreset === 'day'
   const onAgent = page === 'agent' || (page === 'login' && !!user)
   const [request, setRequest] = useState('')
+  // The example trip on screen in the empty query box; Tab fills it in
+  const suggestion = useRef('')
+  const showSuggestion = useCallback((text: string) => { suggestion.current = text }, [])
   const [answers, setAnswers] = useState<Record<string, Answer>>({})
   const [loading, setLoading] = useState(false)
   const [searching, setSearching] = useState(false)
@@ -227,6 +230,21 @@ function SessionView({ restore, notice, onEnded }: {
   // Plan from the conversation: the agent condenses it, then asks what's missing
   function planFromChat() {
     if (chatId) run((onStep, signal, onEvent) => planChat(chatId, onStep, signal, onEvent))
+  }
+  // Leave the question cards for the chat; "Plan this trip" starts over later
+  async function stopPlanning() {
+    if (!trip || loading) return
+    setError(null)
+    try {
+      const chat = await stopPlan(trip.id)
+      setTrip(null); setAnswers({}); setEditing(null); setChatMode(true)
+      setMessages(chat.messages)
+      showLatest.current = true
+      refreshList()
+    } catch (e) {
+      if (e instanceof SignedOut) return
+      setError(e instanceof Error ? e.message : 'Could not stop planning.')
+    }
   }
   function openChat(id: string) {
     reset()
@@ -559,20 +577,28 @@ function SessionView({ restore, notice, onEnded }: {
               Where to <span className={day ? 'text-emerald-700' : 'text-emerald-300'}>next?</span>
             </h1>
             <p className={`mt-4 max-w-md ${day ? 'font-medium text-slate-700' : 'text-slate-300'}`}>Describe a trip in your own words. I'll find flights, fares and hotels that fit your budget.</p>
-            <form onSubmit={submit} className="glass mt-8 flex w-full max-w-2xl items-end gap-2 rounded-[28px] p-2 pl-5">
+            {/* One line of text is as tall as the button (48px), so they line up; longer text grows
+                upward and the button stays at the bottom */}
+            <form onSubmit={submit} className="glass mt-8 flex w-full max-w-2xl items-end gap-2 rounded-[32px] p-2 pl-5">
               <label className="sr-only" htmlFor="trip">Describe your trip</label>
               <div className="relative min-w-0 flex-1">
-                {/* The suggestion is typed in place of a placeholder, so it can fade from green */}
+                {/* The suggestion is typed in place of a placeholder, so it can fade from green.
+                    Tab in the empty box fills it in. */}
                 {!request && (
-                  <div className="pointer-events-none absolute inset-x-0 top-3 text-left text-lg">
-                    <TypedSuggestion texts={EXAMPLES} />
+                  <div className="pointer-events-none absolute inset-x-0 top-3 flex h-6 items-center gap-3 text-left text-lg leading-6">
+                    <span className="min-w-0 flex-1"><TypedSuggestion texts={EXAMPLES} onShow={showSuggestion} /></span>
+                    <kbd aria-hidden className="hidden shrink-0 rounded-md border border-white/15 px-1.5 font-sans text-[11px] leading-5 text-slate-400 sm:block">Tab</kbd>
                   </div>
                 )}
                 <textarea id="trip" rows={1} value={request} autoFocus aria-describedby="trip-hint"
                   onChange={(e) => setRequest(e.target.value)}
-                  onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey) submit(e as unknown as FormEvent) }}
-                  className="relative max-h-40 min-h-12 w-full resize-none bg-transparent py-3 text-left text-lg text-white outline-none [field-sizing:content]" />
-                <span id="trip-hint" className="sr-only">For example: {EXAMPLES[0]}</span>
+                  onKeyDown={(e: KeyboardEvent) => {
+                    if (e.key === 'Enter' && !e.shiftKey) submit(e as unknown as FormEvent)
+                    // Only while empty, so Tab still moves focus once something is typed
+                    else if (e.key === 'Tab' && !e.shiftKey && !request && suggestion.current) { e.preventDefault(); setRequest(suggestion.current) }
+                  }}
+                  className="relative block max-h-40 min-h-12 w-full resize-none bg-transparent py-3 text-left text-lg leading-6 text-white outline-none [field-sizing:content]" />
+                <span id="trip-hint" className="sr-only">Press Tab to use the example trip shown, such as: {EXAMPLES[0]}</span>
               </div>
               <PrimaryButton disabled={!request.trim() || loading}>{loading ? 'Thinking…' : 'Plan trip'}</PrimaryButton>
             </form>
@@ -618,7 +644,7 @@ function SessionView({ restore, notice, onEnded }: {
                 ) : pause?.type === 'required_question' ? (
                   <motion.form key={`q${step}`} {...swap} onSubmit={submit}
                     className={`glass grid gap-5 rounded-3xl p-6 transition ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
-                    {trip.can_go_back && <BackButton onClick={goBack} disabled={loading} />}
+                    <CardTop onBack={trip.can_go_back ? goBack : undefined} onStop={stopPlanning} disabled={loading} />
                     {pause.error && <ErrorNote>{pause.error}</ErrorNote>}
                     <QuestionCard card={pause.card} onChange={(a) => setAnswer(pause.card.field, a)}
                       onPick={(a) => !loading && run((onStep, signal, onEvent) => resumeTrip(trip.id, a, onStep, signal, onEvent))} onHighlight={onHighlight} />
@@ -628,7 +654,7 @@ function SessionView({ restore, notice, onEnded }: {
                   </motion.form>
                 ) : pause?.type === 'optional_cards' ? (
                   <motion.form key={`o${step}`} {...swap} onSubmit={submit} className="glass grid gap-6 rounded-3xl p-6">
-                    {trip.can_go_back && <BackButton onClick={goBack} disabled={loading} />}
+                    <CardTop onBack={trip.can_go_back ? goBack : undefined} onStop={stopPlanning} disabled={loading} />
                     <div>
                       <p className="text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Optional</p>
                       <h2 className="text-2xl font-semibold tracking-tight text-white">Anything else?</h2>
@@ -667,17 +693,23 @@ function SessionView({ restore, notice, onEnded }: {
   )
 }
 
-// Back to the previous question, at the top of a question card
-function BackButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+// The top of a question card: Back to the previous question (when there is one) on the
+// left, and Stop planning (back to the chat) on the right
+function CardTop({ onBack, onStop, disabled }: { onBack?: () => void; onStop: () => void; disabled?: boolean }) {
+  const small = 'flex items-center gap-1 rounded-full py-1 text-xs font-medium text-slate-300 transition hover:bg-white/10 hover:text-white '
+    + 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50 disabled:opacity-50'
+  const icon = (d: string) => (
+    <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d={d} />
+    </svg>
+  )
   return (
-    <button type="button" onClick={onClick} disabled={disabled}
-      className="-mt-2 -mb-3 -ml-2 flex items-center gap-1 justify-self-start rounded-full py-1 pr-3 pl-2 text-xs font-medium text-slate-300 transition
-        hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50 disabled:opacity-50">
-      <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12.5 5 7.5 10l5 5" />
-      </svg>
-      Back
-    </button>
+    <div className="-mx-2 -mt-2 -mb-3 flex items-center justify-between">
+      {onBack ? <button type="button" onClick={onBack} disabled={disabled} className={`${small} pr-3 pl-2`}>{icon('M12.5 5 7.5 10l5 5')}Back</button> : <span />}
+      <button type="button" onClick={onStop} disabled={disabled} className={`${small} pr-2 pl-3`}>
+        Stop planning{icon('M6 6l8 8M14 6l-8 8')}
+      </button>
+    </div>
   )
 }
 

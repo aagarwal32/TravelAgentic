@@ -46,6 +46,7 @@ export function ChatList({ chats, activeId, signedIn, onOpen, onNew, onDelete, o
 }) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
+  const [confirming, setConfirming] = useState<string | null>(null) // the chat asking "Delete this chat?"
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
     return chats.filter((c) => (filter === 'all' || (filter === 'chatting' ? c.status === 'chatting' : c.status !== 'chatting'))
@@ -93,21 +94,42 @@ export function ChatList({ chats, activeId, signedIn, onOpen, onNew, onDelete, o
         <ol className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 [scrollbar-width:thin]">
           {shown.map((c) => {
             const status = STATUS[c.status]
+            if (confirming === c.id) {
+              // Asked in place of the row, so it's clear which chat goes
+              return (
+                <li key={c.id} className="grid gap-2 rounded-2xl bg-rose-400/10 px-3 py-2.5 ring-1 ring-rose-300/25"
+                  onKeyDown={(e) => { if (e.key === 'Escape') setConfirming(null) }}>
+                  <p className="text-sm text-slate-100">Delete this chat and its plan?</p>
+                  <div className="flex justify-end gap-2 text-xs font-semibold">
+                    <button type="button" autoFocus onClick={() => setConfirming(null)}
+                      className="rounded-full px-3 py-1 text-slate-300 transition hover:bg-white/10 hover:text-white
+                        focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/50">Cancel</button>
+                    <button type="button" onClick={() => { setConfirming(null); onDelete(c.id) }}
+                      className="rounded-full bg-rose-400 px-3 py-1 text-slate-950 transition hover:bg-rose-300
+                        focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60">Delete</button>
+                  </div>
+                </li>
+              )
+            }
             return (
               <li key={c.id} className="group relative">
                 <button type="button" onClick={() => onOpen(c.id)} aria-current={c.id === activeId ? 'true' : undefined}
-                  className="grid w-full gap-1 rounded-2xl px-3 py-2.5 text-left transition hover:bg-white/8 aria-[current=true]:bg-white/12">
+                  className="grid w-full grid-cols-[minmax(0,1fr)] gap-1 rounded-2xl px-3 py-2.5 text-left transition hover:bg-white/8 aria-[current=true]:bg-white/12">
                   <span className="truncate pr-6 text-sm text-slate-100">{c.title || 'New chat'}</span>
                   <span className="flex items-center gap-2 text-[11px] text-slate-400">
-                    <span className={`rounded-full px-1.5 py-px ${status.className}`}>{status.label}</span>
-                    {c.destination && <span className="truncate">{c.destination}</span>}
+                    <span className={`shrink-0 rounded-full px-1.5 py-px whitespace-nowrap ${status.className}`}>{status.label}</span>
+                    {c.destination && <span className="min-w-0 truncate">{c.destination}</span>}
                     <span className="ml-auto shrink-0">{when(c.updated_at)}</span>
                   </span>
                 </button>
-                <button type="button" aria-label={`Delete ${c.title || 'chat'}`}
-                  onClick={() => { if (confirm('Delete this chat and its plan?')) onDelete(c.id) }}
-                  className="absolute top-2 right-2 rounded-full px-1.5 text-xs text-slate-500 opacity-0 transition hover:text-rose-300
-                    group-hover:opacity-100 focus-visible:opacity-100">✕</button>
+                <button type="button" aria-label={`Delete ${c.title || 'chat'}`} title="Delete chat" onClick={() => setConfirming(c.id)}
+                  className="absolute top-2 right-2 grid size-6 place-items-center rounded-full text-slate-400 opacity-0 transition
+                    hover:bg-rose-400/15 hover:text-rose-300 group-hover:opacity-100 focus-visible:opacity-100
+                    focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/50">
+                  <svg aria-hidden viewBox="0 0 20 20" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M4 6h12M8 6V4.5h4V6M5.5 6l.7 9.2a1.5 1.5 0 0 0 1.5 1.3h4.6a1.5 1.5 0 0 0 1.5-1.3L14.5 6M8.5 9v4.5M11.5 9v4.5" />
+                  </svg>
+                </button>
               </li>
             )
           })}

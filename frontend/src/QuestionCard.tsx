@@ -46,7 +46,12 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
             <button key={String(o.value)} type="button" aria-pressed={picked === o.value}
               onMouseEnter={() => onHighlight?.(o)} onMouseLeave={() => onHighlight?.(null)}
               onFocus={() => onHighlight?.(o)} onBlur={() => onHighlight?.(null)}
-              onClick={() => { pick(o.value); onPick?.({ value: o.value }) }}
+              onClick={() => {
+                // On an optional card, clicking the chosen option again clears it (a required
+                // card submits on the first click, so there's nothing to clear)
+                if (!onPick && picked === o.value) { setPicked(undefined); onChange(null); return }
+                pick(o.value); onPick?.({ value: o.value })
+              }}
               className="rounded-full border border-white/15 bg-white/5 px-4 py-2 text-sm font-medium text-slate-100 transition
                 hover:border-sky-300/60 hover:bg-sky-300/10 hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-400/30
                 aria-pressed:border-sky-300 aria-pressed:bg-sky-300 aria-pressed:text-slate-950 aria-pressed:shadow-[0_0_24px_rgba(56,189,248,0.5)]">

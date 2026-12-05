@@ -124,6 +124,42 @@ class ChatRouteTests(unittest.TestCase):
         again = self.client.post(f"/api/chats/{chat_id}/plan").json()
         self.assertIsNotNone(again["pause"])   # a fresh run, paused on its first card again
 
+    def test_stopping_the_questions_goes_back_to_chatting(self):
+        chat_id, _ = self.start()
+        self.client.post(f"/api/chats/{chat_id}/plan")   # paused on its first card
+        chat = self.client.post(f"/api/chats/{chat_id}/plan/stop").json()
+        self.assertIsNone(chat["trip"])
+        plan = [m for m in chat["messages"] if m["kind"] == "plan"]
+        self.assertTrue(plan[-1]["stopped"])
+        self.assertEqual(self.client.get("/api/trips").json()[0]["status"], "chatting")
+        # The chat carries on, and its reply knows nothing was planned
+        lines(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "Actually, what about April?"}))
+        self.assertIn("stopped before answering the planner's questions", self.replies[-1][1][-1]["content"])
+        self.assertNotIn(chats.CHAT_PLAN_FACTS, self.replies[-1][0])
+        # Planning again works, and still counts the stopped plan
+        with patch.dict(chats.LIMITS, {"plans_per_chat": 1}):
+            self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan").status_code, 429)
+        self.assertIsNotNone(self.client.post(f"/api/chats/{chat_id}/plan").json()["pause"])
+
+    def test_only_questions_can_be_stopped(self):
+        chat_id, _ = self.start()
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/stop").status_code, 409)   # nothing planned
+        self.client.post(f"/api/chats/{chat_id}/plan")
+        self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"value": "fly"}})
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/stop").status_code, 409)   # finished
+        self.assertIsNotNone(self.client.get(f"/api/chats/{chat_id}").json()["trip"])   # and kept
+
+    def test_a_running_step_cant_be_stopped(self):
+        chat_id, _ = self.start()
+        self.client.post(f"/api/chats/{chat_id}/plan")
+        trips._busy.add(trips._thread(int(chat_id)))
+        try:
+            r = self.client.post(f"/api/chats/{chat_id}/plan/stop")
+        finally:
+            trips._busy.discard(trips._thread(int(chat_id)))
+        self.assertEqual(r.status_code, 409)
+        self.assertIsNotNone(self.client.get(f"/api/chats/{chat_id}").json()["trip"])
+
     def test_an_edit_plans_its_own_request_without_condensing(self):
         chat_id, _ = self.start()
         with patch.object(chats, "generate", side_effect=AssertionError("no condensing for an edit")):
@@ -152,6 +188,7 @@ class ChatRouteTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/chats/{chat_id}").status_code, 404)
         self.assertEqual(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "hi"}).status_code, 404)
         self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan").status_code, 404)
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/stop").status_code, 404)
         app.dependency_overrides.pop(get_current_user)
         self.assertEqual(self.client.post("/api/chats", json={"text": "hi"}).status_code, 401)
 
@@ -211,6 +248,14 @@ class HistoryTests(unittest.TestCase):
             'Agent (the trip the latest plan used, after the traveler\'s answers): {"from":"Tampa, FL","to":"Kansas City, MO"}',
             "Traveler: Which hotel is closest to downtown?"])
         self.assertNotIn("the latest plan used", chats._transcript(self.PLANNED_TWICE, None))   # still on its cards
+
+    def test_a_stopped_plan_is_marked_so(self):
+        msgs = [Message(role="user", content="Fly from Chicago to Austin", data={"kind": "plan", "stopped": True}),
+                Message(role="user", content="Make it April")]
+        self.assertIn("stopped before answering the planner's questions, so nothing was planned",
+                      chats._history(msgs)[0]["content"])
+        self.assertEqual(chats._transcript(msgs, None).splitlines()[0],
+                         "Traveler (started planning, then stopped before answering the planner's questions): Fly from Chicago to Austin")
 
 
 class PlanFactsTests(unittest.TestCase):

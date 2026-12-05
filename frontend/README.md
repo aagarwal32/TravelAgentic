@@ -19,7 +19,7 @@ when the agent starts planning (the panel slides left, giving the map room), and
 back out of the button when clicked; its **‹** button collapses it any time. It isn't
 collapsed again in the same plan after you reopen it. A new chat opens on the query box, whose example
 trips are typed out letter by letter (green fading to grey, one line each;
-`TypedSuggestion` in `Conversation.tsx`):
+`TypedSuggestion` in `Conversation.tsx`); **Tab** in the empty box fills in the one shown:
 
 - Type a trip and press **Plan trip** to plan it straight away, or press **Chat with the
   agent first** to talk it over (`chats.ts`, `POST /api/chats`).
@@ -28,6 +28,11 @@ trips are typed out letter by letter (green fading to grey, one line each;
 - The chat shows the conversation, then the plan (questions, the live map, the results)
   where it was started, then the agent's short summary; you can keep chatting about the
   plan and plan again. Boarding-pass edits re-plan inside the same chat.
+- Question cards have **Back** (the previous question) and **Stop planning** (back to the chat,
+  `POST /api/chats/{id}/plan/stop`; the divider then reads "Planning stopped"). On the optional
+  cards, clicking a chosen option again clears it. Travelers isn't asked: it's 1 unless the
+  request says otherwise.
+- Deleting a chat (the trash icon on hover) asks in its row: Cancel or Delete.
 - Usage limits (per chat and per day) come back as a message saying what to do.
 - Clicking a hotel card opens it in place with the hotel's details (`hotels.ts`,
   `GET /api/hotels/{id}`): photos, description, amenities (the ones asked for highlighted),
@@ -45,7 +50,8 @@ trips are typed out letter by letter (green fading to grey, one line each;
 
 The floating navigation bar (`Nav.tsx`) has the pages: **Agent** (`/`, the planner),
 **Explore** (`/explore`, a placeholder for now), and on the right **Login** (`/login`) or,
-once signed in, **Account** (`/account`: your details and saved-trip count, and Sign out).
+once signed in, **Account** (`/account`: your details and saved-trip count, and Sign out;
+clicking Account again goes back to the page you were on).
 Pages live in `pages.tsx`; `router.ts` keeps them in step with the URL and the back button.
 
 Anyone can view every page and type a trip; planning it needs an account, so "Plan trip"

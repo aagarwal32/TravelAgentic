@@ -45,7 +45,7 @@ const card = (field: string, c: Record<string, unknown>): Card => {
 function missing(c: Record<string, unknown>): string[] {
   const out: string[] = []
   const drive = c.mode === 'drive'
-  for (const f of ['origin', 'destination', 'mode', 'trip_type', 'budget', 'travelers']) {
+  for (const f of ['origin', 'destination', 'mode', 'trip_type', 'budget']) { // travelers defaults to 1
     if (f === 'trip_type' && drive) continue   // like state.compute_missing: a drive is asked its nights
     if (c[f] == null) out.push(f)
     else if (f === 'destination' && c.destination_place == null) out.push('destination_place')
@@ -108,7 +108,7 @@ const wait = () => new Promise((r) => setTimeout(r, 400))
 export async function startTrip(_text: string): Promise<TripResponse> {
   await wait()
   const id = crypto.randomUUID()
-  trips.set(id, { c: {}, optionalAsked: false, error: null, history: [] })
+  trips.set(id, { c: { travelers: 1 }, optionalAsked: false, error: null, history: [] })
   return respond(id)
 }
 

@@ -23,6 +23,8 @@ first request ─► extract ─┬─ required detail missing → clarify      
 - **`extract`** (`nodes/extract.py`) is the only step that saves answers, and the
   only one that can call the AI.
   - Picker and button answers (`{"value": ...}`) are saved directly, with no AI.
+  - Travelers is never asked: it's 1 unless the request says otherwise (`DEFAULT_TRAVELERS`
+    in `state.py`), and the boarding pass can change it.
   - Typed answers (`{"text": ...}`) go to the AI in one call with `EXTRACT_PROMPT`.
   - Everything is checked by `TripConstraints`; invalid values are dropped, and the
     card is shown again with an error.
@@ -213,6 +215,7 @@ the thread above. The chat routes need sign-in too:
 | `POST /api/chats/{id}/messages {text}` | The next message; streams the reply as `{"type": "chat"}`, `{"type": "text", "delta"}` pieces, then `{"type": "message"}` (or `{"error", "status"}`) |
 | `GET /api/chats/{id}` | Messages (`kind`: `chat`, `plan` for a planning request, `summary` for the plan summary), the plan as the trip routes return it (or null), and usage against the limits |
 | `POST /api/chats/{id}/plan {request?}` | Plans from the conversation (condensed by one AI call, `CONDENSE_PROMPT`) or from `request` (a boarding-pass edit); streams like the trip routes. Planning again starts the plan over |
+| `POST /api/chats/{id}/plan/stop` | **Stop planning** on a question card: drops the unfinished plan (the chat is back to chatting) and marks its request `stopped`, which the chat reply and `CONDENSE_PROMPT` read as "nothing was planned". Still counts toward the plan limits. `409` unless the plan is waiting on questions |
 
 Replies use `CHAT_PROMPT` (US trips only, short, never a live price) with the newest 12
 messages and, once a plan exists, its facts from `services/agent/plan_facts.py`. When a run
