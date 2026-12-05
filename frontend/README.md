@@ -57,6 +57,15 @@ trips are typed out letter by letter (green fading to grey, one line each;
 - The chat sits in its own padded, translucent container; by day the query box's
   headline and text are dark, over a light haze, so they read against the light map.
 
+## Date cards
+
+The departure and return cards use our own calendar (`Calendar.tsx`), not the browser's
+date input: two months side by side (one when the card is narrow), days before today (or
+before the card's `min`) disabled, and about a year ahead at most. A range takes two clicks,
+start then end. Arrow keys move by day and week, Page Up/Down by month. Dates are local
+`YYYY-MM-DD` strings built in `dates.ts`, never through `toISOString()`, which would shift
+them to UTC. Checks: `src/dates.check.ts`, `tests/calendar.spec.ts`.
+
 ## Light and dark
 
 The app follows the map: light by day, dark at night (US Central time), or whatever

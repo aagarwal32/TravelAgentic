@@ -48,8 +48,8 @@ first request ─► extract ─┬─ required detail missing → clarify      
 |---|---|
 | Fly or drive, one-way or round trip (flights only), layovers | buttons |
 | Travelers, budget | number |
-| Return date | date picker |
-| Departure date | date or range picker, **or** typed text ("sometime in March") |
+| Return date | calendar (from the earliest departure) |
+| Departure date | calendar for one date or a range, **or** typed text ("sometime in March") |
 | Which place ("Which Greenville?") | buttons, **or** typed text (see [Places](#places-origin-and-destination)) |
 | Origin, destination, activities, hotel | typed text |
 

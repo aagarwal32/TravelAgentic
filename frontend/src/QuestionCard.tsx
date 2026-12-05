@@ -1,4 +1,6 @@
 import { useId, useState } from 'react'
+import { Calendar } from './Calendar.tsx'
+import { shortName } from './dates.ts'
 import type { Answer, Card, Option } from './types.ts'
 
 type Props = {
@@ -69,13 +71,15 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
         onChange={(e) => e.target.value === '' ? (setPicked(undefined), onChange(null)) : pick(Number(e.target.value))} />
       break
     case 'date':
-      body = <input type="date" aria-labelledby={id} className={input}
-        min={typeof card.min === 'string' ? card.min : undefined}
-        onChange={(e) => e.target.value ? pick(e.target.value) : onChange(null)} />
+      body = <>
+        <Calendar label="Return date" range={false} start={start} end="" min={typeof card.min === 'string' ? card.min : undefined}
+          onChange={(d) => { setStart(d); pick(d) }} />
+        <DateSummary text={start ? `Coming back ${shortName(start)}` : 'Pick a day'} />
+      </>
       break
     case 'date_or_range':
       body = <>
-        <div role="radiogroup" aria-label="Date type" className="inline-flex rounded-full border border-white/10 bg-white/5 p-1 text-sm">
+        <div role="radiogroup" aria-label="Date type" className="inline-flex justify-self-start rounded-full border border-white/10 bg-white/5 p-1 text-sm">
           {[false, true].map((r) => (
             <button key={String(r)} type="button" role="radio" aria-checked={range === r} onClick={() => dates(r, start, '')}
               className="rounded-full px-4 py-1.5 text-slate-300 transition aria-checked:bg-white/15 aria-checked:text-white">
@@ -83,12 +87,12 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
             </button>
           ))}
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <input type="date" aria-label={range ? 'Earliest departure' : 'Departure date'} value={start} className={input}
-            onChange={(e) => dates(range, e.target.value, end)} />
-          {range && <input type="date" aria-label="Latest departure" value={end} min={start} className={input}
-            onChange={(e) => dates(range, start, e.target.value)} />}
-        </div>
+        <Calendar label={range ? 'Departure window' : 'Departure date'} range={range} start={start} end={end}
+          onChange={(s, e) => dates(range, s, e)} />
+        <DateSummary text={!start ? (range ? 'Pick the earliest day you could leave' : 'Pick a day')
+          : !range ? `Leaving ${shortName(start)}`
+            : !end ? `From ${shortName(start)}: now pick the latest day`
+              : `Any day from ${shortName(start)} to ${shortName(end)}`} />
         {card.allow_text && typed('Or describe it, like "sometime in March"')}
       </>
       break
@@ -102,6 +106,11 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
       {body}
     </fieldset>
   )
+}
+
+// One line under a calendar saying what's picked, or what to pick next
+function DateSummary({ text }: { text: string }) {
+  return <p aria-live="polite" className="-mt-1 px-1 text-sm text-slate-300">{text}</p>
 }
 
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, k) => x === b[k])
