@@ -18,7 +18,7 @@ from services.agent.state import (CandidateDates, FlightTrends, TripConstraints,
                                   TripState, empty_result, flight_skip_reason)
 from services.fare_trends_service import (
     FARE_TYPE, QUARTER_MONTHS, SOURCE, FareCandidate, estimate_flight_cost,
-    get_carrier_baseline_for_markets, get_market_passenger_totals, get_price_trend_for_markets,
+    get_carrier_baseline_for_markets, get_market_name, get_market_passenger_totals, get_price_trend_for_markets,
     get_quarterly_fares_for_markets, get_route_fare_for_markets, has_fresh_history,
     quarters_in_window, recent_quarters, select_alternative, select_departure_dates, select_near_miss,
 )
@@ -310,8 +310,10 @@ def _analyze(db: Session, c: TripConstraints, verified: dict[str, int]) -> tuple
             trend = get_price_trend_for_markets(db, a, b)
             # Main airport first, ordered for the user's city.
             codes = market_airport_codes(db, place, verified, picked.market_id)
-            market_label = trend.get("origin" if side == "departure" else "destination",
-                                     f"DOT market {picked.market_id}")
+            # The trend names the market, but only when both ends have one (a trip from
+            # Anchorage has none), so look the name up on its own then
+            market_label = (trend.get("origin" if side == "departure" else "destination")
+                            or get_market_name(db, picked.market_id) or f"DOT market {picked.market_id}")
             route = (f"{market_label} → {place_label(destination)}" if side == "departure"
                      else f"{place_label(origin)} → {market_label}")
             options.append({"route": route, "side": side, "airports": codes,

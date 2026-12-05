@@ -42,6 +42,25 @@ ROAD_DISTANCE_FACTOR = 1.3  # rough detour allowance, not a measured road distan
 # real drives (about 1.5-2 h and 2.5 h); 80 km/h overstated both. Ratios matter most.
 ASSUMED_DRIVING_SPEED_KMH = 100
 MAX_CHOICES = 5           # most places shown on a "Which Greenville?" card
+# Alaska and Hawaii: DOT's fare tables (Table 1a, Table 6) cover only the 48 contiguous
+# states, so no airport there has a market, and flight search would find none to search
+# (Anchorage -> San Diego ended with 0 searches). These hand-checked airports have
+# scheduled airline service (mostly Alaska Airlines in Alaska; Hawaiian, Southwest and the
+# mainland carriers in Hawaii), so they're searched as a place's home airports when it has
+# no market; a route Duffel doesn't sell just comes back empty. Small fields stay out:
+# Anchorage's closest airport is Merrill Field (MRI), general aviation only.
+# They have no fare history, so these trips get live prices only: no chart or alternatives.
+NO_MARKET_AIRPORTS = {
+    # Alaska
+    "ANC": "Anchorage", "FAI": "Fairbanks", "JNU": "Juneau", "KTN": "Ketchikan",
+    "SIT": "Sitka", "WRG": "Wrangell", "PSG": "Petersburg", "YAK": "Yakutat",
+    "CDV": "Cordova", "ADQ": "Kodiak", "BET": "Bethel", "OME": "Nome",
+    "OTZ": "Kotzebue", "BRW": "Utqiagvik", "SCC": "Deadhorse (Prudhoe Bay)",
+    "DLG": "Dillingham", "AKN": "King Salmon", "ADK": "Adak", "DUT": "Unalaska",
+    # Hawaii
+    "HNL": "Honolulu", "OGG": "Kahului, Maui", "KOA": "Kona", "LIH": "Lihue, Kauai",
+    "ITO": "Hilo",
+}
 NO_LOCATION_DATA = ("The location tables (us_places, airports) are missing or empty. Load them "
                     "from backend/ with: python -m scripts.ingest_locations (see docs/data.md)")
 
@@ -401,6 +420,11 @@ def market_airport_codes(db: Session, place: Place, verified_airport_markets: Ma
     return [airport.iata for airport in _ranked_market_airports(airports, market_id, place)]
 
 
+def no_market_airport_codes(place: Place) -> list[str]:
+    """The place's nearby NO_MARKET_AIRPORTS (Alaska and Hawaii), closest first."""
+    return [code for code in dict.fromkeys(place.airports) if code in NO_MARKET_AIRPORTS]
+
+
 def search_airport_codes(db: Session, place: Place,
                          verified_airport_markets: Mapping[str, int],
                          alternative_market_id: int | None = None,
@@ -415,8 +439,9 @@ def search_airport_codes(db: Session, place: Place,
     alternative, near-miss and hub markets add only their main airport. When the home
     market has no searchable airport (Portsmouth, NH: PSM isn't verified), the hub's
     main airport comes first, so flight search starts there. With no home market, the verified airports associated
-    with the place form the home group, closest first. Stale, unknown and unmapped
-    Place.airports entries are never copied.
+    with the place form the home group, closest first, then its NO_MARKET_AIRPORTS (Alaska
+    and Hawaii, which DOT leaves out). Stale, unknown and unmapped Place.airports entries
+    are never copied.
     """
     airports = _search_eligible_airports(db, verified_airport_markets)
     if place.dot_market_id is None:
@@ -425,6 +450,7 @@ def search_airport_codes(db: Session, place: Place,
             (airport for airport in airports if airport.iata in associated),
             key=lambda airport: (distance_km(place.latitude, place.longitude,
                                              airport.latitude, airport.longitude), airport.iata))]
+        home += [code for code in no_market_airport_codes(place) if code not in home]
     else:
         ranked = _ranked_market_airports(airports, place.dot_market_id, place)
         busy = {airport.iata for airport in ranked}

@@ -16,6 +16,7 @@ from services.agent.state import (CoverageNote, FlightOffers, TripConstraints, T
                                   flight_skip_reason)
 from services.airlines import AIRLINES, airline_name, flies_with, google_flights_url
 from services.duffel_client import DuffelError, DuffelSearchBlocked
+from services.location_service import no_market_airport_codes, place_label
 from services.flight_service import _initial_departure_dates, _search_offers, _shortlist_offers, recommended_offer
 
 MAX_SEARCHES_PER_TRIP = 10
@@ -265,12 +266,19 @@ def flight_search(state: TripState) -> dict:
         if not isinstance(codes, list) or not codes:
             # Without trends: the place's own airport only, the closest one with a DOT
             # market (flight_airports is closest first). Older saved places lack it.
-            codes = (place.flight_airports if place.flight_airports is not None else place.airports)[:1]
+            codes = ((place.flight_airports if place.flight_airports is not None else place.airports)[:1]
+                     or no_market_airport_codes(place)[:1])   # Alaska and Hawaii have no market
         selected = [code.strip().upper() for code in codes
                     if isinstance(code, str) and re.fullmatch(r"[A-Z]{3}", code.strip().upper())]
         airports[side] = list(dict.fromkeys(selected))
-    if not airports["origin"] or not airports["destination"]:
-        result["reason"] = "no usable origin or destination airports"
+    unsearchable = [(side, place) for side, place in (("origin", c.origin_place), ("destination", c.destination_place))
+                    if not airports[side]]
+    if unsearchable:
+        # Said plainly in the card and the summary: which city, and that no airport near it
+        # is one we can search (not that the airports "couldn't be identified")
+        side, place = unsearchable[0]
+        result["reason"] = (f"no airport we can search flights {'from' if side == 'origin' else 'to'} "
+                            f"near {place_label(place)}")
         return {"flight_offers": result}
 
     # Narrow candidate bounds before using trend dates as calendar-heuristic seeds.

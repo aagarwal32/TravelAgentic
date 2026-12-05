@@ -624,7 +624,10 @@ from Table 6's newest quarter, used for flight search's coverage notes.
    HHR is never searched), then the alternative's, near miss's and hub's
    main airport. When the home market has no searchable airport (Portsmouth, NH:
    PSM isn't verified), the hub's main airport comes first. Without a home market,
-   only verified place-associated codes enter the home group. A non-null market or membership in `Place.airports` alone is
+   only verified place-associated codes enter the home group, then the place's
+   hand-checked Alaska/Hawaii airports (`NO_MARKET_AIRPORTS`: DOT's tables cover only
+   the 48 contiguous states, so ANC or HNL have no market and would otherwise never
+   be searched). A non-null market or membership in `Place.airports` alone is
    insufficient. `options[].airports` lists the whole market, main first.
 5. **Budget:** estimate flights using the home route's selection fare times the
    number of travelers, multiplied by two for a round trip and one for one-way.

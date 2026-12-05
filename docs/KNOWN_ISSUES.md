@@ -71,6 +71,26 @@ names that satisfy the length limits.
 
 ## Fixed
 
+### F38. Flights to or from Alaska and Hawaii couldn't be searched
+
+Anchorage → San Diego (round trip) ended with "no usable origin or destination airports"
+and 0 searches, though Alaska Airlines flies it. The DOT tables we load (Table 1a and
+Table 6) only cover the 48 contiguous states, so all 62 Alaska and 10 Hawaii airports have
+no `dot_market_id`, and flight search only searches airports with a checked market
+(`location_service._search_eligible_airports`). The "no home market" branch of
+`search_airport_codes` used the same list, and without trends `flight_search` read
+`Place.flight_airports`, also empty. Falling back to `Place.airports` wouldn't do:
+Anchorage's closest is MRI (Merrill Field, general aviation).
+
+Now a hand-checked `NO_MARKET_AIRPORTS` list (Alaska and Hawaii airports with scheduled
+service) is the home group for a place without a market, in both places. Lower-48 places
+all have markets, and the radius keeps these airports away from them, so nothing else
+changes. These trips have no fare history: live prices only, no chart or alternatives.
+Two side effects of the same trip are fixed too: the San Diego side's hub was labeled
+"DOT market 32575" (its name came from a fare trend, which needs a market at both ends;
+now `get_market_name` names it), and the card and summary said the airports "could not
+be identified" (the reason now names the city with no airport we can search).
+
 ### F36. Planning from the query box skipped the plan limits (UI feedback 11)
 
 `start_trip` (`POST /api/trips`) made a chat and started planning without the daily plan

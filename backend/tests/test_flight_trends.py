@@ -22,6 +22,7 @@ from models.airfare import AirfareQuarter
 from models.location import Airport
 from planning_fixtures import assert_contract, state
 from services.agent.nodes.flight_search import flight_search
+from services.location_service import NO_MARKET_AIRPORTS
 from services.agent.nodes.hotel_search import hotel_budget, hotel_search, stay_dates
 from services.agent.state import (BudgetCheck, CandidateDates, ChartSeries, FareChart,
                                   FlightOffers, FlightTrends, HotelOptions, RouteOption,
@@ -150,7 +151,8 @@ class FlightTrendsTests(unittest.TestCase):
             self.assertTrue(result["chart"]["note"])
             for codes in result["search_airports"].values():
                 self.assertEqual(len(codes), len(set(codes)))
-                self.assertTrue(all(code in self.verified for code in codes))
+                # Verified markets only, plus the hand-checked Alaska/Hawaii airports DOT leaves out
+                self.assertTrue(all(code in self.verified or code in NO_MARKET_AIRPORTS for code in codes))
             self.assertGreaterEqual(len(result["candidate_dates"]), 1)
             self.assertLessEqual(len(result["candidate_dates"]), 3)
             departures = []
@@ -429,6 +431,32 @@ class FlightTrendsTests(unittest.TestCase):
         result = self.run_node({**TRIP, "origin_place": no_airport_home})
         self.assertEqual(result["search_airports"]["origin"][0], "MDW")
         self.assertIn(("departure", "hub"), [(o["side"], o["kind"]) for o in result["options"]])
+
+    def anchorage(self):
+        """A place in Alaska: DOT has no market there, and its closest airport is general aviation."""
+        with Session(self.engine) as db:
+            for code in ("MRI", "ANC"):
+                db.add(Airport(iata=code, name=code, city="Anchorage", state="AK",
+                               latitude=61.2, longitude=-149.9, dot_market_id=None))
+            db.commit()
+        return {**ORIGIN, "id": "anchorage", "city": "Anchorage", "state": "AK", "latitude": 61.2,
+                "longitude": -149.9, "airports": ["MRI", "ANC"], "dot_market_id": None, "flight_airports": []}
+
+    def test_alaska_and_hawaii_airports_are_searched_without_a_market(self):
+        result = self.run_node({**TRIP, "origin_place": self.anchorage()})
+        self.assertEqual(result["search_airports"]["origin"], ["ANC"])
+        self.assertIsNone(result["home"]["avg_fare"])   # no fare history: live prices only
+        self.assertEqual([o for o in result["options"] if o["side"] == "departure"], [])
+
+    def test_a_hub_is_named_by_its_market_when_the_other_side_has_none(self):
+        # Anchorage -> San Diego showed "DOT market 32575" for Los Angeles: the name came
+        # from a fare trend, which needs a market on both ends
+        self.real_selection()
+        self.add_fares(5, 99, [(2025, 1)], 900, passengers=50000)   # PHL's market, near the destination
+        result = self.run_node({**TRIP, "origin_place": self.anchorage()})
+        hub = next(o for o in result["options"] if o["kind"] == "hub" and o["side"] == "arrival")
+        self.assertNotIn("DOT market", hub["route"])
+        self.assertRegex(hub["route"], r"→ Market 5, (IL|NY)$")
 
     def test_main_airport_is_the_busiest_and_the_places_own_airport_is_kept(self):
         self.set_passengers(JFK=1000, EWR=5000, MDW=2000, ORD=9000)
