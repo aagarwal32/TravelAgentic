@@ -15,6 +15,7 @@ export type Card = {
   // place), and what it starts with (the request's hotel wishes)
   tags?: string[]
   prefill?: { tags: string[]; text: string }
+  required?: boolean // on the hotel cards: the nights, when the trip has no stay length yet
 }
 
 // What resuming the graph takes: a picked value or typed text, never both.
@@ -22,7 +23,9 @@ export type Answer = { value: unknown } | { text: string }
 
 export type Pause =
   | { type: 'required_question'; card: Card; error: string | null }
-  | { type: 'optional_cards'; cards: Card[] }
+  | { type: 'optional_cards'; cards: Card[]; error?: string | null }
+  // Search hotels on a finished plan (graph.ask_hotels): the nights when missing, and the hotel card
+  | { type: 'hotel_cards'; cards: Card[]; error?: string | null }
 
 // Response of POST /api/trips and POST /api/trips/{id}/resume.
 export type TripResponse = {

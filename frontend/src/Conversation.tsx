@@ -4,13 +4,24 @@ import type { ChatMessage } from './chats.ts'
 import { prefersReducedMotion } from './map/geo.ts'
 
 // One message in the chat: the traveler's on the right, the agent's on the left. A planning
-// request shows as a divider ("Planning: ..."), the agent's plan summary with a label.
+// request shows as a divider ("Planning: ..."), as does Search hotels ("Search hotels in
+// Austin, TX"), and the agent's plan summary has a label.
 export function MessageBubble({ message, pending }: { message: ChatMessage; pending?: boolean }) {
   if (message.kind === 'plan') {
     return (
       <div className="flex items-center gap-3 px-1 text-[11px] text-slate-400">
         <span className="h-px flex-1 bg-white/10" />
         <span className="max-w-[80%] truncate">{message.stopped ? 'Planning stopped' : 'Planning'}: {message.content}</span>
+        <span className="h-px flex-1 bg-white/10" />
+      </div>
+    )
+  }
+  if (message.kind === 'hotels') {
+    // Search hotels on the plan above: a step of its own (cancelled ones say so)
+    return (
+      <div className="flex items-center gap-3 px-1 text-[11px] text-slate-400">
+        <span className="h-px flex-1 bg-white/10" />
+        <span className="max-w-[80%] truncate">{message.stopped ? `Hotel search cancelled: ${message.content}` : message.content}</span>
         <span className="h-px flex-1 bg-white/10" />
       </div>
     )
@@ -31,9 +42,9 @@ export function MessageBubble({ message, pending }: { message: ChatMessage; pend
 }
 
 // Things the traveler can do next, offered as buttons under the agent's latest message, as
-// if the agent asked: "Plan this trip" for now (later, ones the agent suggests itself, like
-// "Search hotels around Austin, TX")
-export type Suggestion = { label: string; onClick: () => void }
+// if the agent asked: "Plan this trip", and "Search hotels" (amber, a magnifying glass) when a
+// plan has none. Later, ones the agent suggests itself.
+export type Suggestion = { label: string; onClick: () => void; tone?: 'amber'; icon?: 'search' }
 export function Suggestions({ items, disabled }: { items: Suggestion[]; disabled?: boolean }) {
   if (!items.length) return null
   return (
@@ -41,14 +52,22 @@ export function Suggestions({ items, disabled }: { items: Suggestion[]; disabled
       role="group" aria-label="Suggested next steps" className="-mt-2 flex flex-wrap gap-2 pl-1">
       {items.map((s) => (
         <button key={s.label} type="button" onClick={s.onClick} disabled={disabled}
-          className="flex items-center gap-1.5 rounded-full border border-sky-300/40 bg-sky-300/10 py-1.5 pr-3.5 pl-3 text-sm font-medium text-sky-100
-            transition hover:border-sky-300/70 hover:bg-sky-300/20 hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/30
-            disabled:cursor-not-allowed disabled:opacity-50 light:bg-paper/80 light:hover:bg-paper">
-          <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="currentColor">
-            {/* A sparkle: the agent's suggestion */}
-            <path d="M10 2.5c.4 3.6 1.9 5.1 5.5 5.5-3.6.4-5.1 1.9-5.5 5.5-.4-3.6-1.9-5.1-5.5-5.5 3.6-.4 5.1-1.9 5.5-5.5Z" />
-            <path d="M15.5 12.5c.2 1.7.8 2.3 2.5 2.5-1.7.2-2.3.8-2.5 2.5-.2-1.7-.8-2.3-2.5-2.5 1.7-.2 2.3-.8 2.5-2.5Z" opacity=".7" />
-          </svg>
+          className={`flex items-center gap-1.5 rounded-full border py-1.5 pr-3.5 pl-3 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-4
+            disabled:cursor-not-allowed disabled:opacity-50 ${s.tone === 'amber'
+              // amber-300 isn't mirrored in light mode, so dark text stays readable on it there too
+              ? 'border-amber-300 bg-amber-300 font-semibold text-slate-950 hover:border-amber-200 hover:bg-amber-200 focus-visible:ring-amber-300/40 light:text-ink'
+              : 'border-sky-300/40 bg-sky-300/10 text-sky-100 hover:border-sky-300/70 hover:bg-sky-300/20 hover:text-white focus-visible:ring-sky-300/30 light:bg-paper/80 light:hover:bg-paper'}`}>
+          {s.icon === 'search' ? (
+            <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <circle cx="8.75" cy="8.75" r="5" /><path d="m12.5 12.5 4 4" />
+            </svg>
+          ) : (
+            <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="currentColor">
+              {/* A sparkle: the agent's suggestion */}
+              <path d="M10 2.5c.4 3.6 1.9 5.1 5.5 5.5-3.6.4-5.1 1.9-5.5 5.5-.4-3.6-1.9-5.1-5.5-5.5 3.6-.4 5.1-1.9 5.5-5.5Z" />
+              <path d="M15.5 12.5c.2 1.7.8 2.3 2.5 2.5-1.7.2-2.3.8-2.5 2.5-.2-1.7-.8-2.3-2.5-2.5 1.7-.2 2.3-.8 2.5-2.5Z" opacity=".7" />
+            </svg>
+          )}
           {s.label}
         </button>
       ))}

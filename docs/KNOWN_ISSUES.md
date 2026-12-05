@@ -71,6 +71,17 @@ names that satisfy the length limits.
 
 ## Fixed
 
+### F39. Adding nights to a one-way plan searched flights again, and hotel wishes without nights were dropped
+
+A one-way flight planned without nights skipped hotels. Its **Add nights** button opened the
+boarding-pass edit, which re-plans from scratch: the flights were searched again (live Duffel
+searches) and the first plan's results were gone. Separately, the optional cards let you fill
+in the hotel card but not the nights, and hotels were then skipped without a word. Now a plan
+without hotels offers **Search hotels** in the chat, a hotels-only run on the same plan
+(`ask_hotels` in `graph.py`, `POST /api/chats/{id}/plan/hotels`) that keeps the flights. On
+the optional cards, hotel wishes make the nights required (`cards.ts` in the frontend,
+`ask_optional` on the backend).
+
 ### F38. Flights to or from Alaska and Hawaii couldn't be searched
 
 Anchorage → San Diego (round trip) ended with "no usable origin or destination airports"

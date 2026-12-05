@@ -458,6 +458,12 @@ class TripState(TypedDict):
     # A place the AI thinks this trip would want to stay near ("Disney World"), offered as a
     # tag on the hotel card; None when nothing stands out. Asked for once, before that card.
     area_suggestion: NotRequired[Optional[str]]
+    # Searching hotels for a finished plan without searching flights again (the chat's
+    # "Search hotels"): the run starts at ask_hotels and goes from extract to hotel_search
+    hotels_only: NotRequired[bool]
+    # Shown on the next optional or hotel cards: why they're asked again (hotel wishes
+    # without the nights to search them)
+    cards_error: NotRequired[Optional[str]]
     messages: Annotated[list, add_messages]   
     constraints: dict                       
     missing: list[str]

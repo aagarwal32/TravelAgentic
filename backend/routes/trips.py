@@ -124,7 +124,9 @@ def _trip(thread_id: str) -> dict:
     return {
         "id": thread_id.removeprefix("chat-"),
         "pause": snapshot.interrupts[0].value if snapshot.interrupts else None,
-        "can_go_back": _previous_question(snapshot) is not None,
+        # A hotel search on a finished plan has no earlier question: going back would reopen the
+        # plan's own questions and drop its flights
+        "can_go_back": not values.get("hotels_only") and _previous_question(snapshot) is not None,
         "constraints": values.get("constraints", {}),
         "results": {key: values[key] for key in PLANNING_RESULTS.values() if key in values},
         "message": None if snapshot.interrupts or not messages else messages[-1].content,
@@ -351,7 +353,7 @@ def back_trip(trip_id: int, user: CurrentUser, db: Session = Depends(get_db)) ->
         snapshot = graph.get_state(_config(thread))
         if not snapshot.values:
             raise HTTPException(404, "Trip not found. Start over.")
-        previous = _previous_question(snapshot)
+        previous = None if snapshot.values.get("hotels_only") else _previous_question(snapshot)
         if previous is None:
             raise HTTPException(409, "There's no earlier question to go back to.")
         graph.invoke(None, previous.config)

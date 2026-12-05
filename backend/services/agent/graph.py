@@ -11,10 +11,10 @@ from langgraph.types import Command, interrupt
 from services.agent.state import OPTIONAL, TripConstraints, TripState
 from services.agent.report import FORMATTERS, format_trip
 from services.agent.nodes.extract import extract
-from services.agent.nodes.clarify import build_card, clarify, to_pending
+from services.agent.nodes.clarify import NIGHTS_FOR_HOTELS, build_card, clarify, to_pending, wants_hotel
 from services.agent.nodes.flight_search import flight_search
 from services.agent.nodes.flight_trends import flight_trends
-from services.agent.nodes.hotel_search import hotel_search
+from services.agent.nodes.hotel_search import hotel_search, stay_dates
 from services.location_service import LocationDataMissing
 
 # Planning nodes after intake, in order, with the TripState key each one writes
@@ -39,7 +39,7 @@ def ask_optional(state: TripState) -> dict:
     if not fields:
         return {"optional_asked": True}
     cards = [build_card(f, c, area_suggestion=state.get("area_suggestion")) for f in fields]
-    reply = interrupt({"type": "optional_cards", "cards": cards})
+    reply = interrupt({"type": "optional_cards", "cards": cards, "error": state.get("cards_error")})
     answers = reply.get("answers", {}) if isinstance(reply, dict) else {}
     pending = []
     for card in cards:
@@ -50,11 +50,62 @@ def ask_optional(state: TripState) -> dict:
         except ValueError:
             pass  # wrong kind for the card: treated as unanswered, so it's skipped below
     answered = {a["field"] for a in pending}
+    if ("trip_nights" in fields and "trip_nights" not in answered and "hotel_preferences" in fields
+            and wants_hotel(c, answers)):
+        # Hotel wishes without nights: hotels can't be searched, so the cards are asked again
+        # (the hotel card filled in with the wishes) instead of skipping hotels silently. The
+        # frontend asks for nights first; this catches anything that gets past it.
+        later = ("trip_nights", "hotel_preferences")
+        skipped += [f for f in fields if f not in answered and f not in later]
+        return {"pending_answers": pending, "skipped": skipped, "cards_error": NIGHTS_FOR_HOTELS}
     skipped += [f for f in fields if f not in answered]
-    return {"pending_answers": pending, "skipped": skipped, "optional_asked": True}
+    return {"pending_answers": pending, "skipped": skipped, "optional_asked": True, "cards_error": None}
+
+
+def ask_hotels(state: TripState) -> dict:
+    """Hotels for a finished plan, without searching flights again: the nights (required, when
+    the trip has no stay length) and the hotel card. Answered, extract saves them and hotel_search
+    runs; {"cancel": true} leaves the plan as it was. Started by POST /chats/{id}/plan/hotels."""
+    c = TripConstraints(**state["constraints"])
+    needs_nights = stay_dates(state) is None and c.trip_nights is None
+    fields = (["trip_nights"] if needs_nights else []) + ["hotel_preferences"]
+    cards = [build_card(f, c, area_suggestion=state.get("area_suggestion")) for f in fields]
+    if needs_nights:
+        cards[0]["required"] = True
+    reply = interrupt({"type": "hotel_cards", "cards": cards, "error": state.get("cards_error")})
+    if isinstance(reply, dict) and reply.get("cancel"):
+        return {"hotels_only": False, "cards_error": None, "pending_answers": []}
+    answers = reply.get("answers", {}) if isinstance(reply, dict) else {}
+    pending = []
+    for card in cards:
+        if card["field"] in answers:
+            try:
+                pending.append(to_pending(card, answers[card["field"]]))
+            except ValueError:
+                pass
+    answered = {a["field"] for a in pending}
+    if needs_nights and "trip_nights" not in answered:
+        return {"pending_answers": pending, "cards_error": NIGHTS_FOR_HOTELS}
+    # Answered now: no longer skipped (extract skips the hotel card again if it was cleared)
+    skipped = [f for f in state.get("skipped", []) if f not in answered]
+    return {"pending_answers": pending, "skipped": skipped, "cards_error": None}
+
+
+def route_start(state: TripState) -> str:
+    return "ask_hotels" if state.get("hotels_only") else "extract"
+
+
+def route_after_hotel_cards(state: TripState) -> str:
+    return "extract" if state.get("hotels_only") else END
 
 
 def route_after_extract(state: TripState) -> str:
+    if state.get("hotels_only"):
+        # Searching hotels for a finished plan: the flights stay as they are. Without a stay
+        # length yet (nights not given), the hotel cards are asked again.
+        if stay_dates(state) is None and state["constraints"].get("trip_nights") is None:
+            return "ask_hotels"
+        return "hotel_search"
     if state["missing"]:
         return "clarify"
     if not state.get("optional_asked"):
@@ -68,7 +119,7 @@ def route_after_extract(state: TripState) -> str:
 
 def next_step(state: TripState) -> dict:
     # Replace this node with the evaluator when its implementation lands.
-    return {"messages": [AIMessage(content="Your trip details are ready for planning.")]}
+    return {"messages": [AIMessage(content="Your trip details are ready for planning.")], "hotels_only": False}
 
 
 def build_graph(checkpointer=None):
@@ -76,13 +127,15 @@ def build_graph(checkpointer=None):
     builder.add_node("extract", extract)
     builder.add_node("clarify", clarify)
     builder.add_node("ask_optional", ask_optional)
+    builder.add_node("ask_hotels", ask_hotels)
     builder.add_node("flight_trends", flight_trends)
     builder.add_node("flight_search", flight_search)
     builder.add_node("hotel_search", hotel_search)
     builder.add_node("planning", next_step)
-    builder.add_edge(START, "extract")
+    builder.add_conditional_edges(START, route_start, ["extract", "ask_hotels"])
     builder.add_conditional_edges("extract", route_after_extract,
-                                  ["clarify", "ask_optional", "flight_trends", "hotel_search"])
+                                  ["clarify", "ask_optional", "ask_hotels", "flight_trends", "hotel_search"])
+    builder.add_conditional_edges("ask_hotels", route_after_hotel_cards, ["extract", END])
     builder.add_edge("clarify", "extract")
     builder.add_edge("ask_optional", "extract")
     builder.add_edge("flight_trends", "flight_search")

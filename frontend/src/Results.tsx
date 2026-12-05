@@ -35,10 +35,12 @@ type Props = {
   onHotelClose?: () => void // Minimize
   shownFlight?: string // offer_id of the route on the map (the recommended one by default)
   onShowFlight?: (offerId: string) => void
-  onAddNights?: () => void // hotels were skipped for want of a stay length
+  // After Search hotels the plan shows in two parts: its flights where they were ('plan'), and
+  // the hotels under the Search hotels step ('hotels'). Otherwise, everything together.
+  part?: 'plan' | 'hotels'
 }
 
-export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHover, onHotelSelect, onHotelDeselect, onHotelClose, shownFlight, onShowFlight, onAddNights }: Props) {
+export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHover, onHotelSelect, onHotelDeselect, onHotelClose, shownFlight, onShowFlight, part }: Props) {
   const { flight_trends: trends, flight_offers: offers, hotel_options: hotels } = trip.results
   const to = trip.constraints.destination_place as Place | undefined
   const budget = trip.constraints.budget as number | undefined
@@ -57,9 +59,11 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
   // A hotel opened from the map stays in the list even when it's past the first few
   const shownHotels = allHotels ? picks : picks.filter((h, k) => k < HOTELS_SHOWN || h.hotel_id === openHotel)
   let i = 0
+  const plan = part !== 'hotels', hotelPart = part !== 'plan'
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+      {plan && <>
       <motion.header {...rise(i++)} className="px-1">
         <p className="text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Your trip is ready</p>
         <h2 className="text-3xl font-semibold leading-tight tracking-tight text-white">
@@ -89,8 +93,9 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
           <WhyTheseFlights trends={trends} offers={offers} />
         </motion.section>
       )}
+      </>}
 
-      {hotels && (
+      {hotelPart && hotels && (
         <motion.section {...rise(i++)} aria-label="Hotels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <SectionTitle aside={hotels.sandbox ? 'Sandbox prices' : undefined}>Where to stay</SectionTitle>
           <HotelNotices hotels={hotels} />
@@ -102,15 +107,9 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
               stay={{ checkin: hotels.checkin, checkout: hotels.checkout, adults: travelers, rooms: hotels.rooms ?? 1 }}
               wanted={(trip.constraints.hotel_amenities as string[] | undefined) ?? []} />
           ))
-            : !trip.constraints.trip_nights && staysByNights(trip.constraints) && onAddNights ? (
-              <div className="glass grid gap-3 rounded-2xl p-5">
-                <p className="text-sm text-slate-300">How long are you staying? Add the number of nights and I’ll find hotels.</p>
-                <button type="button" onClick={onAddNights}
-                  className="justify-self-start rounded-full bg-amber-300 px-5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-amber-200">
-                  Add nights
-                </button>
-              </div>
-            ) : <Empty>{hotels.reason ?? 'No hotels fit this budget.'}</Empty>}
+            : <Empty>{hotels.status === 'skipped' && !trip.constraints.trip_nights && staysByNights(trip.constraints)
+              ? 'Hotels weren’t searched: the trip has no number of nights. Use Search hotels below to add them.'
+              : hotels.reason ?? 'No hotels fit this budget.'}</Empty>}
           {picks.length > HOTELS_SHOWN && (
             <button type="button" onClick={() => setAllHotels((all) => !all)}
               className="justify-self-start rounded-full px-4 py-2 text-sm text-sky-200 transition hover:bg-white/10 hover:text-white">

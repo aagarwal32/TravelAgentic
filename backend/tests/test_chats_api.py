@@ -6,11 +6,15 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from test_trips_api import fake_graph
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+
+from test_trips_api import State, ask, fake_graph, plan
 
 with patch.dict(os.environ, {
     "SECRET_KEY": "test-only-secret-key-at-least-32-bytes-long", "DATABASE_URL": "sqlite://",
@@ -24,6 +28,34 @@ with patch.dict(os.environ, {
     from routes import chats, trips
     from services.agent.llm import LLMError
     from services.agent.plan_facts import fallback_summary, plan_facts
+
+
+class HotelsState(State, total=False):
+    hotels_only: bool
+    pending_answers: list
+    cards_error: str | None
+    area_suggestion: str | None
+
+
+def ask_hotels(state: HotelsState) -> dict:
+    reply = interrupt({"type": "hotel_cards", "cards": [], "error": None})
+    if reply.get("cancel"):
+        return {"hotels_only": False}
+    return {}
+
+
+def hotels_graph():
+    """The stand-in graph plus a Search hotels path, like the real one: START goes to the hotel
+    cards when hotels_only is set, and Cancel ends without planning."""
+    b = StateGraph(HotelsState)
+    b.add_node("ask", ask)
+    b.add_node("ask_hotels", ask_hotels)
+    b.add_node("plan", lambda state: {**plan(state), "hotels_only": False})
+    b.add_conditional_edges(START, lambda s: "ask_hotels" if s.get("hotels_only") else "ask", ["ask", "ask_hotels"])
+    b.add_edge("ask", "plan")
+    b.add_conditional_edges("ask_hotels", lambda s: "plan" if s.get("hotels_only") else END, ["plan", END])
+    b.add_edge("plan", END)
+    return b.compile(checkpointer=InMemorySaver())
 
 
 def lines(response) -> list[dict]:
@@ -223,6 +255,63 @@ class ChatRouteTests(unittest.TestCase):
             _, events = self.start()
         self.assertEqual(events[-1], {"error": "The AI request failed: Rate limited by the Anthropic API. Try again shortly.",
                                       "status": 502})
+
+
+class SearchHotelsRouteTests(ChatRouteTests):
+    """Search hotels on a finished plan (the chat's suggestion): same plan, flights kept."""
+    def setUp(self):
+        super().setUp()
+        for patcher in (patch.object(trips, "graph", hotels_graph()),
+                        patch.object(chats, "suggest_area", lambda model, c: "Balboa Park")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def planned(self):
+        chat_id, _ = self.start()
+        self.client.post(f"/api/chats/{chat_id}/plan")
+        self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"value": "fly"}})
+        return chat_id
+
+    def test_search_hotels_adds_to_the_plan_with_a_new_summary_and_isnt_a_plan(self):
+        chat_id = self.planned()
+        used = self.client.get(f"/api/chats/{chat_id}").json()["usage"]
+        trip = self.client.post(f"/api/chats/{chat_id}/plan/hotels").json()
+        self.assertEqual(trip["pause"]["type"], "hotel_cards")
+        self.assertFalse(trip["can_go_back"])   # Back would reopen the plan's own questions
+        state = trips.graph.get_state(trips._config(trips._thread(int(chat_id)))).values
+        self.assertEqual(state["area_suggestion"], "Balboa Park")
+        trip = self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"answers": {}}}).json()
+        self.assertEqual(trip["message"], "Here's your plan.")
+        chat = self.client.get(f"/api/chats/{chat_id}").json()
+        self.assertEqual([m["kind"] for m in chat["messages"]][-4:], ["plan", "summary", "hotels", "summary"])
+        self.assertEqual(chat["messages"][-2]["content"], "Search hotels in your destination")
+        self.assertEqual(chat["usage"], used)   # neither a plan nor a message
+        # The chat's reply knows the first summary came before the hotel search
+        lines(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "Which hotel?"}))
+        history = self.replies[-1][1]
+        self.assertIn("(Summary of the current plan before its latest hotel search, since updated", history[-4]["content"])
+        self.assertIn("(Pressed Search hotels", history[-3]["content"])
+        self.assertEqual(history[-2]["content"], "Here's your plan.")   # the new summary, unmarked
+
+    def test_only_a_finished_plan_can_search_hotels(self):
+        chat_id, _ = self.start()
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/hotels").status_code, 409)   # nothing planned
+        self.client.post(f"/api/chats/{chat_id}/plan")
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/hotels").status_code, 409)   # still asking
+        self.assertNotIn("hotels", [m["kind"] for m in self.client.get(f"/api/chats/{chat_id}").json()["messages"]])
+
+    def test_cancel_leaves_the_plan_as_it_was(self):
+        chat_id = self.planned()
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/hotels/stop").status_code, 409)   # nothing open
+        self.client.post(f"/api/chats/{chat_id}/plan/hotels")
+        chat = self.client.post(f"/api/chats/{chat_id}/plan/hotels/stop").json()
+        self.assertIsNone(chat["trip"]["pause"])
+        self.assertEqual(chat["trip"]["results"]["hotel_options"], {"status": "ok"})
+        self.assertEqual([(m["kind"], m["stopped"]) for m in chat["messages"]][-2:], [("summary", False), ("hotels", True)])
+        # The plan's first summary is still the current one
+        history = chats._history(self.Session().scalars(select(Message).order_by(Message.id)).all())
+        self.assertIn("then cancelled, so nothing changed", history[-1]["content"])
+        self.assertNotIn("since updated", json.dumps(history))
 
 
 class HistoryTests(unittest.TestCase):

@@ -43,6 +43,19 @@ first request ─► extract ─┬─ required detail missing → clarify      
   - Left as it was, nothing is sent and the request's wishes are kept. Changed, its answer
     (tags and text as one line) replaces `hotel_amenities`, `hotel_area` and
     `hotel_preferences`, so a removed tag is gone.
+  - A one-way flight without nights also gets the nights card here (optional: it may need
+    no hotel). Once the hotel card asks for something (an answer, or what it started with
+    when left as it was), the nights are needed: the frontend says so on the card and keeps
+    the button off (`nightsNeeded` in `frontend/src/cards.ts`), and the backend asks the
+    cards again with `NIGHTS_FOR_HOTELS` (`cards_error`) rather than skip hotels silently.
+    Clearing the hotel card makes the nights optional again.
+- **`ask_hotels`** (`graph.py`) is **Search hotels** on a finished plan, offered in the chat
+  when the plan has no hotels (no nights, none found, or all over budget). `POST
+  /api/chats/{id}/plan/hotels` runs the same plan again with `hotels_only` set: `START`
+  goes to `ask_hotels`, which asks for the nights (required, when the trip has no stay
+  length) and the hotel card, then `extract` saves them and goes straight to
+  `hotel_search` and a new summary. Flight trends and flight search don't run, so the flights
+  stay as they were. `{"cancel": true}` (`POST .../plan/hotels/stop`) ends without changes.
 
 | Card | Input |
 |---|---|
@@ -223,6 +236,8 @@ the thread above. The chat routes need sign-in too:
 | `POST /api/chats/{id}/messages {text}` | The next message; streams the reply as `{"type": "chat"}`, `{"type": "text", "delta"}` pieces, then `{"type": "message"}` (or `{"error", "status"}`) |
 | `GET /api/chats/{id}` | Messages (`kind`: `chat`, `plan` for a planning request, `summary` for the plan summary), the plan as the trip routes return it (or null), and usage against the limits |
 | `POST /api/chats/{id}/plan {request?}` | Plans from the conversation (condensed by one AI call, `CONDENSE_PROMPT`) or from `request` (a boarding-pass edit); streams like the trip routes. Planning again starts the plan over |
+| `POST /api/chats/{id}/plan/hotels` | **Search hotels** on the chat's finished plan, without searching flights again: adds a `hotels` message ("Search hotels in San Diego, CA"), then runs `ask_hotels` (its cards are answered with `POST /api/trips/{id}/resume`), `hotel_search` and a new summary. Not counted as a plan or a message. `409` unless the plan has finished |
+| `POST /api/chats/{id}/plan/hotels/stop` | **Cancel** on the Search hotels cards: the plan stays as it was (no search, no summary) and the `hotels` message is marked `stopped`. `409` unless those cards are open |
 | `POST /api/chats/{id}/plan/stop` | **Stop planning** on a question card: drops the unfinished plan (the chat is back to chatting) and marks its request `stopped`, which the chat reply and `CONDENSE_PROMPT` read as "nothing was planned". Still counts toward the plan limits. `409` unless the plan is waiting on questions |
 
 Replies use `CHAT_PROMPT` (US trips only, short, never a live price) with the newest 12

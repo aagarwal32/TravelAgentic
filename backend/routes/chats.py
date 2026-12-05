@@ -23,7 +23,12 @@ from db.database import get_db
 from models.chat import Chat, Message
 from routes import trips
 from routes.trips import CurrentUser, _busy, _busy_lock, _config, _owned, _thread, _trip
+from langgraph.types import Command
+
 from services.agent.graph import start_state
+from services.agent.nodes.area_hint import suggest_area
+from services.agent.state import TripConstraints
+from services.location_service import place_label
 from services.agent.llm import LLMError, generate, stream_chat
 from services.agent.plan_facts import facts_text, plan_facts
 from services.agent.prompts import CHAT_PLAN_FACTS, CHAT_PROMPT, CONDENSE_PROMPT
@@ -55,7 +60,8 @@ class PlanIn(BaseModel):
 
 
 def _kind(message: Message) -> str:
-    """"chat", "plan" (a planning request) or "summary" (the agent's summary of a plan)."""
+    """"chat", "plan" (a planning request), "hotels" (Search hotels for the current plan) or
+    "summary" (the agent's summary of a plan)."""
     return (message.data or {}).get("kind", "chat")
 
 
@@ -77,6 +83,8 @@ def _usage(db: Session, user, chat: Chat | None) -> dict:
                       .where(Chat.user_id == user.id, Message.role == "user")).all()
     used = {"messages_per_chat": 0, "messages_per_day": 0, "plans_per_chat": 0, "plans_per_day": 0}
     for chat_id, data, created in rows:
+        if (data or {}).get("kind") == "hotels":
+            continue   # Search hotels adds to a plan (no flight searches): not a plan or a message
         kind = "plans" if (data or {}).get("kind") == "plan" else "messages"
         created = created.replace(tzinfo=None) if created and created.tzinfo else created
         used[f"{kind}_per_chat"] += chat is not None and chat_id == chat.id
@@ -109,7 +117,13 @@ def _latest_plan(messages: list[Message]) -> int:
     return max((i for i, m in enumerate(messages) if _kind(m) == "plan"), default=-1)
 
 
-def _text(m: Message, i: int, latest: int) -> str:
+def _latest_hotels(messages: list[Message], plan: int) -> int:
+    """The index of the newest Search hotels (not stopped) after the latest plan, or -1."""
+    return max((i for i, m in enumerate(messages) if i > plan and _kind(m) == "hotels" and not _stopped(m)),
+               default=-1)
+
+
+def _text(m: Message, i: int, latest: int, hotels: int = -1) -> str:
     """A message as the chat reply reads it. Planning requests and summaries from before the
     latest plan are marked as replaced: unmarked, Claude took an earlier plan's summary
     (Nashville) for its own mistake about the current one (Tampa) and "corrected" it. The
@@ -125,6 +139,12 @@ def _text(m: Message, i: int, latest: int) -> str:
                 "changed details; the current plan's facts say what was planned.)")
     if kind == "summary" and i < latest:
         return f"(Summary of an earlier plan, since replaced: {m.content})"
+    if kind == "hotels" and _stopped(m):
+        return f"(Pressed Search hotels for the current plan, then cancelled, so nothing changed: {m.content})"
+    if kind == "hotels":
+        return f"(Pressed Search hotels: searched hotels for the current plan, keeping its flights: {m.content})"
+    if kind == "summary" and i < hotels:
+        return f"(Summary of the current plan before its latest hotel search, since updated: {m.content})"
     return m.content
 
 
@@ -133,9 +153,10 @@ def _history(messages: list[Message]) -> list[dict]:
     requests and summaries are marked (`_text`); consecutive turns of one role are joined."""
     turns: list[dict] = []
     latest = _latest_plan(messages)
+    hotels = _latest_hotels(messages, latest)
     for i, m in enumerate(messages):
         role = "user" if m.role == "user" else "assistant"
-        text = _text(m, i, latest)
+        text = _text(m, i, latest, hotels)
         if turns and turns[-1]["role"] == role:
             turns[-1]["content"] += f"\n\n{text}"
         else:
@@ -250,6 +271,8 @@ def _transcript(messages: list[Message], trip: dict | None) -> str:
         if _kind(m) == "plan" and i < latest:
             out.append(f"{who} (an earlier plan, since replaced): {m.content}")
             continue
+        if _kind(m) == "hotels":
+            continue   # the plan's facts below already say which hotels it searched
         out.append(f"{who}: {m.content}")
         if i == latest and trip:
             out.append(f"Agent (the trip the latest plan used, after the traveler's answers): {facts_text(trip)}")
@@ -276,6 +299,65 @@ def stop_plan(chat_id: int, user: CurrentUser, db: Session = Depends(get_db)) ->
         chat.updated_at = func.now()
         db.commit()
         trips.graph.checkpointer.delete_thread(thread)
+    return get_chat(chat_id, user, db)
+
+
+def _finished_plan(thread: str):
+    """The chat's plan when it has finished (no questions open), else a 409."""
+    snapshot = trips.graph.get_state(_config(thread))
+    if not snapshot.values or snapshot.next or not snapshot.values.get("constraints"):
+        raise HTTPException(409, "There's no finished plan to search hotels for. Plan the trip first.")
+    return snapshot
+
+
+@router.post("/{chat_id}/plan/hotels")
+def search_hotels(chat_id: int, user: CurrentUser, db: Session = Depends(get_db), stream: bool = False):
+    """Search hotels for the chat's finished plan without searching flights again: after a
+    one-way flight without nights, or hotels that came back empty or over budget. The planner
+    asks for the nights (when missing) and the hotel wishes, then runs hotel_search and a new
+    summary on the same plan. Not counted as a plan (it makes no flight searches). Answers
+    like the trip routes; the cards are answered with POST /trips/{id}/resume."""
+    chat = _owned(db, user, chat_id)
+    _not_planning(chat)
+    thread = _thread(chat.id)
+    values = _finished_plan(thread).values
+    c = TripConstraints(**values["constraints"])
+    graph_input = {"hotels_only": True, "pending_answers": [], "cards_error": None}
+    if "area_suggestion" not in values and not c.hotel_area:
+        # The hotel card's "Near ..." tag, when the plan never asked for one (an AI call here,
+        # not in ask_hotels, which re-runs on resume)
+        graph_input["area_suggestion"] = suggest_area(settings.LLM_MODEL, c)
+    where = place_label(c.destination_place) if c.destination_place else (c.destination or "your destination")
+    db.add(Message(chat_id=chat.id, role="user", content=f"Search hotels in {where}", data={"kind": "hotels"}))
+    chat.updated_at = func.now()
+    db.commit()
+    return trips._reply(thread, graph_input, stream)
+
+
+@router.post("/{chat_id}/plan/hotels/stop")
+def stop_hotels(chat_id: int, user: CurrentUser, db: Session = Depends(get_db)) -> dict:
+    """Cancel Search hotels while its cards are open: the plan stays as it was (no search, no
+    new summary) and the request is marked stopped. Returns the chat like GET /chats/{id}."""
+    chat = _owned(db, user, chat_id)
+    thread = _thread(chat.id)
+    with _busy_lock:
+        if thread in _busy:
+            raise HTTPException(409, "The agent is still working on this step. Wait for it to finish.")
+        snapshot = trips.graph.get_state(_config(thread))
+        if not any(i.value.get("type") == "hotel_cards" for i in snapshot.interrupts):
+            raise HTTPException(409, "There's no hotel search to cancel.")
+        _busy.add(thread)
+    try:
+        trips.graph.invoke(Command(resume={"cancel": True}), _config(thread))
+    finally:
+        with _busy_lock:
+            _busy.discard(thread)
+    request = db.scalars(select(Message).where(Message.chat_id == chat.id)
+                         .order_by(Message.created_at.desc(), Message.id.desc())).first()
+    if request is not None and _kind(request) == "hotels":
+        request.data = {**(request.data or {}), "stopped": True}
+    chat.updated_at = func.now()
+    db.commit()
     return get_chat(chat_id, user, db)
 
 

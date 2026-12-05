@@ -34,6 +34,13 @@ trips are typed out letter by letter (green fading to grey, one line each;
   `POST /api/chats/{id}/plan/stop`; the divider then reads "Planning stopped"). On the optional
   cards, clicking a chosen option again clears it. Travelers isn't asked: it's 1 unless the
   request says otherwise.
+- A plan without hotels (a one-way flight without nights, none found, or all over budget)
+  offers **Search hotels** (amber, a magnifying glass) under the summary. It's a step of its
+  own in the chat ("Search hotels in San Diego, CA"): the nights (required when missing) and
+  the hotel card, then a hotels-only search on the same plan (`searchHotels`/`stopHotels` in
+  `chats.ts`). The flights stay where they were, with the first summary; the hotels show under
+  the new step (`Results` `part`), then a new summary. Only the latest search keeps its hotels.
+  On the optional cards, hotel wishes make the nights required (`cards.ts`).
 - Deleting a chat (the trash icon on hover) asks in its row: Cancel or Delete.
 - Usage limits (per chat and per day) come back as a message saying what to do.
 - Clicking a hotel card opens it in place with the hotel's details (`hotels.ts`,

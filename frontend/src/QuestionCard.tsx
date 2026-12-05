@@ -9,6 +9,7 @@ type Props = {
   onPick?: (answer: Answer) => void // set on required cards: a picked option submits at once
   onHighlight?: (option: Option | null) => void // hovering an option (map pins)
   compact?: boolean
+  hint?: string // a short note under the question, e.g. "Needed to search hotels"
 }
 
 const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-white placeholder:text-slate-400 light:border-white/15 light:bg-paper light:focus:bg-paper '
@@ -16,7 +17,7 @@ const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 te
 
 // One agent card. Reports {value} for pickers and {text} for typed answers, the only
 // two shapes the backend accepts (clarify.to_pending); null means "not answered".
-export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: Props) {
+export function QuestionCard({ card, onChange, onPick, onHighlight, compact, hint }: Props) {
   const id = useId()
   const [picked, setPicked] = useState<unknown>(undefined)
   const [text, setText] = useState('')
@@ -102,6 +103,7 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
     <fieldset className="grid gap-3">
       <legend id={id} className={compact ? 'mb-3 text-sm font-medium text-slate-200' : 'mb-4 text-2xl font-semibold leading-snug tracking-tight text-white'}>
         {card.text}
+        {hint && <span className="mt-0.5 block text-xs font-medium text-amber-200">{hint}</span>}
       </legend>
       {body}
     </fieldset>

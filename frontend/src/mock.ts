@@ -31,11 +31,15 @@ const QUESTIONS: Record<string, Omit<Card, 'field'>> = {
 
 // `history`: the trip before each answer, and which question it was asking then (for Back)
 type Snapshot = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null; asked: string | null }
-type Trip = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null; history: Snapshot[] }
+type Trip = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null; history: Snapshot[]
+  hotelsOnly?: boolean } // Search hotels on the finished plan (graph.ask_hotels)
 
 // Which question a pause asks, as the backend tells them apart (routes/trips.py _question):
 // the same card re-asked after a bad answer is the same question
-const asking = (p: Pause | null) => !p ? null : p.type === 'optional_cards' ? 'optional' : `${p.card.field}|${p.card.text}`
+const asking = (p: Pause | null) => !p ? null : p.type === 'required_question' ? `${p.card.field}|${p.card.text}` : p.type
+// A one-way trip without nights has no stay to search hotels for
+const noStay = (c: Record<string, unknown>) => c.mode !== 'drive' && c.trip_type === 'one_way' && c.trip_nights == null
+const NIGHTS_FOR_HOTELS = "Add how many nights you're staying to search hotels, or clear the hotel card to skip them."
 const trips = new Map<string, Trip>()
 
 const card = (field: string, c: Record<string, unknown>): Card => {
@@ -100,8 +104,10 @@ function respond(id: string): TripResponse {
   else if (!t.optionalAsked) pause = { type: 'optional_cards', cards: ['max_connections', 'activities', 'hotel_preferences', 'trip_nights']
     .filter((f) => t.c[f] == null && !(f === 'max_connections' && t.c.mode === 'drive')
       && !(f === 'trip_nights' && t.c.trip_type !== 'one_way')).map((f) => card(f, t.c)) }
+  else if (t.hotelsOnly) pause = { type: 'hotel_cards', error: t.error, cards: [
+    ...(noStay(t.c) ? [{ ...card('trip_nights', t.c), required: true }] : []), card('hotel_preferences', t.c)] }
   const now = asking(pause)
-  return { id, pause, can_go_back: !!now && t.history.some((h) => h.asked !== now), constraints: { ...t.c }, results: pause ? {} : results(t.c),
+  return { id, pause, can_go_back: !t.hotelsOnly && !!now && t.history.some((h) => h.asked !== now), constraints: { ...t.c }, results: pause ? {} : results(t.c),
     message: pause ? null : 'Your trip details are ready for planning.' }
 }
 
@@ -126,6 +132,19 @@ export async function resumeTrip(id: string, resume: unknown, onStep?: (node: st
     const a = resume as Answer
     if (accepts(before.card, a)) save(t.c, before.card.field, a)
     else t.error = "Sorry, I couldn't understand that. Please try again."
+  } else if (before?.type === 'hotel_cards') {
+    const answers = (resume as { answers?: Record<string, Answer> }).answers ?? {}
+    for (const cd of before.cards) if (answers[cd.field] && accepts(cd, answers[cd.field])) save(t.c, cd.field, answers[cd.field])
+    if (noStay(t.c)) t.error = NIGHTS_FOR_HOTELS
+    else {
+      t.hotelsOnly = false
+      let seq = 0
+      for (const step of ['extract', 'hotel_search', 'planning']) {
+        for (const event of mockEvents(t.c, step)) onEvent?.({ seq: ++seq, node: step, ...event })
+        await wait()
+        onStep?.(step)
+      }
+    }
   } else if (before?.type === 'optional_cards') {
     const answers = (resume as { answers?: Record<string, Answer> }).answers ?? {}
     for (const cd of before.cards) if (answers[cd.field] && accepts(cd, answers[cd.field])) save(t.c, cd.field, answers[cd.field])
@@ -141,6 +160,22 @@ export async function resumeTrip(id: string, resume: unknown, onStep?: (node: st
       onStep?.(step)
     }
   }
+  return respond(id)
+}
+
+// Like POST /chats/{id}/plan/hotels and its stop: Search hotels on the finished plan, or cancel it
+export async function searchHotels(id: string): Promise<TripResponse> {
+  await wait()
+  const t = trips.get(id)
+  if (!t) throw new Error("There's no finished plan to search hotels for. Plan the trip first.")
+  t.hotelsOnly = true
+  t.error = null
+  return respond(id)
+}
+export async function cancelHotels(id: string): Promise<TripResponse | null> {
+  const t = trips.get(id)
+  if (!t) return null
+  t.hotelsOnly = false
   return respond(id)
 }
 
@@ -200,7 +235,8 @@ function mockEvents(c: Record<string, unknown>, step: string): MockEvent[] {
     { type: 'say', text: 'Recommended: $248 from ORD to FLL, nonstop.' },
   ]
   if (step === 'hotel_search') {
-    const hotels = results(c).hotel_options!.picks!
+    if (noStay(c)) return [{ type: 'stage', status: 'skipped' }]
+    const hotels = results(c).hotel_options!.picks ?? []
     return [
       { type: 'stage', status: 'started' },
       { type: 'say', text: 'Looking for hotels near South Beach.' },
@@ -224,7 +260,7 @@ function mockEvents(c: Record<string, unknown>, step: string): MockEvent[] {
 
 // Trimmed sample results in the shapes of state.py FlightTrends / FlightOffers / HotelOptions.
 function results(c: Record<string, unknown>): TripResponse['results'] {
-  const hotel_options = {
+  const hotel_options = noStay(c) ? { status: 'skipped', reason: 'no stay length (one-way trip without nights)' } : {
     status: 'ok', checkin: '2027-03-12', checkout: '2027-03-15', rooms: 1, hotel_budget: 900, over_budget: false,
     picks: [
       { role: 'cheapest' as const, hotel_id: 'lp1', name: 'Downtown Inn', total_price: 312.4, per_night: 104.13, rating: 7.9, distance_km: 1.2,

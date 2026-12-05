@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { backTrip, deleteTrip, listTrips, resumeTrip, SignedOut, startTrip, watchSessionExpiry, type OnEvent, type OnStep, type TripSummary } from './api.ts'
-import { getChat, planChat, sendMessage, stopPlan, type ChatMessage } from './chats.ts'
+import { getChat, planChat, searchHotels, sendMessage, stopHotels, stopPlan, type ChatMessage } from './chats.ts'
 import { useElement, useFollowBottom } from './follow.ts'
 import { ChatList, SidebarIcon } from './ChatList.tsx'
 import { Composer, MessageBubble, Suggestions, TypedSuggestion } from './Conversation.tsx'
@@ -16,6 +16,7 @@ import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts
 import { geocode, km, type LngLat } from './map/geo.ts'
 import { TripMap, type Scene } from './map/TripMap.tsx'
 import { QuestionCard } from './QuestionCard.tsx'
+import { nightsNeeded } from './cards.ts'
 import { HOTELS_SHOWN, Results } from './Results.tsx'
 import { Searching } from './Searching.tsx'
 import { LivePanel } from './live/LivePanel.tsx'
@@ -121,7 +122,7 @@ function SessionView({ restore, notice, onEnded }: {
 
   // isSearch: this answer is known to start planning; otherwise the first planning step
   // streamed back (e.g. after an edit restates a complete trip) switches to the search view
-  async function run(call: (onStep: OnStep, signal: AbortSignal, onEvent: OnEvent) => Promise<TripResponse>, isSearch = false) {
+  async function run(call: (onStep: OnStep, signal: AbortSignal, onEvent: OnEvent) => Promise<TripResponse>, isSearch = false): Promise<boolean> {
     current.current.abort?.abort()
     const abort = new AbortController()
     const id = current.current.id + 1
@@ -151,7 +152,7 @@ function SessionView({ restore, notice, onEnded }: {
     }
     try {
       const next = await call(onStep, abort.signal, onEvent)
-      if (!live()) return
+      if (!live()) return false
       setTrip(next)
       setChatId(next.id)
       remember(next.id)
@@ -159,8 +160,9 @@ function SessionView({ restore, notice, onEnded }: {
       setAnswers({})
       setEditing(null)
       setStep((n) => n + 1)
+      return true
     } catch (e) {
-      if (e instanceof SignedOut) return
+      if (e instanceof SignedOut) return false
       if (live() && !abort.signal.aborted) setError(e instanceof Error ? e.message : 'Something went wrong.')
     } finally {
       if (live()) {
@@ -169,6 +171,7 @@ function SessionView({ restore, notice, onEnded }: {
         current.current.abort = null
       }
     }
+    return false
   }
 
   const setAnswer = (field: string, a: Answer | null) =>
@@ -193,7 +196,8 @@ function SessionView({ restore, notice, onEnded }: {
     } else if (pause?.type === 'required_question') {
       const a = answers[pause.card.field]
       if (a) run((onStep, signal, onEvent) => resumeTrip(trip.id, a, onStep, signal, onEvent))
-    } else if (pause?.type === 'optional_cards') {
+    } else if (pause?.type === 'optional_cards' || pause?.type === 'hotel_cards') {
+      if (nightsNeeded(pause.cards, answers)) return
       run((onStep, signal, onEvent) => resumeTrip(trip.id, { answers }, onStep, signal, onEvent), true)
     }
   }
@@ -246,6 +250,33 @@ function SessionView({ restore, notice, onEnded }: {
     } catch (e) {
       if (e instanceof SignedOut) return
       setError(e instanceof Error ? e.message : 'Could not stop planning.')
+    }
+  }
+  // Search hotels on the finished plan, without searching its flights again (the agent's
+  // suggestion when the plan has none: no nights given, none found, or all over budget). It
+  // shows as its own step in the chat, under which the cards and then the hotels appear.
+  function startHotelSearch() {
+    if (!trip || !chatId || loading) return
+    const to = c.destination_place as Place | undefined
+    const local: ChatMessage = { id: `local-hotels-${messages.length}`, role: 'user', kind: 'hotels', created_at: null,
+      content: `Search hotels in ${to ? `${to.city}, ${to.state}` : 'your destination'}` }
+    setMessages((list) => [...list, local])
+    run((onStep, signal, onEvent) => searchHotels(chatId, onStep, signal, onEvent))
+      .then((ok) => { if (!ok) setMessages((list) => list.filter((m) => m !== local)) })
+  }
+  // Cancel it while its cards are open: the plan stays as it was
+  async function cancelHotelSearch() {
+    if (!trip || loading) return
+    setError(null)
+    try {
+      const chat = await stopHotels(trip.id)
+      planRan.current = false // nothing new to land on
+      setAnswers({})
+      if (chat.trip) setTrip(chat.trip)
+      setMessages(chat.messages)
+    } catch (e) {
+      if (e instanceof SignedOut) return
+      setError(e instanceof Error ? e.message : 'Could not cancel the hotel search.')
     }
   }
   function openChat(id: string) {
@@ -370,6 +401,8 @@ function SessionView({ restore, notice, onEnded }: {
   // Planning is shown until the playback ends, even once the results are in
   const replaying = playback.playing
   const done = !!trip && !pause && !replaying
+  // The plan's results are on screen: done, or Search hotels asking its cards under them
+  const settled = !!trip && !replaying && (!pause || pause.type === 'hotel_cards')
   // Each finished plan opens on the hotels (a re-plan too: done goes false, then true)
   const resultsKey = done ? trip.id : null
   const [mapViewFor, setMapViewFor] = useState(resultsKey)
@@ -378,7 +411,7 @@ function SessionView({ restore, notice, onEnded }: {
     setMapView('hotels')
   }
   // Only once playback ends: the boarding pass and map shouldn't give the answer away early
-  const flight = done ? recommendedOffer(trip?.results.flight_offers) : undefined
+  const flight = settled ? recommendedOffer(trip?.results.flight_offers) : undefined
   // The route on the map: the recommended flight, or the card the user clicked
   const routeFlight = (shownFlight && trip?.results.flight_offers?.shortlist?.find((o) => o.offer_id === shownFlight)) || flight
   // Once flights are found, the arc runs between the real airports
@@ -387,9 +420,9 @@ function SessionView({ restore, notice, onEnded }: {
   const toAirport = routeFlight && airports?.[routeFlight.outbound.destination]
   const fromKey = fromAirport?.join(), toKey = toAirport?.join()
   // eslint-disable-next-line react-hooks/exhaustive-deps -- recompute only when the airports change
-  const routeStart = useMemo(() => (done && fromAirport) || origin, [done, fromKey, origin])
+  const routeStart = useMemo(() => (settled && fromAirport) || origin, [settled, fromKey, origin])
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const routeEnd = useMemo(() => (done && toAirport) || destination, [done, toKey, destination])
+  const routeEnd = useMemo(() => (settled && toAirport) || destination, [settled, toKey, destination])
   const picks = trip?.results.hotel_options?.picks
   // Every hotel gets a pin; those past the first few (behind "Show all") are greyed
   const hotels = useMemo(() => (picks ?? []).flatMap((h, k) => h.latitude != null && h.longitude != null
@@ -437,8 +470,8 @@ function SessionView({ restore, notice, onEnded }: {
     requestAnimationFrame(() => document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
   }
   const agentScene: Scene = {
-    phase: !trip ? 'idle' : searching || replaying ? 'searching' : done ? 'results' : 'intake', live: playback.active ? playback.state : undefined,
-    origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: (done ? 524 : 464) + (listCollapsed ? COLLAPSED_LIST_WIDTH : CHAT_LIST_WIDTH), onChoose,
+    phase: !trip ? 'idle' : searching || replaying ? 'searching' : settled ? 'results' : 'intake', live: playback.active ? playback.state : undefined,
+    origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: (settled ? 524 : 464) + (listCollapsed ? COLLAPSED_LIST_WIDTH : CHAT_LIST_WIDTH), onChoose,
     hotels, hotelCenter, onCenterClick: () => { setPinnedHotel(null); setMapView('hotels') },
     hotelFocus: mapView === 'hotels', activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
     focusHotel: hotels.find((h) => h.id === pinnedHotel)?.coords, // an open hotel card: fly in close
@@ -448,14 +481,25 @@ function SessionView({ restore, notice, onEnded }: {
   const conversation = !!trip || !!chatId || chatMode // the chat panel is open (not the query box)
   const tripShown = conversation && onAgent
   const planIndex = messages.findLastIndex((m) => m.kind === 'plan')
+  // Search hotels on this plan (the newest one not cancelled): the plan's flights stay where
+  // they were, and its hotels go under that step, so it's clear they were searched apart
+  const hotelsIndex = trip ? messages.findLastIndex((m, k) => k > planIndex && m.kind === 'hotels' && !m.stopped) : -1
+  const hotelsMode = !!trip && (hotelsIndex >= 0 || pause?.type === 'hotel_cards')
   // The conversation up to the latest planning request, the plan, then what came after it
-  // (the summary waits for the playback, so it doesn't give the results away)
+  // (the summary waits for the playback, so it doesn't give the results away). With Search
+  // hotels: the plan, what came before Search hotels, the hotels, then what came after.
   const before = planIndex >= 0 ? messages.slice(0, planIndex + 1) : messages
-  const after = planIndex >= 0 ? messages.slice(planIndex + 1) : []
+  const middle = hotelsMode && hotelsIndex >= 0 ? messages.slice(planIndex + 1, hotelsIndex + 1) : []
+  const after = hotelsIndex >= 0 ? messages.slice(hotelsIndex + 1) : planIndex >= 0 ? messages.slice(planIndex + 1) : []
+  // Hotels to search again: none searched (a one-way flight without nights), none found, or
+  // all over budget. Offered as the agent's suggestion under its summary.
+  const hotelResult = trip?.results.hotel_options
+  const canSearchHotels = done && !!chatId && !!hotelResult && (hotelResult.status === 'empty' || hotelResult.status === 'error'
+    || !!hotelResult.over_budget || (hotelResult.status === 'skipped' && c.trip_nights == null))
   const chatOpen = !trip || done // the composer shows except while the plan asks or runs
   // Planning from the chat needs something the traveler said
   const canPlan = !!chatId && messages.some((m) => m.role === 'user')
-  const feed = useRef<HTMLElement>(null), tripTop = useRef<HTMLDivElement>(null)
+  const feed = useRef<HTMLElement>(null), tripTop = useRef<HTMLDivElement>(null), hotelsTop = useRef<HTMLDivElement>(null)
   const [feedBox, setFeedBox] = useElement<HTMLElement>(), [feedContent, setFeedContent] = useElement<HTMLDivElement>()
   const feedRef = useCallback((el: HTMLElement | null) => { feed.current = el; setFeedBox(el) }, [setFeedBox])
   const watching = searching || replaying || (loading && !!editing)
@@ -478,13 +522,20 @@ function SessionView({ restore, notice, onEnded }: {
   useEffect(() => {
     if (!done || !planRan.current) return
     planRan.current = false
-    const box = feed.current, top = tripTop.current
+    // Search hotels lands on its hotels, under the plan's flights
+    const box = feed.current, top = (hotelsMode ? hotelsTop : tripTop).current
     if (!box || !top) return
     const clear = listCollapsed ? 64 : 12 // below the sidebar button, or the panel's padding
     const target = box.scrollTop + top.getBoundingClientRect().top - box.getBoundingClientRect().top - clear
     box.scrollTo({ top: Math.max(0, target), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
   // eslint-disable-next-line react-hooks/exhaustive-deps -- when a plan finishes
   }, [done])
+  // Search hotels' cards open under the plan: bring them into view
+  const hotelCards = pause?.type === 'hotel_cards' ? step : null
+  useEffect(() => {
+    if (hotelCards == null) return
+    hotelsTop.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
+  }, [hotelCards])
 
   // Back to the previous question (a wrong city, a wrong date); the answers after it are dropped
   const goBack = () => { if (trip && !loading) run((_onStep, signal) => backTrip(trip.id, signal)) }
@@ -508,6 +559,12 @@ function SessionView({ restore, notice, onEnded }: {
   }
   const onHighlight = (o: Option | null) => setHighlight(o?.label ?? null)
   const fly = c.mode !== 'drive'
+  // The plan's results: all of them, or (after Search hotels) its flights and its hotels apart
+  const resultsProps = trip && {
+    trip, activeHotel, selectedHotel: pinnedHotel, onHotelHover: setActiveHotel, openHotel, onHotelSelect: selectHotel,
+    onHotelDeselect: () => setPinnedHotel(null), onHotelClose: () => { setPinnedHotel(null); setOpenHotel(null) },
+    shownFlight: routeFlight?.offer_id, onShowFlight: (id: string) => { setShownFlight(id); setMapView('route') },
+  }
 
   return (
     <div className={`min-h-dvh overflow-hidden font-sans text-slate-100 antialiased ${day ? 'bg-[#a9c6ea]' : 'bg-[#03040c]'}`}>
@@ -637,7 +694,7 @@ function SessionView({ restore, notice, onEnded }: {
           <motion.main key="panel" {...swap}
             // overflow-hidden: what scrolls is clipped to the panel's rounded corners, not a rectangle
             className={`fixed inset-x-3 bottom-3 z-10 flex max-h-[62dvh] flex-col overflow-hidden rounded-[28px] p-3 backdrop-blur-sm
-              lg:inset-x-auto lg:top-24 lg:bottom-6 lg:max-h-none ${done ? 'lg:w-[524px]' : 'lg:w-[464px]'}
+              lg:inset-x-auto lg:top-24 lg:bottom-6 lg:max-h-none ${settled ? 'lg:w-[524px]' : 'lg:w-[464px]'}
               lg:transition-[left] lg:duration-500 lg:ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none
               ${listCollapsed ? 'lg:left-6 lg:pt-16' : 'lg:left-[19.5rem]'}
               bg-slate-950/45 ring-1 ring-white/5 light:bg-paper/45 light:ring-ink/10`}>
@@ -687,28 +744,75 @@ function SessionView({ restore, notice, onEnded }: {
                       <h2 className="text-2xl font-semibold tracking-tight text-white">Anything else?</h2>
                       <p className="text-sm text-slate-400">Answer what matters to you. Skip the rest.</p>
                     </div>
+                    {pause.error && <ErrorNote>{pause.error}</ErrorNote>}
                     {pause.cards.map((card) => (
-                      <QuestionCard key={`${step}-${card.field}`} card={card} compact onChange={(a) => setAnswer(card.field, a)} />
+                      <QuestionCard key={`${step}-${card.field}`} card={card} compact onChange={(a) => setAnswer(card.field, a)}
+                        hint={card.field === 'trip_nights' && nightsNeeded(pause.cards, answers) ? 'Needed to search hotels' : undefined} />
                     ))}
-                    <PrimaryButton disabled={loading}>{Object.keys(answers).length ? 'Plan my trip' : 'Skip and plan my trip'}</PrimaryButton>
+                    <PrimaryButton disabled={loading || nightsNeeded(pause.cards, answers)}>
+                      {nightsNeeded(pause.cards, answers) ? 'Add the nights to search hotels'
+                        : Object.keys(answers).length ? 'Plan my trip' : 'Skip and plan my trip'}
+                    </PrimaryButton>
                   </motion.form>
                 ) : (
-                  <motion.div key="results" {...swap}><Results trip={trip} activeHotel={activeHotel} selectedHotel={pinnedHotel} onHotelHover={setActiveHotel}
-                    openHotel={openHotel} onHotelSelect={selectHotel} onHotelDeselect={() => setPinnedHotel(null)}
-                    onHotelClose={() => { setPinnedHotel(null); setOpenHotel(null) }}
-                    shownFlight={routeFlight?.offer_id} onShowFlight={(id) => { setShownFlight(id); setMapView('route') }}
-                    onAddNights={() => { onEdit('return'); feed.current?.scrollTo({ top: 0, behavior: 'smooth' }) }} /></motion.div>
+                  <motion.div key="results" {...swap}><Results {...resultsProps!} part={hotelsMode ? 'plan' : undefined} /></motion.div>
                 )}
               </AnimatePresence>
               </>}
+              {/* Search hotels: what came before it (the plan's first summary), then its cards,
+                  its search and its hotels, apart from the flights above */}
+              {middle.map((m) => <MessageBubble key={m.id} message={m} />)}
+              {trip && hotelsMode && (
+                <div ref={hotelsTop} className="scroll-mt-16">
+                  <AnimatePresence mode="wait">
+                    {searching || replaying ? (
+                      <motion.div key="hotels-searching" {...swap}>
+                        {playback.active
+                          ? <LivePanel playback={playback} fly={false} city={(c.destination_place as Place | undefined)?.city} />
+                          : <Searching fly={false} city={(c.destination_place as Place | undefined)?.city} done={steps} />}
+                      </motion.div>
+                    ) : pause?.type === 'hotel_cards' ? (
+                      <motion.form key={`h${step}`} {...swap} onSubmit={submit}
+                        className={`glass grid gap-6 rounded-3xl p-6 transition ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
+                        <div className="-mx-2 -mt-2 -mb-3 flex justify-end">
+                          <button type="button" onClick={cancelHotelSearch} disabled={loading}
+                            className="flex items-center gap-1 rounded-full py-1 pr-2 pl-3 text-xs font-medium text-slate-300 transition hover:bg-white/10 hover:text-white
+                              focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50 disabled:opacity-50">
+                            Cancel
+                            <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 6l8 8M14 6l-8 8" /></svg>
+                          </button>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-semibold tracking-[0.25em] text-amber-200/80 uppercase">Search hotels</p>
+                          <h2 className="text-2xl font-semibold tracking-tight text-white">Where do you want to stay?</h2>
+                          <p className="text-sm text-slate-400">I’ll search hotels for this trip and keep its flights as they are.</p>
+                        </div>
+                        {pause.error && <ErrorNote>{pause.error}</ErrorNote>}
+                        {pause.cards.map((card) => (
+                          <QuestionCard key={`${step}-${card.field}`} card={card} compact onChange={(a) => setAnswer(card.field, a)}
+                            hint={card.required ? 'Needed to search hotels' : undefined} />
+                        ))}
+                        <PrimaryButton disabled={loading || nightsNeeded(pause.cards, answers)}>
+                          {loading ? 'Searching…' : nightsNeeded(pause.cards, answers) ? 'Add the nights to search hotels' : 'Find hotels'}
+                        </PrimaryButton>
+                      </motion.form>
+                    ) : done && !loading ? (
+                      <motion.div key="hotels-results" {...swap}><Results {...resultsProps!} part="hotels" /></motion.div>
+                    ) : null}
+                  </AnimatePresence>
+                </div>
+              )}
               {/* After the plan: its summary and the rest of the conversation */}
               {!replaying && after.map((m) => <MessageBubble key={m.id} message={m} />)}
               {pendingReply != null && (
                 <MessageBubble pending message={{ id: 'pending', role: 'assistant', content: pendingReply || '…', kind: 'chat', created_at: null }} />
               )}
               {/* What to do next, under the agent's latest message */}
-              {chatOpen && !replaying && pendingReply == null && canPlan && (
-                <Suggestions disabled={loading} items={[{ label: trip ? 'Plan again from this chat' : 'Plan this trip', onClick: planFromChat }]} />
+              {chatOpen && !replaying && pendingReply == null && (canPlan || canSearchHotels) && (
+                <Suggestions disabled={loading} items={[
+                  ...(canSearchHotels ? [{ label: 'Search hotels', onClick: startHotelSearch, tone: 'amber' as const, icon: 'search' as const }] : []),
+                  ...(canPlan ? [{ label: trip ? 'Plan again from this chat' : 'Plan this trip', onClick: planFromChat }] : []),
+                ]} />
               )}
               {error && <ErrorNote>{error}</ErrorNote>}
             </div>

@@ -19,7 +19,7 @@ from location_fixtures import (DALLAS_FORT_WORTH_MARKET, GREENVILLE_SC_MARKET, S
                                airport_rows, location_engine)
 from services.agent import llm
 from services.agent.graph import build_graph, parse_line, start_state
-from services.agent.nodes.clarify import (COULD_NOT_UNDERSTAND, ERROR_TEXT, PLACE_NOT_FOUND, QUESTIONS,
+from services.agent.nodes.clarify import (COULD_NOT_UNDERSTAND, ERROR_TEXT, NIGHTS_FOR_HOTELS, PLACE_NOT_FOUND, QUESTIONS,
                                           build_card, merge_answers)
 from services.agent.nodes.extract import parse_json_object
 from services.agent.prompts import EXTRACT_PROMPT
@@ -633,6 +633,79 @@ class TripLoopTests(unittest.TestCase):
         stack = self.start(trip)
         fields = [card['field'] for card in stack['cards']] if stack and stack.get('type') == 'optional_cards' else []
         self.assertNotIn('trip_nights', fields)
+
+    ONE_WAY = {**{k: v for k, v in COMPLETE.items() if k != 'return_date'}, 'trip_type': 'one_way'}
+
+    def test_hotel_wishes_without_nights_ask_for_the_nights(self):
+        self.start(self.ONE_WAY)
+        again = self.answer({'answers': {'hotel_preferences': {'text': 'a quiet room'}}},
+                            {'hotel_preferences': 'a quiet room'})
+        # Asked again, filled in with the wishes, instead of skipping hotels silently
+        self.assertEqual(again['type'], 'optional_cards')
+        self.assertEqual(again['error'], NIGHTS_FOR_HOTELS)
+        self.assertEqual([c['field'] for c in again['cards']], ['hotel_preferences', 'trip_nights'])
+        self.assertEqual(again['cards'][0]['prefill']['text'], 'a quiet room')
+        self.assertIsNone(self.answer({'answers': {'trip_nights': {'value': 3}}}))
+        self.assertEqual(self.constraints()['trip_nights'], 3)
+        self.hotels.assert_called_once()
+
+    def test_prefilled_hotel_wishes_need_nights_until_the_card_is_cleared(self):
+        stack = self.start({**self.ONE_WAY, 'hotel_preferences': 'a quiet room'})
+        self.assertIn('trip_nights', [c['field'] for c in stack['cards']])
+        again = self.answer({'answers': {}})   # skipping everything: the wishes still need nights
+        self.assertEqual(again['error'], NIGHTS_FOR_HOTELS)
+        # Cleared: no hotels wanted, so nights are optional again and the plan finishes
+        self.assertIsNone(self.answer({'answers': {'hotel_preferences': {'text': ''}}}))
+        self.assertIsNone(self.constraints()['hotel_preferences'])
+        self.hotels.assert_not_called()
+
+    def hotels_only(self):
+        """Search hotels on the finished plan (POST /chats/{id}/plan/hotels)."""
+        return self._pause(self.graph.invoke({'hotels_only': True, 'pending_answers': [], 'cards_error': None},
+                                             self.config))
+
+    def test_search_hotels_adds_hotels_without_searching_flights_again(self):
+        self.start(self.ONE_WAY)
+        self.assertIsNone(self.answer({'answers': {}}))   # no nights: hotels skipped
+        before = self.graph.get_state(self.config).values
+        self.assertEqual(before['hotel_options']['status'], 'skipped')
+        self.flights.reset_mock()
+        cards = self.hotels_only()
+        self.assertEqual(cards['type'], 'hotel_cards')
+        self.assertEqual([(c['field'], c.get('required')) for c in cards['cards']],
+                         [('trip_nights', True), ('hotel_preferences', None)])
+        self.assertIsNone(self.answer({'answers': {'trip_nights': {'value': 3}}}))
+        after = self.graph.get_state(self.config).values
+        self.flights.assert_not_called()
+        self.hotels.assert_called_once()
+        self.assertEqual(after['flight_offers'], before['flight_offers'])
+        self.assertEqual(after['hotel_options']['status'], 'empty')   # searched (the stand-in finds none)
+        self.assertEqual(after['constraints']['trip_nights'], 3)
+        self.assertFalse(after['hotels_only'])
+
+    def test_search_hotels_asks_again_without_nights_and_can_be_cancelled(self):
+        self.start(self.ONE_WAY)
+        self.answer({'answers': {}})
+        before = self.graph.get_state(self.config).values
+        self.hotels_only()
+        again = self.answer({'answers': {}})
+        self.assertEqual((again['type'], again['error']), ('hotel_cards', NIGHTS_FOR_HOTELS))
+        self.assertIsNone(self.answer({'cancel': True}))
+        after = self.graph.get_state(self.config).values
+        self.hotels.assert_not_called()
+        self.assertEqual(after['hotel_options'], before['hotel_options'])
+        self.assertEqual(after['constraints'], before['constraints'])
+        self.assertFalse(after['hotels_only'])
+
+    def test_search_hotels_again_asks_only_the_hotel_card_when_the_stay_is_known(self):
+        self.start(COMPLETE)
+        self.answer({'answers': {}})   # round trip: hotels searched, none found
+        cards = self.hotels_only()
+        self.assertEqual([c['field'] for c in cards['cards']], ['hotel_preferences'])
+        self.assertIsNone(self.answer({'answers': {'hotel_preferences': {'text': 'pool'}}},
+                                      {'hotel_amenities': ['pool']}))
+        self.assertEqual(self.constraints()['hotel_amenities'], ['pool'])
+        self.assertEqual(self.hotels.call_count, 2)
 
     def test_return_card_never_asks_latest_date_back(self):
         card = build_card('return_date', TripConstraints(**FLEXIBLE))
