@@ -53,6 +53,10 @@ class TripLoopTests(unittest.TestCase):
         patcher = patch('services.agent.nodes.extract.generate')
         self.ai = patcher.start()
         self.addCleanup(patcher.stop)
+        # ...and the hotel card's AI area tag: none, unless a test sets one
+        suggest = patch('services.agent.nodes.extract.suggest_area', return_value=None)
+        self.suggest = suggest.start()
+        self.addCleanup(suggest.stop)
         flights = patch('services.agent.nodes.flight_search._search_offers', return_value=[])
         self.flights = flights.start()
         self.addCleanup(flights.stop)
@@ -387,9 +391,32 @@ class TripLoopTests(unittest.TestCase):
         self.assertIsNone(self.constraints()['hotel_preferences'])
         self.assertNotIn('hotel_preferences', self.graph.get_state(self.config).values['skipped'])
 
-    def test_area_in_first_request_already_answers_hotel_card(self):
+    def hotel_card(self, stack):
+        return next(card for card in stack['cards'] if card['field'] == 'hotel_preferences')
+
+    def test_area_in_first_request_fills_in_the_hotel_card(self):
         stack = self.start({**COMPLETE, 'hotel_area': 'Walt Disney World Resort, Orlando, FL'})
-        self.assertNotIn('hotel_preferences', [card['field'] for card in stack['cards']])
+        card = self.hotel_card(stack)
+        self.assertEqual(card['prefill'], {'tags': ['Near Walt Disney World Resort'], 'text': ''})
+        self.suggest.assert_not_called()   # a place was already asked for: no AI suggestion
+
+    def test_hotel_card_offers_common_tags_and_the_ai_area(self):
+        self.suggest.return_value = 'Times Square'
+        card = self.hotel_card(self.start(COMPLETE))
+        self.assertEqual(card['tags'], ['Breakfast', 'Pool', 'Parking', 'WiFi', 'Gym', 'Near Times Square'])
+        self.assertEqual(card['prefill'], {'tags': [], 'text': ''})
+        self.suggest.assert_called_once()
+        self.answer({'answers': {}})   # resuming doesn't ask the AI again
+        self.suggest.assert_called_once()
+
+    def test_editing_the_hotel_card_replaces_the_earlier_wishes(self):
+        stack = self.start({**COMPLETE, 'hotel_amenities': ['wifi', 'pool'], 'hotel_area': 'Times Square, New York, NY'})
+        self.assertEqual(self.hotel_card(stack)['prefill']['tags'], ['WiFi', 'Pool', 'Near Times Square'])
+        # WiFi and the area tag removed, a wish typed: only what the answer says is kept
+        self.answer({'answers': {'hotel_preferences': {'text': 'Pool, quiet room'}}},
+                    ai_patch={'hotel_amenities': ['pool'], 'hotel_preferences': 'quiet room'})
+        c = self.constraints()
+        self.assertEqual((c['hotel_amenities'], c['hotel_area'], c['hotel_preferences']), (['pool'], None, 'quiet room'))
 
     def test_unsupported_hotel_wish_can_still_be_saved_as_text(self):
         self.start(COMPLETE)
@@ -406,11 +433,13 @@ class TripLoopTests(unittest.TestCase):
         self.assertNotIn('hotel_amenities', QUESTIONS)
         self.assertIn('hotel_preferences', fields)
 
-    def test_amenities_in_first_request_already_answer_hotel_card(self):
+    def test_amenities_in_first_request_are_kept_when_the_card_is_left_as_is(self):
         stack = self.start({**COMPLETE, 'hotel_amenities': ['wifi']})
-        self.assertNotIn('hotel_preferences', [card['field'] for card in stack['cards']])
-        self.assertIsNone(self.answer({'answers': {}}))
-        self.assertNotIn('hotel_preferences', self.graph.get_state(self.config).values['skipped'])
+        card = self.hotel_card(stack)
+        self.assertEqual(card['prefill'], {'tags': ['WiFi'], 'text': ''})
+        self.assertNotIn('WiFi', card['tags'])   # already chosen, so not offered again
+        self.assertIsNone(self.answer({'answers': {}}))   # left as it was: nothing sent
+        self.assertEqual(self.constraints()['hotel_amenities'], ['wifi'])
 
     def test_prompt_lists_exactly_the_supported_amenity_tags(self):
         match = re.search(r'- hotel_amenities:[^\n]*:\n([^.]+)\.\n', EXTRACT_PROMPT)

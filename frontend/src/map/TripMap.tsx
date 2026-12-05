@@ -14,7 +14,7 @@ export type Scene = {
   highlight?: string | null // label of the hovered choice
   panelWidth: number // width of the left panel, kept clear of the camera's focus
   onChoose?: (label: string) => void // a choice pin was clicked
-  hotels?: { id: string; label: string; coords: LngLat }[] // result hotels with a known position
+  hotels?: { id: string; label: string; coords: LngLat; minor?: boolean }[] // result hotels with a known position; minor: past the first few (greyed)
   hotelFocus?: boolean // the hotel list is in view: fly in close to the hotels
   // Where the hotel search was centered (a named area, or the city). Shown with the hotels;
   // in the route view it stands in for them ("Miami · 4 offers") and clicking it goes back.
@@ -41,6 +41,8 @@ const LINES = {
 // Pins and labels on the map: by day a white fill with dark text, so they stand off the light map
 // (white price pills with dark text, as on booking sites; the selected one turns dark)
 const PIN = 'bg-slate-950/80 text-amber-200 ring-1 ring-amber-300/40 backdrop-blur light:bg-paper light:text-ink light:ring-[#0f172a]/15 light:shadow-md'
+// A hotel past the first few in the list (behind "Show all"): greyed, still clickable
+const PIN_MINOR = 'bg-slate-950/60 text-slate-400 ring-1 ring-white/10 backdrop-blur light:bg-[#e2e8f0] light:text-[#475569] light:ring-[#0f172a]/10 light:shadow-sm'
 const PIN_ACTIVE = 'bg-amber-300 text-slate-950 shadow-amber-300/50 light:bg-ink light:text-paper light:shadow-ink/30'
 const LABEL = 'bg-slate-950/75 text-slate-100 backdrop-blur light:bg-paper/90 light:text-ink light:shadow-sm'
 // The amber search-center pin keeps its light amber by day too, with dark text
@@ -440,7 +442,8 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
         {phase === 'results' && closeUp && hotels?.map((h, i) => {
           const active = activeHotel === h.id
           return (
-            // Hotels come cheapest first: when pins overlap, the cheaper one stays on top
+            // Hotels come in list order (the picks cheapest first, then the greyed rest): when
+            // pins overlap, the earlier one stays on top
             <Marker key={h.id} longitude={h.coords[0]} latitude={h.coords[1]} anchor="bottom"
               style={{ zIndex: active ? hotels.length + 1 : hotels.length - i }}
               onClick={(e) => { e.originalEvent.stopPropagation(); onHotelClick?.(h.id) }}>
@@ -448,11 +451,11 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
                 className={`flex cursor-pointer flex-col items-center transition duration-300
                   ${active ? 'scale-125' : activeHotel ? 'opacity-50' : ''}`}>
                 <span className={`rounded-full px-2.5 py-1 font-mono text-xs font-semibold whitespace-nowrap shadow-lg transition
-                  ${active ? PIN_ACTIVE : PIN}`}>
+                  ${active ? PIN_ACTIVE : h.minor ? PIN_MINOR : PIN}`}>
                   {h.label}
                 </span>
-                <span className={`h-2 w-px ${active ? 'bg-amber-300' : 'bg-amber-300/60'}`} />
-                <span className={`size-2 rounded-full ${active ? 'bg-amber-300 shadow-[0_0_12px_4px_rgba(252,211,77,0.6)]' : 'bg-amber-300/80'}`} />
+                <span className={`h-2 w-px ${active ? 'bg-amber-300' : h.minor ? 'bg-slate-400/50' : 'bg-amber-300/60'}`} />
+                <span className={`size-2 rounded-full ${active ? 'bg-amber-300 shadow-[0_0_12px_4px_rgba(252,211,77,0.6)]' : h.minor ? 'bg-slate-400/70' : 'bg-amber-300/80'}`} />
               </div>
             </Marker>
           )

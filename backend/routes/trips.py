@@ -24,7 +24,7 @@ from db.database import SessionLocal, get_db
 from models.chat import Chat, Message
 from models.user import User
 from services.agent.llm import generate
-from services.agent.plan_facts import facts_text, fallback_summary, plan_facts
+from services.agent.plan_facts import LEAD_NOTES, facts_text, fallback_summary, plan_facts
 from services.agent.prompts import SUMMARY_PROMPT
 from services.agent.graph import PLANNING_RESULTS, build_graph, start_state
 from services.agent.llm import LLMError
@@ -181,11 +181,12 @@ def _summarize(thread_id: str) -> str:
     next assistant message. Templates stand in if the AI call fails."""
     facts = plan_facts(graph.get_state(_config(thread_id)).values) or {}
     try:
-        # The area note leads the summary word for word, so the AI is left to summarize the rest
-        rest = {k: v for k, v in facts.items() if k != "area_note"}
+        # The area and budget notes lead the summary word for word, so the AI summarizes the rest
+        rest = {k: v for k, v in facts.items() if k not in LEAD_NOTES}
         text = generate(settings.LLM_MODEL, SUMMARY_PROMPT, facts_text(rest)).strip()
-        if facts.get("area_note"):
-            text = f"{facts['area_note']} {text}"
+        lead = " ".join(facts[key] for key in LEAD_NOTES if facts.get(key))
+        if lead:
+            text = f"{lead} {text}"
     except LLMError:
         text = fallback_summary(facts)
     with sessions() as db:

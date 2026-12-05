@@ -50,3 +50,10 @@ assert.ok(seconds > 40 && seconds < 100, `playback takes ${seconds} s`)
 // Unknown event types change nothing
 assert.deepEqual(step(end, { kind: 'event', event: { seq: 99, type: 'something_new', node: null } }, 99), end)
 console.log(`live playback ok (${items.length} items, ${seconds.toFixed(0)} s)`)
+
+// Ten hotels: the first 5 drop at reading pace, the rest (behind "Show all") 4x faster
+{
+  const picks = Array.from({ length: 10 }, (_, k) => ({ hotel_id: `h${k}`, name: `H${k}`, lat: 28.4, lon: -81.5 + k / 100, role: 'other', total_price: 200 }))
+  const items = expand({ seq: 1, type: 'hotels', node: 'hotel_search', picks } as AgentEvent, new Set())
+  assert.deepEqual(items.map(dwell), [3200, 2000, 2000, 2000, 2000, 500, 500, 500, 500, 500])
+}

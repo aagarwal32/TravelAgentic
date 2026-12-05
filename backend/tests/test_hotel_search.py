@@ -8,7 +8,7 @@ from services.agent.nodes.hotel_search import hotel_search, pick_hotels, rate_pr
 from services.agent.state import HotelOptions
 from services.liteapi_client import LiteAPIError
 
-NOTHING = {"hotels": [], "priced": 0, "cheapest": None, "radius_km": 10.0, "unmet_hard": []}
+NOTHING = {"hotels": [], "priced": 0, "cheapest": None, "cheapest_few": [], "radius_km": 10.0, "unmet_hard": []}
 
 
 def hotel(hotel_id, total, rating=None, reviews=100, km=1.0, matched=None, missing=None):
@@ -139,8 +139,15 @@ class HotelSearchTests(unittest.TestCase):
     def test_budget_never_goes_below_zero(self):
         result = self.run_node(TRIP, flight_offers=flights(offer(1200.0, "2099-03-10T09:00", "2099-03-14T09:00")))
         self.assertEqual(result["hotel_budget"], 0.0)
-        self.assertTrue(result["over_budget"])
-        self.search.assert_not_called()  # nothing can fit a $0 budget, so no LiteAPI calls
+        self.search.assert_called_once()
+        self.assertIsNone(self.search.call_args.kwargs["max_total"])   # nothing can fit $0: search without a cap
+
+    def test_no_budget_left_still_shows_the_three_cheapest(self):
+        self.search.return_value = {**NOTHING, "priced": 4, "hotels": [hotel("c", 400), hotel("a", 200), hotel("d", 500), hotel("b", 300)]}
+        result = self.run_node(TRIP, flight_offers=flights(offer(1200.0, "2099-03-10T09:00", "2099-03-14T09:00")))
+        self.assertEqual((result["status"], result["over_budget"]), ("ok", True))
+        self.assertEqual([(p["role"], p["hotel_id"]) for p in result["picks"]],
+                         [("over_budget", "a"), ("over_budget", "b"), ("over_budget", "c")])
 
     def test_driving_trip_searches_hotels(self):
         self.assertEqual(self.run_node({**TRIP, "mode": "drive"})["status"], "empty")
@@ -183,11 +190,14 @@ class HotelSearchTests(unittest.TestCase):
         self.assertNotIn("latitude", picks["b"])  # missing stays missing, never None
 
     def test_over_budget_names_the_cheapest_price(self):
-        self.search.return_value = {**NOTHING, "priced": 30, "cheapest": hotel("x", 1234.5)}
+        # Nothing fits: the cheapest few are shown anyway, marked over budget
+        cheap = [hotel("x", 1234.5), hotel("y", 1300.0), hotel("z", 1450.0)]
+        self.search.return_value = {**NOTHING, "priced": 30, "cheapest": cheap[0], "cheapest_few": cheap}
         result = self.run_node(TRIP)
-        self.assertEqual((result["status"], result["over_budget"]), ("empty", True))
-        self.assertIn("$1,234.50", result["reason"])
-        self.assertEqual(result["picks"], [])
+        self.assertEqual((result["status"], result["over_budget"]), ("ok", True))
+        self.assertNotIn("reason", result)
+        self.assertEqual([(p["role"], p["hotel_id"]) for p in result["picks"]],
+                         [("over_budget", "x"), ("over_budget", "y"), ("over_budget", "z")])
 
     def test_unmet_hard_amenity_is_reported(self):
         self.search.return_value = {**NOTHING, "radius_km": 40.0, "unmet_hard": ["pet friendly"]}
@@ -214,7 +224,9 @@ class HotelSearchTests(unittest.TestCase):
                   hotel("up2b", 420, 8.0), hotel("up3", 550, 9.0), hotel("up3b", 560, 8.6)]
         picks, floor = pick_hotels(hotels)
         self.assertEqual(self.roles(picks), [("cheapest", "motel"), ("better_value", "value"),
-                                             ("upscale", "up1"), ("upscale", "up2"), ("upscale", "up3")])
+                                             ("upscale", "up1"), ("upscale", "up2"), ("upscale", "up3"),
+                                             # then the rest for "Show all", cheapest first
+                                             ("more", "meh"), ("more", "up1b"), ("more", "up2b"), ("more", "up3b")])
         self.assertFalse(floor)
 
     def test_cheapest_prefers_a_hotel_rated_5_or_more(self):
@@ -233,13 +245,25 @@ class HotelSearchTests(unittest.TestCase):
         # The cheapest is also the best: two more hotels that fit the budget are still shown
         best = hotel("best", 300, 9.5)
         picks, _ = pick_hotels([best, hotel("b", 320, 7.0), hotel("c", 350, 6.5), hotel("d", 400, 6.0)])
-        self.assertEqual(self.roles(picks), [("cheapest", "best"), ("other", "b"), ("other", "c")])
+        self.assertEqual(self.roles(picks), [("cheapest", "best"), ("other", "b"), ("other", "c"), ("more", "d")])
         # Never a hotel the cheapest rule passed over: cheaper but rated under 5
         picks, _ = pick_hotels([hotel("dive", 250, 3.0), best, hotel("b", 320, 7.0)])
         self.assertEqual(self.roles(picks), [("cheapest", "best"), ("other", "b")])
         # Real picks come first: other only fills what's left
         picks, _ = pick_hotels([hotel("base", 200, 6.0), hotel("pricey", 260, 9.0), hotel("plain", 270, 5.5)])
         self.assertEqual(self.roles(picks), [("cheapest", "base"), ("upscale", "pricey"), ("other", "plain")])
+
+    def test_more_picks_stop_at_ten_and_take_the_best_of_the_rest(self):
+        hotels = [hotel(f"h{i:02}", 200 + i * 10, 6.0 + (i % 4) * 0.5) for i in range(20)]
+        picks, _ = pick_hotels(hotels)
+        self.assertEqual(len(picks), 10)
+        top = [p for p in picks if p["role"] != "more"]
+        more = [p for p in picks if p["role"] == "more"]
+        self.assertEqual(picks, top + more)   # the picks first, then more
+        self.assertEqual([p["total_price"] for p in more], sorted(p["total_price"] for p in more))
+        chosen = {p["hotel_id"] for p in picks}
+        best_left = max((h["rating"] for h in hotels if h["hotel_id"] not in chosen), default=0)
+        self.assertTrue(all(p["rating"] >= best_left for p in more))
 
     def test_better_value_stays_close_to_the_cheapest_price(self):
         picks, _ = pick_hotels([hotel("base", 200, 6.0), hotel("pricey", 260, 9.0)])

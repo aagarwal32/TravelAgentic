@@ -37,7 +37,7 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
   let body
   switch (card.input) {
     case 'text':
-      body = typed('Type your answer')
+      body = card.tags || card.prefill ? <TagField card={card} onChange={onChange} /> : typed('Type your answer')
       break
     case 'choice':
       body = <>
@@ -101,5 +101,58 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
       </legend>
       {body}
     </fieldset>
+  )
+}
+
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, k) => x === b[k])
+
+// The hotel card's answer box: chosen tags inside it (click one to remove it), then what's
+// typed; offered tags below it (click to add): common amenities and the AI's "Near ..." place.
+// It starts with the request's hotel wishes; left as it was, nothing is sent (they're kept).
+// Changed, the answer is the tags and text as one line, which replaces the earlier wishes.
+function TagField({ card, onChange }: { card: Card; onChange: (answer: Answer | null) => void }) {
+  const start = card.prefill ?? { tags: [], text: '' }
+  const [chosen, setChosen] = useState<string[]>(start.tags)
+  const [text, setText] = useState(start.text)
+  const offered = (card.tags ?? []).filter((t) => !chosen.includes(t))
+  const report = (tags: string[], typed: string) => {
+    setChosen(tags); setText(typed)
+    if (sameList(tags, start.tags) && typed.trim() === start.text.trim()) onChange(null)
+    else onChange({ text: [...tags, typed.trim()].filter(Boolean).join(', ') })
+  }
+  const near = (t: string) => t.startsWith('Near ')
+  return (
+    <div className="grid gap-2">
+      <div className="flex min-h-12 flex-wrap items-center gap-1.5 rounded-2xl border border-white/10 bg-white/5 px-2.5 py-2 transition
+        focus-within:border-sky-300/60 focus-within:bg-white/10 focus-within:ring-4 focus-within:ring-sky-400/15
+        light:border-white/15 light:bg-paper light:focus-within:bg-paper">
+        {chosen.map((t) => (
+          <button key={t} type="button" onClick={() => report(chosen.filter((x) => x !== t), text)} aria-label={`Remove ${t}`}
+            className="flex items-center gap-1 rounded-full bg-sky-300/20 py-1 pr-2 pl-2.5 text-sm text-sky-100 transition hover:bg-rose-400/20 hover:text-rose-100
+              focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50">
+            {t}<span aria-hidden className="text-xs opacity-70">✕</span>
+          </button>
+        ))}
+        <input aria-label="Anything else you want in a hotel" value={text} onChange={(e) => report(chosen, e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Backspace' && !text && chosen.length) report(chosen.slice(0, -1), text) }}
+          placeholder={chosen.length ? 'Anything else?' : 'Type what you want, or add a tag below'}
+          className="min-w-32 flex-1 bg-transparent px-1.5 py-1 text-white outline-none placeholder:text-slate-400" />
+      </div>
+      {offered.length > 0 && (
+        <div role="group" aria-label="Add a tag" className="flex flex-wrap gap-1.5">
+          {offered.map((t) => (
+            <button key={t} type="button" onClick={() => report([...chosen, t], text)}
+              className={`flex items-center gap-1 rounded-full border py-1 pr-3 pl-2 text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50
+                ${near(t) ? 'border-amber-300/40 bg-amber-300/10 text-amber-100 hover:bg-amber-300/20 light:text-ink'
+                  : 'border-white/15 text-slate-200 hover:border-sky-300/50 hover:bg-sky-300/10 hover:text-white'}`}>
+              {near(t)
+                ? <svg aria-hidden viewBox="0 0 20 20" className="size-3.5" fill="currentColor"><path d="M10 2.5c.4 3.6 1.9 5.1 5.5 5.5-3.6.4-5.1 1.9-5.5 5.5-.4-3.6-1.9-5.1-5.5-5.5 3.6-.4 5.1-1.9 5.5-5.5Z" /></svg>
+                : <span aria-hidden className="w-3.5 text-center">+</span>}
+              {t}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }

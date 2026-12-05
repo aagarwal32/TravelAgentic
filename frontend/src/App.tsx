@@ -4,7 +4,7 @@ import { backTrip, deleteTrip, listTrips, resumeTrip, SignedOut, startTrip, watc
 import { getChat, planChat, sendMessage, stopPlan, type ChatMessage } from './chats.ts'
 import { useElement, useFollowBottom } from './follow.ts'
 import { ChatList, SidebarIcon } from './ChatList.tsx'
-import { Composer, MessageBubble, TypedSuggestion } from './Conversation.tsx'
+import { Composer, MessageBubble, Suggestions, TypedSuggestion } from './Conversation.tsx'
 import { me, signOut, type User } from './auth.ts'
 import { SignIn } from './SignIn.tsx'
 import { Nav } from './Nav.tsx'
@@ -16,7 +16,7 @@ import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts
 import { geocode, km, type LngLat } from './map/geo.ts'
 import { TripMap, type Scene } from './map/TripMap.tsx'
 import { QuestionCard } from './QuestionCard.tsx'
-import { Results } from './Results.tsx'
+import { HOTELS_SHOWN, Results } from './Results.tsx'
 import { Searching } from './Searching.tsx'
 import { LivePanel } from './live/LivePanel.tsx'
 import { candidateKeys, expand, type Item } from './live/reduce.ts'
@@ -391,8 +391,9 @@ function SessionView({ restore, notice, onEnded }: {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const routeEnd = useMemo(() => (done && toAirport) || destination, [done, toKey, destination])
   const picks = trip?.results.hotel_options?.picks
-  const hotels = useMemo(() => (picks ?? []).flatMap((h) => h.latitude != null && h.longitude != null
-    ? [{ id: h.hotel_id, label: money(h.total_price), coords: [h.longitude, h.latitude] as LngLat }] : []), [picks])
+  // Every hotel gets a pin; those past the first few (behind "Show all") are greyed
+  const hotels = useMemo(() => (picks ?? []).flatMap((h, k) => h.latitude != null && h.longitude != null
+    ? [{ id: h.hotel_id, label: money(h.total_price), coords: [h.longitude, h.latitude] as LngLat, minor: k >= HOTELS_SHOWN }] : []), [picks])
   // Where the hotel search was centered: the place asked for (when it was used) or the city.
   // Its pin stays with the hotels, and stands in for them in the route view.
   const area = trip?.results.hotel_options?.area
@@ -432,7 +433,8 @@ function SessionView({ restore, notice, onEnded }: {
   }
   function onHotelClick(id: string) {
     selectHotel(id)
-    document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    // Next frame: a hotel past the first few joins the list once it's open
+    requestAnimationFrame(() => document.getElementById(`hotel-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
   }
   const agentScene: Scene = {
     phase: !trip ? 'idle' : searching || replaying ? 'searching' : done ? 'results' : 'intake', live: playback.active ? playback.state : undefined,
@@ -451,6 +453,8 @@ function SessionView({ restore, notice, onEnded }: {
   const before = planIndex >= 0 ? messages.slice(0, planIndex + 1) : messages
   const after = planIndex >= 0 ? messages.slice(planIndex + 1) : []
   const chatOpen = !trip || done // the composer shows except while the plan asks or runs
+  // Planning from the chat needs something the traveler said
+  const canPlan = !!chatId && messages.some((m) => m.role === 'user')
   const feed = useRef<HTMLElement>(null), tripTop = useRef<HTMLDivElement>(null)
   const [feedBox, setFeedBox] = useElement<HTMLElement>(), [feedContent, setFeedContent] = useElement<HTMLDivElement>()
   const feedRef = useCallback((el: HTMLElement | null) => { feed.current = el; setFeedBox(el) }, [setFeedBox])
@@ -533,15 +537,17 @@ function SessionView({ restore, notice, onEnded }: {
               aria-label="Show chats" aria-expanded={false} title="Show chats"
               // A rounded square whose corner radius barely changes as it grows into the
               // 24px-radius sidebar, so the shape never turns into a pill mid-morph
-              style={{ borderRadius: 14 }}
-              // Inside the chat panel's top-left corner (the panel is at left 24px, top 96px,
-              // with 12px padding), with the panel's own translucent look
-              className={`fixed top-[6.75rem] left-9 z-30 hidden size-10 place-items-center text-slate-100 backdrop-blur-sm
+              style={{ borderRadius: 12 }}
+              // In the chat panel's top-left corner, centered in the header the collapsed panel
+              // leaves (top 96px to 148px, where its content starts scrolling): 32px with 10px
+              // above and below, so content never scrolls right up against it. The panel's
+              // translucent look.
+              className={`fixed top-[6.625rem] left-[2.125rem] z-30 hidden size-8 place-items-center text-slate-100 backdrop-blur-sm
                 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/40 lg:grid
                 bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65 light:bg-paper/80 light:ring-ink/10 light:hover:bg-paper`}>
               <motion.span aria-hidden className="grid"
                 initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1, transition: { delay: 0.25, duration: 0.2 } }}>
-                <SidebarIcon className="size-5" />
+                <SidebarIcon className="size-[18px]" />
               </motion.span>
             </motion.button>
           ) : (
@@ -626,12 +632,18 @@ function SessionView({ restore, notice, onEnded }: {
             {error && <ErrorNote>{error}</ErrorNote>}
           </motion.main>
         ) : (
-          <motion.main key="panel" ref={feedRef} {...swap}
-            className={`fixed inset-x-3 bottom-3 z-10 max-h-[62dvh] overflow-y-auto rounded-[28px] p-3 backdrop-blur-sm [scrollbar-width:none]
+          // The panel: the conversation scrolls inside it, and the message box sits below that,
+          // at the panel's bottom however short the chat, always in view (nothing scrolls under it)
+          <motion.main key="panel" {...swap}
+            // overflow-hidden: what scrolls is clipped to the panel's rounded corners, not a rectangle
+            className={`fixed inset-x-3 bottom-3 z-10 flex max-h-[62dvh] flex-col overflow-hidden rounded-[28px] p-3 backdrop-blur-sm
               lg:inset-x-auto lg:top-24 lg:bottom-6 lg:max-h-none ${done ? 'lg:w-[524px]' : 'lg:w-[464px]'}
               lg:transition-[left] lg:duration-500 lg:ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none
               ${listCollapsed ? 'lg:left-6 lg:pt-16' : 'lg:left-[19.5rem]'}
               bg-slate-950/45 ring-1 ring-white/5 light:bg-paper/45 light:ring-ink/10`}>
+            {/* Reaches the panel's edges (its padding moved inside), so card outlines and shadows aren't clipped */}
+            {/* Without the message box (the planner asking or running) it runs to the panel's bottom too */}
+            <div ref={feedRef} className={`-mx-3 -mt-3 min-h-0 flex-1 overflow-y-auto px-3 pt-3 [scrollbar-width:none] ${chatOpen ? '' : '-mb-3'}`}>
             <div ref={setFeedContent} className="grid grid-cols-[minmax(0,1fr)] gap-4 pb-3">
               {/* The conversation up to the plan */}
               {!trip && !messages.length && <MessageBubble message={{ id: 'greeting', role: 'assistant', content: GREETING, kind: 'chat', created_at: null }} />}
@@ -685,7 +697,7 @@ function SessionView({ restore, notice, onEnded }: {
                     openHotel={openHotel} onHotelSelect={selectHotel} onHotelDeselect={() => setPinnedHotel(null)}
                     onHotelClose={() => { setPinnedHotel(null); setOpenHotel(null) }}
                     shownFlight={routeFlight?.offer_id} onShowFlight={(id) => { setShownFlight(id); setMapView('route') }}
-                    onAddNights={() => { onEdit('return'); document.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' }) }} /></motion.div>
+                    onAddNights={() => { onEdit('return'); feed.current?.scrollTo({ top: 0, behavior: 'smooth' }) }} /></motion.div>
                 )}
               </AnimatePresence>
               </>}
@@ -694,13 +706,19 @@ function SessionView({ restore, notice, onEnded }: {
               {pendingReply != null && (
                 <MessageBubble pending message={{ id: 'pending', role: 'assistant', content: pendingReply || '…', kind: 'chat', created_at: null }} />
               )}
-              {error && <ErrorNote>{error}</ErrorNote>}
-              {chatOpen && (
-                <Composer onSend={chat} onPlan={planFromChat} busy={loading || pendingReply != null} autoFocus={!trip}
-                  canPlan={!!chatId && messages.some((m) => m.role === 'user')} planLabel={trip ? 'Plan again from this chat' : 'Plan this trip'}
-                  disabledReason={user ? null : 'Log in to chat with the agent'} />
+              {/* What to do next, under the agent's latest message */}
+              {chatOpen && !replaying && pendingReply == null && canPlan && (
+                <Suggestions disabled={loading} items={[{ label: trip ? 'Plan again from this chat' : 'Plan this trip', onClick: planFromChat }]} />
               )}
+              {error && <ErrorNote>{error}</ErrorNote>}
             </div>
+            </div>
+            {chatOpen && (
+              <div className="shrink-0 pt-1">
+                <Composer onSend={chat} busy={loading || pendingReply != null} autoFocus={!trip}
+                  disabledReason={user ? null : 'Log in to chat with the agent'} />
+              </div>
+            )}
           </motion.main>
         )}
       </AnimatePresence>

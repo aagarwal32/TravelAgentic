@@ -30,10 +30,35 @@ export function MessageBubble({ message, pending }: { message: ChatMessage; pend
   )
 }
 
-// The message box with the always-there "Plan this trip" button
-export function Composer({ onSend, onPlan, busy, planLabel, canPlan, disabledReason, autoFocus }: {
-  onSend: (text: string) => void; onPlan: () => void; busy: boolean; planLabel: string; canPlan: boolean
-  disabledReason?: string | null; autoFocus?: boolean
+// Things the traveler can do next, offered as buttons under the agent's latest message, as
+// if the agent asked: "Plan this trip" for now (later, ones the agent suggests itself, like
+// "Search hotels around Austin, TX")
+export type Suggestion = { label: string; onClick: () => void }
+export function Suggestions({ items, disabled }: { items: Suggestion[]; disabled?: boolean }) {
+  if (!items.length) return null
+  return (
+    <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, delay: 0.1 }}
+      role="group" aria-label="Suggested next steps" className="-mt-2 flex flex-wrap gap-2 pl-1">
+      {items.map((s) => (
+        <button key={s.label} type="button" onClick={s.onClick} disabled={disabled}
+          className="flex items-center gap-1.5 rounded-full border border-sky-300/40 bg-sky-300/10 py-1.5 pr-3.5 pl-3 text-sm font-medium text-sky-100
+            transition hover:border-sky-300/70 hover:bg-sky-300/20 hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/30
+            disabled:cursor-not-allowed disabled:opacity-50 light:bg-paper/80 light:hover:bg-paper">
+          <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="currentColor">
+            {/* A sparkle: the agent's suggestion */}
+            <path d="M10 2.5c.4 3.6 1.9 5.1 5.5 5.5-3.6.4-5.1 1.9-5.5 5.5-.4-3.6-1.9-5.1-5.5-5.5 3.6-.4 5.1-1.9 5.5-5.5Z" />
+            <path d="M15.5 12.5c.2 1.7.8 2.3 2.5 2.5-1.7.2-2.3.8-2.5 2.5-.2-1.7-.8-2.3-2.5-2.5 1.7-.2 2.3-.8 2.5-2.5Z" opacity=".7" />
+          </svg>
+          {s.label}
+        </button>
+      ))}
+    </motion.div>
+  )
+}
+
+// The message box. Planning is offered as a suggestion under the agent's message (above).
+export function Composer({ onSend, busy, disabledReason, autoFocus }: {
+  onSend: (text: string) => void; busy: boolean; disabledReason?: string | null; autoFocus?: boolean
 }) {
   const [text, setText] = useState('')
   const off = busy || !!disabledReason
@@ -44,7 +69,7 @@ export function Composer({ onSend, onPlan, busy, planLabel, canPlan, disabledRea
     setText('')
   }
   return (
-    <form onSubmit={send} className="glass grid gap-2 rounded-3xl p-2">
+    <form onSubmit={send} className="glass rounded-3xl p-2">
       <div className="flex items-end gap-2 pl-3">
         <label className="sr-only" htmlFor="chat-input">Message the agent</label>
         <textarea id="chat-input" rows={1} value={text} autoFocus={autoFocus} maxLength={2000} disabled={!!disabledReason}
@@ -56,11 +81,6 @@ export function Composer({ onSend, onPlan, busy, planLabel, canPlan, disabledRea
         <button type="submit" disabled={off || !text.trim()} aria-label="Send"
           className="grid size-9 shrink-0 place-items-center rounded-full bg-white/15 text-white transition hover:bg-white/25 disabled:opacity-40">↑</button>
       </div>
-      <button type="button" onClick={onPlan} disabled={busy || !canPlan}
-        className="rounded-full bg-sky-300 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-200
-          focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/40 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-slate-500">
-        {planLabel}
-      </button>
     </form>
   )
 }

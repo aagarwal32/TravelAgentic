@@ -26,10 +26,9 @@ def ask_optional(state: TripState) -> dict:
     """Pause once with every optional card still open; unanswered cards count as skipped."""
     c = TripConstraints(**state["constraints"])
     skipped = list(state.get("skipped", []))
-    fields = [f for f in OPTIONAL if getattr(c, f) is None and f not in skipped]
-    if (c.hotel_amenities or c.hotel_area) and "hotel_preferences" in fields:
-        # The first trip message may already have answered the hotel question.
-        fields.remove("hotel_preferences")
+    # The hotel card is asked even when the request already said something about hotels:
+    # it starts filled in with that (tags and text), so more can be added or some removed
+    fields = [f for f in OPTIONAL if (getattr(c, f) is None or f == "hotel_preferences") and f not in skipped]
     if c.mode == "drive":
         fields = [f for f in fields if f != "max_connections"]
     # A one-way flight has no return to measure the stay by (a drive's nights are required); without nights the hotel
@@ -39,7 +38,7 @@ def ask_optional(state: TripState) -> dict:
         fields.append("trip_nights")
     if not fields:
         return {"optional_asked": True}
-    cards = [build_card(f, c) for f in fields]
+    cards = [build_card(f, c, area_suggestion=state.get("area_suggestion")) for f in fields]
     reply = interrupt({"type": "optional_cards", "cards": cards})
     answers = reply.get("answers", {}) if isinstance(reply, dict) else {}
     pending = []

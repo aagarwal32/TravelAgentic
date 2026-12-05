@@ -66,7 +66,8 @@ works for testing by hand: its center is looked up first with `get_city_location
 `services/agent/nodes/hotel_search.py` works out the stay dates, rooms and hotel
 budget (below), searches with the trip's `hotel_amenities` and travel mode (around the
 city center, or around the `hotel_area` when there is one; see
-[Searching near a place](#searching-near-a-place)), and picks up to 5 hotels in code:
+[Searching near a place](#searching-near-a-place)), and picks up to 10 hotels in code: the
+roles below (at most 5), then `more` up to `MAX_PICKS` (10):
 
 | Role | How it's chosen |
 |---|---|
@@ -74,15 +75,20 @@ city center, or around the `hotel_area` when there is one; see
 | `better_value` (0-1) | At most 25% pricier than the cheapest pick and at least 1 point better |
 | `upscale` (0-3) | Pricier hotels that beat the cheapest pick, split into price bands with the best of each |
 | `other` (0-2) | Only when the roles above give fewer than 3 (the cheapest is also the best): the next cheapest that cost at least the cheapest pick and, when rated hotels exist, are rated 5+ (`MIN_PICKS`) |
+| `more` (0-9) | After those, cheapest first among themselves: the best of the rest that the same rule allows, up to 10 in all. The results show the first 5 and list these with "Show all"; the map greys their pins |
 
 "Better" compares the guest rating plus 0.5 per soft amenity the hotel lists. A
 rating counts only with 20+ reviews, and stars are ignored because LiteAPI's stars
 often disagree with guests. With 50+ hotels, those rated below 5 are left out
 (`rating_floor_applied`). The tuning constants are at the top of the node.
 
-When there are no picks, the result is `"empty"` with a reason:
-- `over_budget: true` and the cheapest price found, when hotels exist but none fits
-  (or when flights leave no hotel budget, which skips the search)
+When hotels exist but none fits the budget, the result is still `"ok"`, with
+`over_budget: true` and the 3 cheapest quoted (`CHEAPEST_KEPT`) as `over_budget` picks. When
+the flight leaves no hotel budget, the search runs without a price cap for the same 3. The
+summary and the hotel section then lead with a note (`budget_note` in `plan_facts.py`): none
+fits, these are the cheapest, check their exact room prices or raise the budget.
+
+Otherwise, with no picks the result is `"empty"` with a reason:
 - `unmet_hard` when no hotel lists a required amenity, even at the widest radius
 - the LiteAPI error (including the daily limit), which never crashes the graph
 
@@ -178,7 +184,7 @@ so list them in increasing order.
 | `AREA_RADIUS_STEPS_KM` | Total radii around a `hotel_area` (3, 8, 15 km). |
 | `AREA_MAX_KM` | How far a `hotel_area` may be from the destination's center (80 km). |
 | `AREA_DETAILS_TRIES` | Suggestions checked for coordinates per area lookup (2). |
-| `MIN_AFFORDABLE_HOTELS` | Stop pricing when this many unique hotels have a quote within budget (5). Hotels with a trusted rating under 5 don't count (`COUNT_RATING_FLOOR`): the picks leave them out. |
+| `MIN_AFFORDABLE_HOTELS` | Stop pricing when this many unique hotels have a quote within budget (10, for the up to 10 picks). Hotels with a trusted rating under 5 don't count (`COUNT_RATING_FLOOR`): the picks leave them out. |
 | `SEARCH_LIST_LIMIT` | Hotels listed per radius by `search_hotels_with_prices` (1000), still one call. |
 | `HOTEL_LIST_LIMIT` | Default list size for `search_hotels_near` on its own (50). |
 | `PRICE_CANDIDATE_LIMIT` | Hotels sent in a single rates request (50). Check the provider's request cap before increasing it. |

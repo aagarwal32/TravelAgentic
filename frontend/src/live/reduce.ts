@@ -60,7 +60,7 @@ export type Item =
   | { kind: 'scan'; scan: LiveScan }
   | { kind: 'candidate'; candidate: LiveCandidate }
   | { kind: 'airport'; airport: LiveAirport; seen: boolean }
-  | { kind: 'hotel'; hotel: LiveHotel; first: boolean }
+  | { kind: 'hotel'; hotel: LiveHotel; first: boolean; extra: boolean } // extra: past the first 5 (played 4x faster)
 
 const ll = (lat: unknown, lon: unknown): LngLat | null =>
   typeof lat === 'number' && typeof lon === 'number' ? [lon, lat] : null
@@ -95,7 +95,7 @@ export function expand(event: AgentEvent, seen: Set<string> = new Set()): Item[]
   if (event.type === 'hotels' && Array.isArray(event.picks)) {
     return (event.picks as Record<string, unknown>[]).flatMap((p, i) => {
       const coords = ll(p.lat, p.lon)
-      return coords ? [{ kind: 'hotel' as const, first: i === 0, hotel: {
+      return coords ? [{ kind: 'hotel' as const, first: i === 0, extra: i >= MAIN_HOTELS, hotel: {
         hotel_id: String(p.hotel_id), name: (p.name as string | null) ?? null, coords,
         role: String(p.role), total_price: Number(p.total_price) } }] : []
     })
@@ -103,6 +103,8 @@ export function expand(event: AgentEvent, seen: Set<string> = new Set()): Item[]
   return [{ kind: 'event', event }]
 }
 
+// Hotels after these drop in quickly: they're the extras behind "Show all" (HOTELS_SHOWN)
+const MAIN_HOTELS = 5
 const usd = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
 const shortDay = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 export const ROLE_LABEL: Record<Role, string> = { home: 'your airport', alternative: 'cheaper airport', near_miss: 'near miss', hub: 'nearby hub' }
@@ -158,7 +160,7 @@ export function step(s: LiveState, item: Item, key: number): LiveState {
     const focus: Focus = item.first
       ? { key, kind: 'fly', center: h.coords, zoom: 16.8, pitch: 62, bearing: -30, ms: 2600 }
       : { key, kind: 'fit', points: hotels.map((x) => x.coords), maxZoom: Math.max(13.5, 16.6 - 0.8 * hotels.length),
-          pitch: 58, bearing: -30, ms: 2200 }
+          pitch: 58, bearing: -30, ms: item.extra ? 550 : 2200 }
     return { ...s, hotels, status: `${h.name ?? 'A hotel'}: ${usd(h.total_price)} for the stay`, focus }
   }
   const e = item.event
@@ -229,7 +231,8 @@ export function dwell(item: Item): number {
     case 'scan': return 2400
     case 'candidate': return item.candidate.verdict === 'skipped' ? 1500 : 2400
     case 'airport': return item.seen ? 0 : 1400
-    case 'hotel': return item.first ? 3200 : 2000
+    // The first 5 hotels at reading pace, the rest (behind "Show all") 4x faster
+    case 'hotel': return item.first ? 3200 : item.extra ? 500 : 2000
   }
   const e = item.event
   switch (e.type) {

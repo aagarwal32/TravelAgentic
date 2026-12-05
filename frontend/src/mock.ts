@@ -24,7 +24,9 @@ const QUESTIONS: Record<string, Omit<Card, 'field'>> = {
   max_connections: { text: "Most layovers you're okay with?", input: 'choice', options: [
     { value: 0, label: 'Nonstop only' }, { value: 1, label: 'Up to 1 stop' }, { value: 2, label: 'Up to 2 stops' }] },
   activities: { text: "Any activities you're interested in?", input: 'text' },
-  hotel_preferences: { text: 'Anything you want in a hotel?', input: 'text' },
+  // Like clarify.hotel_card_extras: common amenities and an AI place to stay near (here, a fixed one)
+  hotel_preferences: { text: 'Anything you want in a hotel?', input: 'text',
+    tags: ['Breakfast', 'Pool', 'Parking', 'WiFi', 'Gym', 'Near South Beach'], prefill: { tags: [], text: '' } },
 }
 
 // `history`: the trip before each answer, and which question it was asking then (for Back)

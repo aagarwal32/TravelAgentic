@@ -91,7 +91,8 @@ export function ChatList({ chats, activeId, signedIn, onOpen, onNew, onDelete, o
             </button>
           ))}
         </div>
-        <ol className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 [scrollbar-width:thin]">
+        {/* A small gap, so a hovered row never touches the selected one */}
+        <ol className="-mx-1 grid min-h-0 flex-1 auto-rows-max gap-1 overflow-y-auto px-1 [scrollbar-width:thin]">
           {shown.map((c) => {
             const status = STATUS[c.status]
             if (confirming === c.id) {

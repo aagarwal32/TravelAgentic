@@ -103,8 +103,39 @@ def merge_answers(current: TripConstraints, answers: dict) -> TripConstraints:
             for field in to_drop:
                 answers.pop(field)
 
-def build_card(field: str, c: TripConstraints, place_choices: dict | None = None) -> dict:
+# The hotel card's tags. Clicking one adds it to the answer; the AI reads the answer back
+# into hotel_amenities (these words map onto its tag list), hotel_area and hotel_preferences.
+HOTEL_TAG_LABELS = {"wifi": "WiFi", "breakfast": "Breakfast", "parking": "Parking", "pool": "Pool", "gym": "Gym",
+                    "ev charging": "EV charging", "24-hour front desk": "24-hour front desk"}
+COMMON_HOTEL_TAGS = ["breakfast", "pool", "parking", "wifi", "gym"]
+
+
+def hotel_tag(tag: str) -> str:
+    return HOTEL_TAG_LABELS.get(tag, tag[:1].upper() + tag[1:])
+
+
+def near_tag(place: str) -> str:
+    """ "Walt Disney World Resort, Orlando, FL" -> "Near Walt Disney World Resort" """
+    return f"Near {place.split(',')[0].strip()}"
+
+
+def hotel_card_extras(c: TripConstraints, area_suggestion: str | None) -> dict:
+    """What the hotel card starts with (the request's hotel wishes, as tags and text, so they
+    can be changed) and the tags it offers: common amenities and the AI's place to stay near."""
+    chosen = [hotel_tag(tag) for tag in c.hotel_amenities or []]
+    if c.hotel_area:
+        chosen.append(near_tag(c.hotel_area))
+    offered = [hotel_tag(tag) for tag in COMMON_HOTEL_TAGS if tag not in (c.hotel_amenities or [])]
+    if area_suggestion and not c.hotel_area:
+        offered.append(near_tag(area_suggestion))
+    return {"tags": offered, "prefill": {"tags": chosen, "text": c.hotel_preferences or ""}}
+
+
+def build_card(field: str, c: TripConstraints, place_choices: dict | None = None,
+               area_suggestion: str | None = None) -> dict:
     card = {"field": field, **QUESTIONS[field]}
+    if field == "hotel_preferences":
+        card.update(hotel_card_extras(c, area_suggestion))
 
     if field in ("origin_place", "destination_place"):
         # Built from what extract saved: no database lookup before interrupt()

@@ -24,7 +24,8 @@ from services.agent.llm import generate
 from services.agent.nodes.extract import parse_json_object
 from services.agent.prompts import HOTEL_PREFERENCES_PROMPT
 from services.flight_service import recommended_offer as pick_offer
-from services.hotel_service import AMENITY_FACILITIES, facility_names, find_area, search_hotels_with_prices
+from services.hotel_service import (AMENITY_FACILITIES, CHEAPEST_KEPT, facility_names, find_area,
+                                    search_hotels_with_prices)
 from services.liteapi_client import LiteAPIError
 
 # Room planning default: change this if the itinerary should share rooms differently.
@@ -46,6 +47,9 @@ UPSCALE_PICKS = 3
 # When nothing beats the cheapest pick (it's also the best), still show this many hotels
 # in all, filling with the next cheapest as "other": one option isn't a choice
 MIN_PICKS = 3
+# After those picks (at most 5), more hotels up to this many in all: the next best of the
+# rest, shown behind "Show all" in the results and greyed on the map
+MAX_PICKS = 10
 
 # Preference step tuning (see rate_preferences).
 # Rating points a hotel gains when the AI says it fits hotel_preferences.
@@ -233,7 +237,8 @@ def rate_preferences(model: str, preferences: str, hotels: list[dict],
 
 
 def pick_hotels(hotels: list[dict]) -> tuple[list[HotelPick], bool]:
-    """(up to 5 picks, cheapest first; whether the rating floor removed hotels).
+    """(up to MAX_PICKS picks; whether the rating floor removed hotels). The picks below
+    (at most 5) come first, cheapest first; then "more", cheapest first.
 
     hotels are already within the hotel budget and meet the hard amenities.
     - cheapest: the cheapest hotel rated RATING_FLOOR+, or the cheapest at all if none is.
@@ -244,6 +249,8 @@ def pick_hotels(hotels: list[dict]) -> tuple[list[HotelPick], bool]:
     - other: when those give fewer than MIN_PICKS, the next cheapest of the rest that
       cost at least the cheapest pick and, when rated hotels exist, are rated
       RATING_FLOOR+ (they fit the budget but aren't better than the cheapest pick).
+    - more: up to MAX_PICKS in all, the best of the rest (_quality, cheaper on a tie) that
+      the same rule allows, for "Show all".
     """
     pool = sorted(hotels, key=lambda hotel: hotel["total_price"])
     floor_applied = False
@@ -275,16 +282,21 @@ def pick_hotels(hotels: list[dict]) -> tuple[list[HotelPick], bool]:
         best = max(members, key=lambda hotel: (_quality(hotel), -hotel["total_price"]))
         picks.append(_pick(best, "upscale"))
     chosen = {pick["hotel_id"] for pick in picks}
-    for hotel in rest:   # already cheapest first
+    # Never one the cheapest rule passed over: cheaper than it, or under the rating floor
+    # (a trusted rating) when rated hotels exist
+    allowed = [hotel for hotel in rest if not (hotel["total_price"] < cheapest["total_price"]
+                                               or (rated and (_rating(hotel) or 0) < RATING_FLOOR))]
+    for hotel in allowed:   # already cheapest first
         if len(picks) >= MIN_PICKS:
             break
-        # Never one the cheapest rule passed over: cheaper than it, or under the rating floor
-        # (a trusted rating) when rated hotels exist
-        skipped = hotel["total_price"] < cheapest["total_price"] or (rated and (_rating(hotel) or 0) < RATING_FLOOR)
-        if hotel["hotel_id"] not in chosen and not skipped:
+        if hotel["hotel_id"] not in chosen:
             picks.append(_pick(hotel, "other"))
             chosen.add(hotel["hotel_id"])
-    return sorted(picks, key=lambda pick: pick["total_price"]), floor_applied
+    top = sorted(picks, key=lambda pick: pick["total_price"])
+    others = sorted((hotel for hotel in allowed if hotel["hotel_id"] not in chosen),
+                    key=lambda hotel: (-_quality(hotel), hotel["total_price"]))
+    more = sorted((_pick(hotel, "more") for hotel in others[:MAX_PICKS - len(top)]), key=lambda pick: pick["total_price"])
+    return top + more, floor_applied
 
 
 FALLBACK_SAY = {
@@ -334,14 +346,14 @@ def hotel_search(state: TripState) -> dict:
         "picks": [], "unknown_amenities": [tag for tag in requested if tag not in amenities],
         "unmet_hard": [], "rating_floor_applied": False, "preferences_used": False,
     }
-    if result["hotel_budget"] <= 0:
-        result.update(over_budget=True, reason="no budget left for hotels after the recommended flight")
-        return {"hotel_options": result}
+    # With nothing left for hotels after the flight, search anyway (without a price cap) to
+    # show the cheapest ones, marked over budget
+    no_budget = result["hotel_budget"] <= 0
     area, spot = _locate_area(c) if c.hotel_area else (None, None)
     if area is not None:
         result["area"] = area
     search_args = (checkin, checkout, travelers, result["rooms"])
-    search_options = {"max_total": result["hotel_budget"], "mode": c.mode, "amenities": amenities}
+    search_options = {"max_total": None if no_budget else result["hotel_budget"], "mode": c.mode, "amenities": amenities}
     place = c.destination_place
     city = f"{place.city}, {place.state}"
     try:
@@ -371,7 +383,7 @@ def hotel_search(state: TripState) -> dict:
     if quoted:
         result["sandbox"] = quoted[0].get("sandbox", False)
         result["fetched_at"] = quoted[0].get("fetched_at", result["fetched_at"])
-    hotels = found["hotels"]
+    hotels = [] if no_budget else found["hotels"]
     model = state.get("model")
     if c.hotel_preferences and hotels and model:
         try:
@@ -395,9 +407,18 @@ def hotel_search(state: TripState) -> dict:
     elif found["unmet_hard"]:
         result.update(unmet_hard=found["unmet_hard"],
                       reason=f"no hotel lists {', '.join(found['unmet_hard'])} within {found['radius_km']:g} km")
-    elif found["cheapest"]:
-        result.update(over_budget=True, reason=(f"no hotel fits the ${result['hotel_budget']:,.2f} hotel budget; "
-                                                f"the cheapest found is ${found['cheapest']['total_price']:,.2f}"))
+    elif (no_budget and found["hotels"]) or found.get("cheapest_few") or found["cheapest"]:
+        # Nothing fits: show the cheapest few anyway, marked over budget (the summary says so)
+        cheapest = sorted(found["hotels"], key=lambda hotel: hotel["total_price"])[:CHEAPEST_KEPT] if no_budget \
+            else found.get("cheapest_few") or [found["cheapest"]]
+        result.update(status="ok", over_budget=True, picks=[_pick(hotel, "over_budget") for hotel in cheapest])
+        del result["reason"]
+        emit("say", text=f"No hotel fits the budget, so showing the {len(cheapest)} cheapest, "
+                         f"from {money(cheapest[0]['total_price'])}.")
+        emit("hotels", sandbox=result.get("sandbox", False), picks=[
+            {"hotel_id": pick["hotel_id"], "name": pick.get("name"), "lat": pick.get("latitude"),
+             "lon": pick.get("longitude"), "role": pick["role"], "total_price": pick["total_price"]}
+            for pick in result["picks"]])
     else:
         result["reason"] = f"no hotels with prices found within {found['radius_km'] or 0:g} km"
     return {"hotel_options": result}

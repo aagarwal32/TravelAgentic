@@ -35,6 +35,14 @@ first request ─► extract ─┬─ required detail missing → clarify      
   detail. The cards are defined in `QUESTIONS`; there is no AI here.
 - **`ask_optional`** (`graph.py`) shows the optional cards once (layovers, activities,
   hotel). Cards the user leaves blank count as skipped.
+  - The hotel card is always shown. It starts with what the request said (amenity tags,
+    "Near <place>" for `hotel_area`, and the `hotel_preferences` text) and offers tags to add:
+    5 common amenities (`COMMON_HOTEL_TAGS` in `clarify.py`) and one place the AI suggests
+    staying near ("Near Disney World"; `suggest_area` in `nodes/area_hint.py`, one low-effort
+    call made by `extract` just before the optional cards, saved as `area_suggestion`).
+  - Left as it was, nothing is sent and the request's wishes are kept. Changed, its answer
+    (tags and text as one line) replaces `hotel_amenities`, `hotel_area` and
+    `hotel_preferences`, so a removed tag is gone.
 
 | Card | Input |
 |---|---|
@@ -67,7 +75,7 @@ Intake accepts only the tags in `AMENITY_TAGS`, lowercases them and removes
 duplicates. If no valid tags remain, `hotel_amenities` is `null`. Other wishes,
 including features without a matching tag, stay in `hotel_preferences`.
 There is no separate amenities card, and an amenities-only answer completes the
-hotel card. Tags describe general features: for example, the `parking` tag
+hotel card (which is asked even when the request already gave amenities; see above). Tags describe general features: for example, the `parking` tag
 does not guarantee that parking is free. The hotel search filters and ranks on
 the tags, and one AI call rates hotels against `hotel_preferences`; see
 [hotels.md](hotels.md#hotel-preferences-one-ai-call).

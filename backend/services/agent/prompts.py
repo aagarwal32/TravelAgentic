@@ -138,6 +138,10 @@ Return ONLY a JSON object with the fields the answers state (a "patch").
   Map "free parking" to "parking", "wi-fi" to "wifi", and "can I bring my dog"
   to "pet friendly". Only include features the user wants: "no pool needed"
   does not request a pool.
+- When answering the hotel question ("Anything you want in a hotel?"), the answer is the
+  traveler's complete hotel wishes and replaces earlier ones: return every amenity tag it
+  asks for, the place to stay near when it names one ("Near Disney World" -> hotel_area),
+  and any other wishes as hotel_preferences. Leave out what it doesn't mention.
 - hotel_preferences: other hotel wishes as short text in the user's words,
   including price, location, cleanliness, and features outside the tag list.
   One answer can fill both fields. If the user only asks for supported amenities,
@@ -458,8 +462,8 @@ Rules:
 - Write money as "$1,000.00". A one-way trip has no return: the stay's checkout is only
   when the hotel stay ends.
 - You can't change the plan yourself. For a change ("make it 4 nights", "only nonstop"),
-  say what would change and that pressing "Plan again from this chat" (under the message
-  box) re-plans with it, using what you agreed here. Never say you'll set it up. Re-planning
+  say what would change and that pressing "Plan again from this chat" (the button under
+  your reply) re-plans with it, using what you agreed here. Never say you'll set it up. Re-planning
   can change only: where from and where to (a city), fly or drive, one way or round trip,
   dates or a date window, nights, travelers, budget, the most stops, activities, hotel
   amenities and wishes, and ONE named place to stay near (a landmark, campus, venue, park
@@ -508,3 +512,18 @@ pick (name and total for the stay) or that none fit, and what's left of the budg
 useful note if the facts have one (a large airline missing from the results, a limited fare
 history, sandbox hotel prices being test prices). Say what the hotels are near only when
 it's a named place, not the city center. End by inviting questions about the plan."""
+
+
+# One AI call before the hotel card: a place this trip would want to stay near, offered as a
+# tag ("Near Disney World") the traveler can add. A suggestion only: the hotel search looks
+# up whatever the traveler keeps.
+AREA_SUGGESTION_PROMPT = """You suggest where a traveler might like to stay in a US city.
+The input is JSON: the destination city, and the trip's activities and hotel wishes if any.
+
+Name ONE well-known place in or near the city that visitors on this trip would most likely
+want their hotel near: a landmark, attraction, campus, venue or neighborhood ("Disney World",
+"Times Square", "the French Quarter", "South Beach"). Use the activities when they point to
+one. Keep the name short, as people say it. If nothing stands out, or the city is small,
+answer null.
+
+Reply with only JSON: {"name": "<short name>"} or {"name": null}."""

@@ -103,6 +103,20 @@ class ChatRouteTests(unittest.TestCase):
             lines(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "Is that nonstop?"}))
         self.assertIn('"total_usd":248.3', self.replies[-1][0])
 
+    def test_the_summary_leads_with_the_budget_note_in_code_not_the_ai(self):
+        seen = []
+        facts = {"hotels": [], "budget_note": "No hotel fits the $600.00 budget; these are the 3 cheapest found."}
+
+        def summary(model, prompt, text):
+            seen.append(text)
+            return "Here's your plan."
+        chat_id, _ = self.start()
+        with patch.object(trips, "plan_facts", lambda values: facts), patch.object(trips, "generate", summary):
+            self.client.post(f"/api/chats/{chat_id}/plan")
+            trip = self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"value": "fly"}}).json()
+        self.assertEqual(trip["message"], "No hotel fits the $600.00 budget; these are the 3 cheapest found. Here's your plan.")
+        self.assertNotIn("budget_note", seen[0])
+
     def test_the_summary_leads_with_a_missed_area_in_code_not_the_ai(self):
         seen = []
         facts = {"hotels": [], "area_note": "You asked to stay near Walt Disney World Resort, but it's too far."}
@@ -279,6 +293,24 @@ class PlanFactsTests(unittest.TestCase):
         self.assertTrue(any("Delta" in note for note in facts["notes"]))
         self.assertTrue(any("sandbox" in note for note in facts["notes"]))
         self.assertIsNone(plan_facts({"constraints": {}}))   # nothing planned yet
+
+    def over_budget(self, hotel_budget, flight=True):
+        picks = [{"role": "over_budget", "name": n, "total_price": t, "per_night": t / 4, "rating": 7.0, "distance_km": 2.0}
+                 for n, t in (("Budget Inn", 820.0), ("Motel Six", 860.0), ("Value Stay", 910.0))]
+        values = {**self.VALUES, "hotel_options": {**self.VALUES["hotel_options"], "over_budget": True,
+                                                   "hotel_budget": hotel_budget, "picks": picks}}
+        if not flight:
+            values = {k: v for k, v in values.items() if k != "flight_offers"}
+        return plan_facts(values)
+
+    def test_over_budget_hotels_come_with_a_note_that_leads_the_summary(self):
+        note = self.over_budget(600.0)["budget_note"]
+        self.assertEqual(note, "No hotel fits the $600.00 left for hotels after the flight; these are the 3 cheapest found, "
+                               "from $820.00. Check their exact room prices, or raise the budget and plan again.")
+        self.assertTrue(self.over_budget(600.0, flight=False)["budget_note"].startswith("No hotel fits the $600.00 budget;"))
+        self.assertTrue(self.over_budget(0.0)["budget_note"].startswith("The flight uses the whole budget"))
+        self.assertNotIn("budget_note", plan_facts(self.VALUES))   # hotels that fit: no note
+        self.assertTrue(fallback_summary(self.over_budget(600.0)).startswith("No hotel fits"))
 
     def with_area(self, status, name="Walt Disney World Resort"):
         hotels = {**self.VALUES["hotel_options"], "area": {

@@ -23,7 +23,9 @@ trips are typed out letter by letter (green fading to grey, one line each;
 
 - Type a trip and press **Plan trip** to plan it straight away, or press **Chat with the
   agent first** to talk it over (`chats.ts`, `POST /api/chats`).
-- **Plan this trip** under the message box plans from the conversation: the agent fills
+- **Plan this trip** (or **Plan again from this chat**) is offered as a suggestion under the
+  agent's latest message (`Suggestions` in `Conversation.tsx`), not under the message box. It
+  plans from the conversation: the agent fills
   in what it learned and asks only what's still missing (or searches at once).
 - The chat shows the conversation, then the plan (questions, the live map, the results)
   where it was started, then the agent's short summary; you can keep chatting about the
@@ -49,6 +51,9 @@ trips are typed out letter by letter (green fading to grey, one line each;
   the hotels. In the route view, or whenever the map is well zoomed out from the hotels (by
   hand or by any camera move: 1.5 zoom levels past their close-up), it stands in for them, as
   "Orlando · 4 offers"; clicking it flies back to the hotels.
+- The message box is always at the bottom of the chat panel: the conversation (and the plan)
+  scrolls above it, so it stays in view however far up you scroll, and sits at the bottom
+  even when the chat is short. It's hidden only while the planner asks or runs.
 - The chat sits in its own padded, translucent container; by day the query box's
   headline and text are dark, over a light haze, so they read against the light map.
 

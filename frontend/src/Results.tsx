@@ -13,7 +13,11 @@ const TAG: Record<string, string> = {
   cheapest: 'Cheapest', fastest: 'Fastest', best_balance: 'Best balance',
   alternative_airport: 'Other airport', home_airport: 'Your airport',
 }
-const ROLE: Record<HotelPick['role'], string> = { cheapest: 'Best price', better_value: 'Best value', upscale: 'Treat yourself', other: 'Another option' }
+const ROLE: Record<HotelPick['role'], string> = { cheapest: 'Best price', better_value: 'Best value', upscale: 'Treat yourself',
+  other: 'Another option', more: 'Another option', over_budget: 'Over budget' }
+// Hotels shown before "Show all" (the backend sends up to 10: its picks first, then more).
+// The map greys the pins of the rest (App.tsx).
+export const HOTELS_SHOWN = 5
 
 const rise = (i: number) => ({
   initial: { opacity: 0, y: 24 }, animate: { opacity: 1, y: 0 },
@@ -49,6 +53,9 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
   const ordered = recommended ? [recommended, ...shortlist.filter((o) => o !== recommended)] : []
   const [allFlights, setAllFlights] = useState(false)
   const flights = allFlights ? ordered : ordered.slice(0, FLIGHTS_SHOWN)
+  const [allHotels, setAllHotels] = useState(false)
+  // A hotel opened from the map stays in the list even when it's past the first few
+  const shownHotels = allHotels ? picks : picks.filter((h, k) => k < HOTELS_SHOWN || h.hotel_id === openHotel)
   let i = 0
 
   return (
@@ -87,7 +94,7 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
         <motion.section {...rise(i++)} aria-label="Hotels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <SectionTitle aside={hotels.sandbox ? 'Sandbox prices' : undefined}>Where to stay</SectionTitle>
           <HotelNotices hotels={hotels} />
-          {picks.length ? picks.map((h) => (
+          {picks.length ? shownHotels.map((h) => (
             <HotelCard key={h.hotel_id} hotel={h} href={bookingUrl(h, where, hotels, travelers)}
               active={activeHotel === h.hotel_id} open={openHotel === h.hotel_id} selected={selectedHotel === h.hotel_id}
               onHover={onHotelHover} onOpen={() => onHotelSelect?.(h.hotel_id)} onDeselect={() => onHotelDeselect?.()}
@@ -104,6 +111,12 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
                 </button>
               </div>
             ) : <Empty>{hotels.reason ?? 'No hotels fit this budget.'}</Empty>}
+          {picks.length > HOTELS_SHOWN && (
+            <button type="button" onClick={() => setAllHotels((all) => !all)}
+              className="justify-self-start rounded-full px-4 py-2 text-sm text-sky-200 transition hover:bg-white/10 hover:text-white">
+              {allHotels ? 'Show fewer hotels' : `Show all ${picks.length} hotels`}
+            </button>
+          )}
         </motion.section>
       )}
     </div>
@@ -285,7 +298,12 @@ function HotelNotices({ hotels }: { hotels: HotelOptions }) {
   const area = hotels.area
   const picks = hotels.picks ?? []
   const fits = picks.filter((p) => p.preference_fit).length
+  const left = hotels.hotel_budget ?? 0
   return <>
+    {hotels.over_budget && picks.length > 0 && (
+      <Notice>{left > 0 ? `No hotel fits the ${money(left)} left for hotels` : 'Nothing is left in the budget for hotels'}, so
+        these are the cheapest found. Check their exact room prices, or raise your budget and plan again.</Notice>
+    )}
     {area && <Notice tone={area.status === 'used' ? 'slate' : 'amber'}>{AREA[area.status]?.(area.name ?? area.query)}</Notice>}
     {hotels.preferences_used && picks.length > 0 && (
       <Notice tone="slate">{fits ? `${fits} of these fit your hotel wishes (noted on each).` : 'None of these clearly fit your hotel wishes.'}</Notice>
