@@ -69,6 +69,8 @@ function SessionView({ restore, notice, onEnded }: {
   const [page, go] = usePage()
   const [mapTheme, setMapTheme, mapPreset] = useMapTheme() // day/night by US time, or the Account choice
   const day = mapPreset === 'day'
+  // The whole UI follows the map: light by day (index.css mirrors the colors), dark at night
+  useLayoutEffect(() => { document.documentElement.dataset.theme = day ? 'light' : 'dark' }, [day])
   const onAgent = page === 'agent' || (page === 'login' && !!user)
   const [request, setRequest] = useState('')
   // The example trip on screen in the empty query box; Tab fills it in
@@ -514,7 +516,7 @@ function SessionView({ restore, notice, onEnded }: {
       {/* Hero: fade the globe behind the headline and prompt. By day a white haze, so the
           headline can be dark text over the light map. */}
       <div aria-hidden className={`pointer-events-none fixed inset-x-0 bottom-0 bg-gradient-to-t transition-opacity duration-700
-        ${day ? 'h-[55vh] from-white/80 via-white/40 to-transparent' : 'h-[70vh] from-[#03040c] via-[#03040c]/85 to-transparent'}
+        ${day ? 'h-[55vh] from-paper/80 via-paper/40 to-transparent' : 'h-[70vh] from-[#03040c] via-[#03040c]/85 to-transparent'}
         ${tripShown ? 'opacity-0' : 'opacity-100'}`} />
 
       <Nav page={page} go={go} user={user} />
@@ -536,7 +538,7 @@ function SessionView({ restore, notice, onEnded }: {
               // with 12px padding), with the panel's own translucent look
               className={`fixed top-[6.75rem] left-9 z-30 hidden size-10 place-items-center text-slate-100 backdrop-blur-sm
                 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/40 lg:grid
-                ${day ? 'bg-slate-900/45 ring-1 ring-white/15 hover:bg-slate-900/60' : 'bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65'}`}>
+                bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65 light:bg-paper/80 light:ring-ink/10 light:hover:bg-paper`}>
               <motion.span aria-hidden className="grid"
                 initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1, transition: { delay: 0.25, duration: 0.2 } }}>
                 <SidebarIcon className="size-5" />
@@ -560,7 +562,7 @@ function SessionView({ restore, notice, onEnded }: {
         {/* The finished plan's map view: the route, or the hotels close up. At the chat
             panel's height, in the map's top-right corner. */}
         {done && hotels.length > 0 && routeStart && routeEnd && (
-          <MapViewButton view={mapView} day={day}
+          <MapViewButton view={mapView}
             onToggle={() => { setPinnedHotel(null); setMapView(mapView === 'hotels' ? 'route' : 'hotels') }} />
         )}
         <button type="button" onClick={() => setListOpen(true)}
@@ -583,13 +585,13 @@ function SessionView({ restore, notice, onEnded }: {
           <Explore key="explore" />
         ) : !conversation ? (
           <motion.main key="hero" {...swap} className="relative z-10 flex min-h-dvh flex-col items-center justify-end px-4 pb-[12vh] text-center">
-            {/* Text right on the map: dark by day, light at night */}
-            <p className={`mb-3 text-[11px] font-semibold tracking-[0.35em] uppercase ${day ? 'text-sky-800' : 'text-sky-200/80'}`}>Your AI travel agent</p>
-            <h1 className={`text-5xl font-semibold leading-[1.02] tracking-tight sm:text-7xl ${day
-              ? 'text-slate-900 drop-shadow-[0_2px_16px_rgba(255,255,255,0.7)]' : 'text-white drop-shadow-[0_4px_30px_rgba(0,0,0,0.6)]'}`}>
-              Where to <span className={day ? 'text-emerald-700' : 'text-emerald-300'}>next?</span>
+            {/* Text right on the map: light at night, dark by day (over a white haze) */}
+            <p className="mb-3 text-[11px] font-semibold tracking-[0.35em] text-sky-200/80 uppercase light:text-sky-200">Your AI travel agent</p>
+            <h1 className="text-5xl font-semibold leading-[1.02] tracking-tight text-white drop-shadow-[0_4px_30px_rgba(0,0,0,0.6)] sm:text-7xl
+              light:drop-shadow-[0_2px_16px_rgba(255,255,255,0.7)]">
+              Where to <span className="text-emerald-300">next?</span>
             </h1>
-            <p className={`mt-4 max-w-md ${day ? 'font-medium text-slate-700' : 'text-slate-300'}`}>Describe a trip in your own words. I'll find flights, fares and hotels that fit your budget.</p>
+            <p className="mt-4 max-w-md text-slate-300 light:font-medium">Describe a trip in your own words. I'll find flights, fares and hotels that fit your budget.</p>
             {/* One line of text is as tall as the button (48px), so they line up; longer text grows
                 upward and the button stays at the bottom */}
             <form onSubmit={submit} className="glass mt-8 flex w-full max-w-2xl items-end gap-2 rounded-[32px] p-2 pl-5">
@@ -617,8 +619,8 @@ function SessionView({ restore, notice, onEnded }: {
             </form>
             <button type="button" onClick={() => { if (!user) { setAuthNotice('Log in to chat with the agent.'); go('login') } else setChatMode(true) }}
               className={`mt-4 rounded-full border px-5 py-2 text-sm backdrop-blur transition focus-visible:outline-none focus-visible:ring-4
-                focus-visible:ring-emerald-300/30 ${day ? 'border-slate-900/15 bg-white/70 font-medium text-slate-800 hover:border-emerald-600/50 hover:text-slate-950'
-                : 'border-white/15 bg-white/5 text-slate-200 hover:border-emerald-300/50 hover:text-white'}`}>
+                focus-visible:ring-emerald-300/30 border-white/15 bg-white/5 text-slate-200 hover:border-emerald-300/50 hover:text-white
+                light:bg-paper/75 light:font-medium`}>
               Chat with the agent first
             </button>
             {error && <ErrorNote>{error}</ErrorNote>}
@@ -629,7 +631,7 @@ function SessionView({ restore, notice, onEnded }: {
               lg:inset-x-auto lg:top-24 lg:bottom-6 lg:max-h-none ${done ? 'lg:w-[524px]' : 'lg:w-[464px]'}
               lg:transition-[left] lg:duration-500 lg:ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none
               ${listCollapsed ? 'lg:left-6 lg:pt-16' : 'lg:left-[19.5rem]'}
-              ${day ? 'bg-slate-900/45 ring-1 ring-white/10' : 'bg-slate-950/45 ring-1 ring-white/5'}`}>
+              bg-slate-950/45 ring-1 ring-white/5 light:bg-paper/45 light:ring-ink/10`}>
             <div ref={setFeedContent} className="grid grid-cols-[minmax(0,1fr)] gap-4 pb-3">
               {/* The conversation up to the plan */}
               {!trip && !messages.length && <MessageBubble message={{ id: 'greeting', role: 'assistant', content: GREETING, kind: 'chat', created_at: null }} />}
@@ -743,13 +745,13 @@ function ErrorNote({ children }: { children: ReactNode }) {
 
 // Round map button: on the hotels it offers the route (a route icon); on the route it offers
 // the hotels again (a pin icon)
-function MapViewButton({ view, day, onToggle }: { view: 'hotels' | 'route'; day: boolean; onToggle: () => void }) {
+function MapViewButton({ view, onToggle }: { view: 'hotels' | 'route'; onToggle: () => void }) {
   const label = view === 'hotels' ? 'Show the route' : 'Show the hotels'
   return (
     <button type="button" onClick={onToggle} aria-label={label} title={label}
       className={`fixed top-24 right-4 z-20 grid size-11 place-items-center rounded-full text-slate-100 backdrop-blur-sm transition-colors
         hover:text-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300/40 lg:right-6
-        ${day ? 'bg-slate-900/45 ring-1 ring-white/15 hover:bg-slate-900/60' : 'bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65'}`}>
+        bg-slate-950/45 ring-1 ring-white/10 hover:bg-slate-950/65 light:bg-paper/80 light:ring-ink/10 light:hover:bg-paper`}>
       <AnimatePresence mode="wait" initial={false}>
         <motion.svg key={view} aria-hidden viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8"
           strokeLinecap="round" strokeLinejoin="round"

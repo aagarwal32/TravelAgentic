@@ -9,8 +9,8 @@ type Props = {
   compact?: boolean
 }
 
-const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-white placeholder:text-slate-400 '
-  + 'outline-none transition focus:border-sky-300/60 focus:bg-white/10 focus:ring-4 focus:ring-sky-400/15 [color-scheme:dark]'
+const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-white placeholder:text-slate-400 light:border-white/15 light:bg-paper light:focus:bg-paper '
+  + 'outline-none transition focus:border-sky-300/60 focus:bg-white/10 focus:ring-4 focus:ring-sky-400/15 [color-scheme:dark] light:[color-scheme:light]'
 
 // One agent card. Reports {value} for pickers and {text} for typed answers, the only
 // two shapes the backend accepts (clarify.to_pending); null means "not answered".

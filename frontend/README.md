@@ -46,16 +46,34 @@ trips are typed out letter by letter (green fading to grey, one line each;
   the results doesn't move it. The round button at the map's top right switches to the whole
   route (route icon) and back to the hotels (pin icon); "Show on map" on a flight shows the route.
 - The pin where the hotel search was centered (the place asked for, ★, or the city) stays with
-  the hotels. In the route view it stands in for them, as "Orlando · 4 offers"; clicking it
-  goes back to the hotels.
+  the hotels. In the route view, or whenever the map is well zoomed out from the hotels (by
+  hand or by any camera move: 1.5 zoom levels past their close-up), it stands in for them, as
+  "Orlando · 4 offers"; clicking it flies back to the hotels.
 - The chat sits in its own padded, translucent container; by day the query box's
   headline and text are dark, over a light haze, so they read against the light map.
+
+## Light and dark
+
+The app follows the map: light by day, dark at night (US Central time), or whatever
+**Appearance** in Account says (Auto, Light, Dark; `map/theme.ts`). `App.tsx` sets
+`data-theme` on `<html>`, and `index.css` does the rest:
+
+- Components are written for the dark look. In light mode every Tailwind color scale is
+  mirrored (950↔50, 900↔100, … 600↔400, and `white` becomes near-black), so `text-white`
+  is dark text, `bg-slate-950/45` near-white glass, and `text-amber-200` a readable amber-800.
+  `glass` turns to white frosted glass.
+- `light:` styles apply only in light mode, for what the mirror doesn't cover. Inside them,
+  use `paper` for a true white and `ink` for near-black (neither flips), or a hex color.
+- The map's lines and pins have day colors in `map/TripMap.tsx` (`LINES`, `PIN`, `LABEL`):
+  a darker blue route, a red destination pin, and white hotel price pills with dark text (the
+  selected one dark). `amber-300` isn't mirrored, so fills and outlines stay golden; amber
+  text on hotel cards becomes a blue link or grey by day.
 
 ## Sign in
 
 The floating navigation bar (`Nav.tsx`) has the pages: **Agent** (`/`, the planner),
 **Explore** (`/explore`, a placeholder for now), and on the right **Login** (`/login`) or,
-once signed in, **Account** (`/account`: your details and saved-trip count, and Sign out;
+once signed in, **Account** (`/account`: your details and saved-trip count, Appearance, and Sign out;
 clicking Account again goes back to the page you were on).
 Pages live in `pages.tsx`; `router.ts` keeps them in step with the URL and the back button.
 

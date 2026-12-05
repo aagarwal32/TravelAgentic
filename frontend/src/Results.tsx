@@ -319,7 +319,7 @@ function FlightCard({ offer, travelers, drive, from, to, recommended, shown, onS
     : offer.tags.includes('cheapest') ? 'bg-emerald-400/10 ring-1 ring-inset ring-emerald-300/40' : ''
   return (
     <div onClick={onShow} className={`${card} relative cursor-pointer hover:-translate-y-0.5 ${expired ? 'opacity-50' : ''}
-      ${shown ? 'outline-2 outline-white/70' : ''}`}>
+      ${shown ? 'outline-2 outline-white/70 light:outline-sky-300' : ''}`}>
       {tint && <span aria-hidden className={`pointer-events-none absolute inset-0 rounded-3xl ${tint}`} />}
       <div className="relative">
         {(tags.length > 0 || expired || recommended) && (
@@ -336,7 +336,7 @@ function FlightCard({ offer, travelers, drive, from, to, recommended, shown, onS
           <Leg slice={offer.outbound} />
           {offer.inbound && <Leg slice={offer.inbound} />}
         </div>
-        {drives.map((d) => <p key={String(d)} className="mt-3 text-xs text-amber-200/90">{d}</p>)}
+        {drives.map((d) => <p key={String(d)} className="mt-3 text-xs text-amber-200/90 light:text-[#475569]">{d}</p>)}
         <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/10 pt-3">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <a href={googleFlightsUrl(offer, travelers)} {...external} onClick={(e) => e.stopPropagation()}
@@ -417,13 +417,13 @@ function HotelCard({ hotel, href, active, open, selected, onHover, onOpen, onDes
       onClick={() => { if (!selected) onOpen() }}
       onMouseEnter={() => onHover?.(hotel.hotel_id)} onMouseLeave={() => onHover?.(null)}
       className={`glass relative block scroll-mt-24 rounded-3xl p-5 transition-shadow ${open ? 'z-10 shadow-[0_24px_60px_rgba(0,0,0,0.55)]' : 'hover:-translate-y-0.5'}
-        ${selected ? 'outline-2 outline-amber-300/70' : `cursor-pointer ${active ? 'outline-2 outline-amber-300/40' : ''}`}`}>
+        ${selected ? 'outline-2 outline-amber-300/70 light:outline-amber-300' : `cursor-pointer ${active ? 'outline-2 outline-amber-300/40 light:outline-amber-300/70' : ''}`}`}>
       <div className="flex gap-4">
-        <div className="grid size-14 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-300/30 to-fuchsia-400/20 font-mono text-lg font-bold text-amber-200">
+        <div className="grid size-14 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-300/30 to-fuchsia-400/20 font-mono text-lg font-bold text-amber-200 light:from-[#fef3c7] light:to-[#fde68a] light:text-ink">
           {hotel.rating != null ? hotel.rating.toFixed(1) : '—'}
         </div>
         <div className="min-w-0 flex-1">
-          <span className="text-[11px] font-semibold tracking-wider text-amber-200/80 uppercase">{ROLE[hotel.role]}</span>
+          <span className="text-[11px] font-semibold tracking-wider text-amber-200/80 uppercase light:text-[#64748b]">{ROLE[hotel.role]}</span>
           <h4 className="line-clamp-2 font-medium text-white">{hotel.name ?? 'Hotel'}</h4>
           <p className="text-xs text-slate-400">
             {hotel.address ? `${hotel.address} · ` : ''}{hotel.distance_km.toFixed(1)} km from center · {money(hotel.per_night)}/night
@@ -440,7 +440,7 @@ function HotelCard({ hotel, href, active, open, selected, onHover, onOpen, onDes
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
             <a href={href} {...external} onClick={(e) => e.stopPropagation()}
               aria-label={`Book ${hotel.name ?? 'this hotel'}, ${money(hotel.total_price)} total, on Booking.com (opens in a new tab)`}
-              className="text-sm text-amber-200 underline-offset-4 transition hover:text-white hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50">
+              className="text-sm text-amber-200 underline-offset-4 transition hover:text-white hover:underline light:text-[#0369a1] light:hover:text-[#075985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50">
               Book on Booking.com <span aria-hidden>↗</span>
             </a>
             <button type="button" aria-expanded={open} onClick={(e) => { e.stopPropagation(); if (open) onClose(); else onOpen() }}
@@ -504,7 +504,7 @@ function HotelMore({ hotel, stay, wanted }: { hotel: HotelPick; stay: Stay; want
         <div>
           <p className={`whitespace-pre-line text-slate-300 ${more ? '' : 'line-clamp-4'}`}>{details.description}</p>
           {details.description.length > 280 && (
-            <button type="button" onClick={() => setMore((m) => !m)} className="mt-1 text-xs text-amber-200 hover:text-white">
+            <button type="button" onClick={() => setMore((m) => !m)} className="mt-1 text-xs text-amber-200 hover:text-white light:text-[#0369a1] light:hover:text-[#075985]">
               {more ? 'Less' : 'More'}
             </button>
           )}
@@ -525,7 +525,7 @@ function HotelMore({ hotel, stay, wanted }: { hotel: HotelPick; stay: Stay; want
               <span key={a} className={`rounded-full px-2 py-0.5 text-[11px] ${isWanted(a) ? 'bg-emerald-400/20 text-emerald-100' : 'bg-white/10 text-slate-200'}`}>{a}</span>
             ))}
             {amenities.length > 14 && (
-              <button type="button" onClick={() => setAllAmenities((v) => !v)} className="px-2 py-0.5 text-[11px] text-amber-200 hover:text-white">
+              <button type="button" onClick={() => setAllAmenities((v) => !v)} className="px-2 py-0.5 text-[11px] text-amber-200 hover:text-white light:text-[#0369a1] light:hover:text-[#075985]">
                 {allAmenities ? 'Fewer' : `+${amenities.length - 14} more`}
               </button>
             )}
@@ -633,7 +633,7 @@ function RoomTypes({ rooms }: { rooms: HotelRoom[] }) {
         ))}
       </ul>
       {rooms.length > ROOMS_SHOWN && (
-        <button type="button" onClick={() => setAll((v) => !v)} className="mt-1.5 text-xs text-amber-200 hover:text-white">
+        <button type="button" onClick={() => setAll((v) => !v)} className="mt-1.5 text-xs text-amber-200 hover:text-white light:text-[#0369a1] light:hover:text-[#075985]">
           {all ? 'Fewer room types' : `All ${rooms.length} room types`}
         </button>
       )}
