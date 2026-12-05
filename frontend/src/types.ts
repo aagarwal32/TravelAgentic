@@ -94,6 +94,7 @@ export type HotelPick = {
 }
 export type HotelArea = {
   query: string; name: string | null; km_from_city_center: number | null
+  latitude?: number; longitude?: number // where the place is, when found
   status: 'used' | 'not_found' | 'too_far' | 'lookup_failed' | 'over_budget' | 'no_hotels'
 }
 export type HotelOptions = {

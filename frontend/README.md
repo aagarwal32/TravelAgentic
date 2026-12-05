@@ -37,12 +37,17 @@ trips are typed out letter by letter (green fading to grey, one line each;
 - Clicking a hotel card opens it in place with the hotel's details (`hotels.ts`,
   `GET /api/hotels/{id}`): photos, description, amenities (the ones asked for highlighted),
   check-in and check-out times, the rooms available for your dates with prices, and room
-  types. The map flies in close to that hotel in 3D. Clicking another hotel card (or pin)
+  types. The photo strip scrolls sideways (or with its ‹ › buttons); clicking a photo opens
+  it larger, where ‹ › or the arrow keys step through them. Each room type is one line;
+  clicking it opens all its details (`Modal.tsx`). The map flies in close to that hotel in 3D. Clicking another hotel card (or pin)
   switches to that one; a click outside or Esc deselects (the map goes back to the hotels,
   the card stays open); Minimize closes the card.
 - A finished plan's map stays on the hotels (where the planning playback leaves it); scrolling
   the results doesn't move it. The round button at the map's top right switches to the whole
   route (route icon) and back to the hotels (pin icon); "Show on map" on a flight shows the route.
+- The pin where the hotel search was centered (the place asked for, ★, or the city) stays with
+  the hotels. In the route view it stands in for them, as "Orlando · 4 offers"; clicking it
+  goes back to the hotels.
 - The chat sits in its own padded, translucent container; by day the query box's
   headline and text are dark, over a light haze, so they read against the light map.
 

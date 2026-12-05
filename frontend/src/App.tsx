@@ -391,6 +391,18 @@ function SessionView({ restore, notice, onEnded }: {
   const picks = trip?.results.hotel_options?.picks
   const hotels = useMemo(() => (picks ?? []).flatMap((h) => h.latitude != null && h.longitude != null
     ? [{ id: h.hotel_id, label: money(h.total_price), coords: [h.longitude, h.latitude] as LngLat }] : []), [picks])
+  // Where the hotel search was centered: the place asked for (when it was used) or the city.
+  // Its pin stays with the hotels, and stands in for them in the route view.
+  const area = trip?.results.hotel_options?.area
+  const usedArea = area?.status === 'used' && area.latitude != null && area.longitude != null ? area : null
+  const cityName = (c.destination_place as { city?: string } | undefined)?.city ?? (c.destination as string | undefined)
+  const centerName = usedArea ? usedArea.name ?? usedArea.query : cityName
+  const hotelCenter = useMemo<Scene['hotelCenter']>(() => {
+    if (!done || !picks?.length || !centerName) return undefined
+    const at: LngLat | undefined = usedArea ? [usedArea.longitude!, usedArea.latitude!] : destination
+    return at && { name: centerName, coords: at, offers: picks.length, area: !!usedArea }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the area compared by value
+  }, [done, picks?.length, centerName, usedArea?.latitude, usedArea?.longitude, destination])
   // The drives at each end of the flight: home to the departure airport, and the arrival
   // airport to the hotels (or the city when no hotel has a position). Shown when the
   // airport is more than a few km away, labelled with the backend's drive estimate.
@@ -423,7 +435,8 @@ function SessionView({ restore, notice, onEnded }: {
   const agentScene: Scene = {
     phase: !trip ? 'idle' : searching || replaying ? 'searching' : done ? 'results' : 'intake', live: playback.active ? playback.state : undefined,
     origin: routeStart, destination: routeEnd, choices, highlight, panelWidth: (done ? 524 : 464) + (listCollapsed ? COLLAPSED_LIST_WIDTH : CHAT_LIST_WIDTH), onChoose,
-    hotels, hotelFocus: mapView === 'hotels', activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
+    hotels, hotelCenter, onCenterClick: () => { setPinnedHotel(null); setMapView('hotels') },
+    hotelFocus: mapView === 'hotels', activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
     focusHotel: hotels.find((h) => h.id === pinnedHotel)?.coords, // an open hotel card: fly in close
   }
   // Other pages leave the trip as it is and let the globe idle behind them

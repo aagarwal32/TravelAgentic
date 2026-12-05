@@ -16,6 +16,10 @@ export type Scene = {
   onChoose?: (label: string) => void // a choice pin was clicked
   hotels?: { id: string; label: string; coords: LngLat }[] // result hotels with a known position
   hotelFocus?: boolean // the hotel list is in view: fly in close to the hotels
+  // Where the hotel search was centered (a named area, or the city). Shown with the hotels;
+  // in the route view it stands in for them ("Miami · 4 offers") and clicking it goes back.
+  hotelCenter?: { name: string; coords: LngLat; offers: number; area: boolean }
+  onCenterClick?: () => void
   activeHotel?: string | null // hovered hotel, highlighted on the map
   onHotelHover?: (id: string | null) => void
   onHotelClick?: (id: string) => void
@@ -69,7 +73,7 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
   const [drawn, setDrawn] = useState(0)
 
   const { phase, origin, destination, choices, highlight, panelWidth, onChoose,
-    hotels, hotelFocus, activeHotel, onHotelHover, onHotelClick, groundLegs, focusHotel } = scene
+    hotels, hotelFocus, activeHotel, onHotelHover, onHotelClick, groundLegs, focusHotel, hotelCenter, onCenterClick } = scene
   const focusHotelKey = focusHotel?.join()
   const live = phase === 'searching' ? scene.live : undefined
   const focus = live?.focus
@@ -353,7 +357,10 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
           </Marker>
         ))}
         {origin && <Marker longitude={origin[0]} latitude={origin[1]}><Pin tone="origin" /></Marker>}
-        {destination && <Marker longitude={destination[0]} latitude={destination[1]}><Pin tone="destination" /></Marker>}
+        {/* The city's own pin gives way to the search center when that's the city */}
+        {destination && !(phase === 'results' && hotelCenter && !hotelCenter.area) && (
+          <Marker longitude={destination[0]} latitude={destination[1]}><Pin tone="destination" /></Marker>
+        )}
         {choices?.map((c) => (
           <Marker key={c.label} longitude={c.coords[0]} latitude={c.coords[1]} anchor="bottom"
             onClick={(e) => { e.originalEvent.stopPropagation(); onChoose?.(c.label) }}>
@@ -365,7 +372,29 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
             </div>
           </Marker>
         ))}
-        {phase === 'results' && hotels?.map((h, i) => {
+        {phase === 'results' && hotelCenter && (
+          // Below the hotels' pins when zoomed in; alone (and clickable) in the route view
+          <Marker longitude={hotelCenter.coords[0]} latitude={hotelCenter.coords[1]} anchor="bottom" style={{ zIndex: 0 }}
+            onClick={(e) => { if (!hotelFocus) { e.originalEvent.stopPropagation(); onCenterClick?.() } }}>
+            {hotelFocus ? (
+              <div className="flex flex-col items-center opacity-90">
+                <span className="mb-1 rounded-full bg-amber-300 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-slate-950 shadow-lg">
+                  {hotelCenter.area ? '★ ' : ''}{hotelCenter.name}
+                </span>
+                <span className="size-3 rotate-45 bg-amber-300 ring-2 ring-white/80" />
+              </div>
+            ) : (
+              <button type="button" title="Show the hotels" aria-label={`${hotelCenter.name}, ${hotelCenter.offers} hotel offers: show the hotels`}
+                className="flex cursor-pointer flex-col items-center transition-transform duration-300 hover:scale-110 focus-visible:outline-none">
+                <span className="mb-1 rounded-full bg-amber-300 px-3 py-1 text-xs font-semibold whitespace-nowrap text-slate-950 shadow-lg shadow-amber-300/30">
+                  {hotelCenter.area ? '★ ' : ''}{hotelCenter.name} · {hotelCenter.offers} {hotelCenter.offers === 1 ? 'offer' : 'offers'}
+                </span>
+                <span className="size-3 rotate-45 bg-amber-300 ring-2 ring-white/80" />
+              </button>
+            )}
+          </Marker>
+        )}
+        {phase === 'results' && hotelFocus && hotels?.map((h, i) => {
           const active = activeHotel === h.id
           return (
             // Hotels come cheapest first: when pins overlap, the cheaper one stays on top
