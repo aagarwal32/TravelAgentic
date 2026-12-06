@@ -46,6 +46,7 @@ const trips = new Map<string, Trip>()
 const card = (field: string, c: Record<string, unknown>): Card => {
   const built: Card = { field, ...QUESTIONS[field] }
   if (field === 'return_date' && c.depart_date) built.min = c.depart_date as string
+  if (field === 'depart_date' && c.mode === 'drive') Object.assign(built, { text: 'Which day do you want to leave?', exact_only: true })
   return built
 }
 
@@ -57,7 +58,8 @@ function missing(c: Record<string, unknown>): string[] {
     if (c[f] == null) out.push(f)
     else if (f === 'destination' && c.destination_place == null) out.push('destination_place')
   }
-  if (!c.depart_date && !(c.flexible_start && c.flexible_end)) out.push('depart_date')
+  // Like state.compute_missing: a drive needs one departure day, not a window
+  if (!c.depart_date && (drive || !(c.flexible_start && c.flexible_end))) out.push('depart_date')
   if (drive) {
     if (c.return_date == null && c.trip_nights == null) out.push('trip_nights')
   } else if (c.trip_type === 'round_trip' && c.return_date == null && c.trip_nights == null)

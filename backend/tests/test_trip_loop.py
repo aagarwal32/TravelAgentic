@@ -755,6 +755,27 @@ class TripLoopTests(unittest.TestCase):
                                                'hotel_answers': {'hotel_preferences': {'text': 'pool'}}}, self.config))
         self.assertEqual((cards['type'], cards['error']), ('hotel_cards', NIGHTS_FOR_HOTELS))
 
+    DRIVE_WINDOW = {**{k: v for k, v in FLEXIBLE.items() if k != 'trip_type'}, 'mode': 'drive', 'trip_nights': 2}
+
+    def test_a_drive_with_a_window_asks_for_one_departure_day(self):
+        card = self.start(self.DRIVE_WINDOW)
+        self.assertEqual(card['card']['field'], 'depart_date')
+        self.assertTrue(card['card']['exact_only'])
+        self.assertEqual(card['card']['hint'], 'A road trip needs one departure day. You said between Mar 1 and Mar 31.')
+        self.answer({'value': '2099-03-10'})
+        c = self.constraints()
+        self.assertEqual((c['depart_date'], c['flexible_start'], c['flexible_end']), ('2099-03-10', None, None))
+
+    def test_a_drive_answered_with_a_window_is_asked_again(self):
+        self.start(self.DRIVE_WINDOW)
+        again = self.answer({'value': {'start': '2099-03-01', 'end': '2099-03-05'}})
+        self.assertEqual((again['card']['field'], again['error']), ('depart_date', ERROR_TEXT['depart_date_drive']))
+
+    def test_a_flight_keeps_its_window(self):
+        stack = self.start({**FLEXIBLE, 'trip_nights': 3})
+        self.assertEqual(stack['type'], 'optional_cards')
+        self.assertNotIn('exact_only', build_card('depart_date', TripConstraints(**FLEXIBLE)))
+
     def test_return_card_never_asks_latest_date_back(self):
         card = build_card('return_date', TripConstraints(**FLEXIBLE))
         self.assertEqual(card['text'], 'When do you want to come back?')

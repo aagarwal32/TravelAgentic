@@ -15,7 +15,10 @@ export function editCard(field: EditField, c: C): Card {
   switch (field) {
     case 'origin': return { field, text: 'Where are you leaving from?', input: 'text' }
     case 'destination': return { field, text: 'Where do you want to go?', input: 'text' }
-    case 'depart_date': return { field, text: 'When do you want to leave?', input: 'date_or_range', allow_text: true }
+    // A drive leaves on one day (state.compute_missing): no range
+    case 'depart_date': return c.mode === 'drive'
+      ? { field, text: 'Which day do you want to leave?', input: 'date_or_range', allow_text: true, exact_only: true }
+      : { field, text: 'When do you want to leave?', input: 'date_or_range', allow_text: true }
     // One-way trips (and flexible departures) measure the stay in nights
     case 'return': return c.depart_date && !staysByNights(c)
       ? { field, text: 'When do you want to come back?', input: 'date', min: c.depart_date as string }

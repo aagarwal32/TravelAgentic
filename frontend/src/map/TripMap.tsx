@@ -5,6 +5,7 @@ import MapGL, { Layer, Marker, Source, type MapRef } from 'react-map-gl/mapbox'
 import { circle, ROLE_LABEL, ROUTE_VIEW, VERDICT_LABEL, type LiveState, type Verdict } from '../live/reduce.ts'
 import { greatCircle, MAPBOX_TOKEN, prefersReducedMotion, type LngLat } from './geo.ts'
 import type { Preset } from './theme.ts'
+import { MapControls } from './MapControls.tsx'
 
 export type Scene = {
   phase: 'idle' | 'intake' | 'searching' | 'results'
@@ -29,6 +30,7 @@ export type Scene = {
   groundLegs?: { from: LngLat; to: LngLat; label: string; arrive: boolean }[]
   // While the agent plans: what it has looked at so far (src/live), played back step by step
   live?: LiveState
+  controls?: boolean // the zoom and direction buttons (the agent page)
 }
 
 // Lines drawn on the map, by light preset: by day darker shades, so they show on the light map
@@ -89,6 +91,10 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
   const ref = useRef<MapRef>(null)
   const [loaded, setLoaded] = useState(false)
   const [held, setHeld] = useState(false) // the user is dragging: pause automatic motion
+  const [bearing, setBearing] = useState(0) // which way the map faces, for the compass
+  const release = useRef<ReturnType<typeof setTimeout>>(undefined)
+  // The map buttons count as handling the map: the idle drift waits, as after a drag
+  const holdBriefly = () => { setHeld(true); clearTimeout(release.current); release.current = setTimeout(() => setHeld(false), 2500) }
   const [drawn, setDrawn] = useState(0)
   // Zoomed well out from the hotels (by hand, or by any camera move): their pins give way to
   // the one "Name · N offers" pin. Measured against the zoom the hotel close-up settled at.
@@ -241,7 +247,7 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
   const line = arc && shown > 1 ? { type: 'Feature' as const, properties: {},
     geometry: { type: 'LineString' as const, coordinates: arc.slice(0, shown) } } : null
 
-  return (
+  return (<>
     <div className={`fixed inset-0 transition-opacity duration-1000 ${loaded ? 'opacity-100' : 'opacity-0'}`}>
       <MapGL
         ref={ref}
@@ -258,6 +264,7 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
         onStyleData={() => setLoaded(true)}
         onZoom={(e) => watchZoom(e.viewState.zoom, false)}
         onMoveEnd={(e) => watchZoom(e.viewState.zoom, true)}
+        onRotate={(e) => setBearing(e.viewState.bearing)}
         onDragStart={() => setHeld(true)}
         onDragEnd={() => setTimeout(() => setHeld(false), 2500)}
       >
@@ -462,7 +469,8 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
         })}
       </MapGL>
     </div>
-  )
+    {scene.controls && <MapControls map={ref} bearing={bearing} onUse={holdBriefly} />}
+  </>)
 }
 
 function Pin({ tone }: { tone: 'origin' | 'destination' | 'choice' }) {

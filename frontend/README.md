@@ -93,6 +93,11 @@ The app follows the map: light by day, dark at night (US Central time), or whate
   a darker blue route, a red destination pin, and white hotel price pills with dark text (the
   selected one dark). `amber-300` isn't mirrored, so fills and outlines stay golden; amber
   text on hotel cards becomes a blue link or grey by day.
+- Map buttons (`map/MapControls.tsx`, large screens, once a trip is being planned): zoom in and out, and a
+  compass pad that faces the camera north, east, south or west; the middle needle turns with
+  the map and faces north again. Not in the browser tests: they run without a Mapbox token.
+- Hotel review scores are colored with a word (`RatingBadge` in `Results.tsx`): 8+ Great
+  (green), 6–7.9 Okay (yellow), below 6 Poor (red).
 
 ## Sign in
 

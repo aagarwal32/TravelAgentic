@@ -75,7 +75,7 @@ first request ─► extract ─┬─ required detail missing → clarify      
 | Fly or drive, one-way or round trip (flights only), layovers | buttons |
 | Travelers, budget | number |
 | Return date | calendar (from the earliest departure) |
-| Departure date | calendar for one date or a range, **or** typed text ("sometime in March") |
+| Departure date | calendar for one date or a range, **or** typed text ("sometime in March"); a drive picks one day |
 | Which place ("Which Greenville?") | buttons, **or** typed text (see [Places](#places-origin-and-destination)) |
 | Origin, destination, activities, hotel | typed text |
 
@@ -128,6 +128,11 @@ A departure is either an **exact date** (`depart_date`) or a **departure window*
 leave on *any* day from December 1 to December 31. The window only describes the
 departure; the user can also supply a fixed return date or a number of nights.
 Any departure selected later must satisfy those details too.
+
+Windows are for flights only. A drive's hotels are booked from its departure day, and a
+window would only search the window's first day, so `compute_missing` asks a drive with a
+window for one day. The card has no range (`exact_only`), says why (`hint`), and a window
+typed in answer is asked again (`ERROR_TEXT["depart_date_drive"]`).
 
 A round trip needs a return date or a stated stay length. If neither is known,
 an exact departure asks for the return date and a departure window asks for nights:

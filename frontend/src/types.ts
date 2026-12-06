@@ -20,6 +20,8 @@ export type Card = {
   // left after the flight, or the traveler's own), and a note saying where it came from
   prefill_value?: number
   note?: string
+  exact_only?: boolean // the departure card of a drive: one day, no range
+  hint?: string // a short note under the question (why it's asked again)
 }
 
 // What resuming the graph takes: a picked value or typed text, never both.

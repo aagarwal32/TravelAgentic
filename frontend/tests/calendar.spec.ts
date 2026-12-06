@@ -78,3 +78,13 @@ test('a return date starts at the earliest departure', async ({ page }) => {
   await page.getByRole('button', { name: 'Continue' }).click()
   await expect.poll(() => sent).toEqual([{ value: '2027-03-16' }])
 })
+
+test('a drive leaves on one day: no range, with why when a window was given', async ({ page }) => {
+  const sent = await stub(page, { ...depart, text: 'Which day do you want to leave?', exact_only: true,
+    hint: 'A road trip needs one departure day. You said between Mar 1 and Mar 31.' })
+  await expect(page.getByText('A road trip needs one departure day.')).toBeVisible()
+  await expect(page.getByRole('radiogroup', { name: 'Date type' })).toHaveCount(0)
+  await day(page, 'Friday, March 12, 2027').click()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect.poll(() => sent).toEqual([{ value: '2027-03-12' }])
+})

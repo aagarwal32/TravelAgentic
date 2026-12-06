@@ -157,7 +157,9 @@ def compute_missing(c: TripConstraints) -> list[str]:
         elif f in PLACE_FIELDS and getattr(c, PLACE_FIELDS[f]) is None:
             # The city is typed but not resolved yet (several matches): ask right after it
             missing.append(PLACE_FIELDS[f])
-    has_dates = c.depart_date or (c.flexible_start and c.flexible_end)
+    # A drive needs one departure day: its hotels are booked from that day (a window would
+    # only search the window's first day), so a window is asked again as an exact date
+    has_dates = c.depart_date or (not drive and c.flexible_start and c.flexible_end)
     if not has_dates:
         missing.append("depart_date")
     if drive:

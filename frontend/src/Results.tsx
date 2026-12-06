@@ -293,6 +293,25 @@ const AREA: Record<string, (name: string) => string> = {
 }
 
 // Where the hotel search looked and what it couldn't match
+// A hotel's review score (LiteAPI's 0–10), colored by how good it is, with a word so the
+// color isn't the only signal: 8+ Great (green), 6–7.9 Okay (yellow), below 6 Poor (red)
+const RATING_TONES = {
+  great: { word: 'Great', cls: 'bg-emerald-400/15 text-emerald-200 ring-emerald-300/30 light:bg-[#dcfce7] light:text-[#166534] light:ring-[#86efac]' },
+  okay: { word: 'Okay', cls: 'bg-amber-300/15 text-amber-200 ring-amber-300/30 light:bg-[#fef3c7] light:text-[#92400e] light:ring-[#fcd34d]' },
+  poor: { word: 'Poor', cls: 'bg-rose-400/15 text-rose-200 ring-rose-300/30 light:bg-[#ffe4e6] light:text-[#9f1239] light:ring-[#fda4af]' },
+}
+function RatingBadge({ rating }: { rating: number | null }) {
+  const tone = rating == null ? null : RATING_TONES[rating >= 8 ? 'great' : rating >= 6 ? 'okay' : 'poor']
+  return (
+    <div title={rating == null ? 'No review score' : `Review score ${rating.toFixed(1)} of 10: ${tone!.word.toLowerCase()}`}
+      className={`grid size-14 shrink-0 place-content-center rounded-2xl text-center ring-1 ${tone?.cls
+        ?? 'bg-white/5 text-slate-400 ring-white/10 light:bg-[#f1f5f9] light:text-[#64748b] light:ring-[#e2e8f0]'}`}>
+      <span className="font-mono text-lg leading-none font-bold">{rating != null ? rating.toFixed(1) : '—'}</span>
+      {tone && <span className="mt-1 text-[10px] leading-none font-semibold tracking-wide uppercase">{tone.word}</span>}
+    </div>
+  )
+}
+
 function HotelNotices({ hotels }: { hotels: HotelOptions }) {
   const area = hotels.area
   const picks = hotels.picks ?? []
@@ -437,9 +456,7 @@ function HotelCard({ hotel, href, active, open, selected, onHover, onOpen, onDes
       className={`glass relative block scroll-mt-24 rounded-3xl p-5 transition-shadow ${open ? 'z-10 shadow-[0_24px_60px_rgba(0,0,0,0.55)]' : 'hover:-translate-y-0.5'}
         ${selected ? 'outline-2 outline-amber-300/70 light:outline-amber-300' : `cursor-pointer ${active ? 'outline-2 outline-amber-300/40 light:outline-amber-300/70' : ''}`}`}>
       <div className="flex gap-4">
-        <div className="grid size-14 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-300/30 to-fuchsia-400/20 font-mono text-lg font-bold text-amber-200 light:from-[#fef3c7] light:to-[#fde68a] light:text-ink">
-          {hotel.rating != null ? hotel.rating.toFixed(1) : '—'}
-        </div>
+        <RatingBadge rating={hotel.rating} />
         <div className="min-w-0 flex-1">
           <span className="text-[11px] font-semibold tracking-wider text-amber-200/80 uppercase light:text-[#64748b]">{ROLE[hotel.role]}</span>
           <h4 className="line-clamp-2 font-medium text-white">{hotel.name ?? 'Hotel'}</h4>

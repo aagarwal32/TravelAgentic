@@ -497,6 +497,7 @@ function SessionView({ restore, notice, onEnded }: {
     hotels, hotelCenter, onCenterClick: () => { setPinnedHotel(null); setMapView('hotels') },
     hotelFocus: mapView === 'hotels', activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
     focusHotel: hotels.find((h) => h.id === pinnedHotel)?.coords, // an open hotel card: fly in close
+    controls: !!trip, // the map buttons, once a trip is being planned (not on a new chat)
   }
   // Other pages leave the trip as it is and let the globe idle behind them
   const scene: Scene = onAgent ? agentScene : { phase: 'idle', panelWidth: 440 }

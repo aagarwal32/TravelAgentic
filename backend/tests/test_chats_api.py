@@ -344,6 +344,15 @@ class SearchHotelsRouteTests(ChatRouteTests):
         self.assertEqual((over.status_code, over.json()["detail"]), (429, chats.HOTEL_LIMIT_TEXT))
 
 
+class ChatPromptTests(unittest.TestCase):
+    def test_the_agent_answers_first_and_asks_at_most_two_main_questions(self):
+        # A question before planning was met with a list of trip questions instead of an answer
+        from services.agent.prompts import CHAT_PROMPT
+        self.assertIn("Always answer what they asked first", CHAT_PROMPT)
+        self.assertIn("at most two short questions", CHAT_PROMPT)
+        self.assertIn("Never list\neverything the planner needs", CHAT_PROMPT)
+
+
 class HistoryTests(unittest.TestCase):
     def test_turns_alternate_start_with_the_user_and_mark_plan_requests(self):
         msgs = [Message(role="assistant", content="Hi!"), Message(role="user", content="Chicago to Austin"),

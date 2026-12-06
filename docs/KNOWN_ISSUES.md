@@ -71,6 +71,22 @@ names that satisfy the length limits.
 
 ## Fixed
 
+### F41. The chat agent answered a question with more trip questions
+
+Asked something before planning ("is Austin fun in March?"), the agent skipped the question
+and asked for the trip's details instead. The chat agent and the planner's intake were
+already separate prompts; `CHAT_PROMPT` (`prompts.py`) told it to "help them decide" every
+detail. It now answers first and asks at most two short questions, only about where from,
+where to and roughly when (the planner asks for the rest).
+
+### F40. A drive with a date window searched hotels from the window's first day only
+
+"Drive to Orlando sometime in March" planned hotels checking in March 1, as if that were the
+date. `stay_dates` (`hotel_search.py`) uses the window's start when there's no flight to
+follow, and searching every day of the window would cost several hotel searches per plan.
+Drives now leave on one day: `compute_missing` asks a drive with a window for an exact day
+(the card has no range). Flights keep their windows.
+
 ### F39. Adding nights to a one-way plan searched flights again, and hotel wishes without nights were dropped
 
 A one-way flight planned without nights skipped hotels. Its **Add nights** button opened the

@@ -35,6 +35,17 @@ test('five hotels show, and Show all lists the rest', async ({ page }) => {
   await expect(hotels.getByText('Hotel 9', { exact: true })).toHaveCount(0)
 })
 
+test('review scores are colored and named: Great, Okay, Poor', async ({ page }) => {
+  const picks = [8.6, 7.2, 5.4].map((rating, k) => ({ ...pick(k, k ? 'upscale' : 'cheapest'), rating }))
+  await open(page, trip({ picks, hotel_budget: 400 }))
+  const hotels = page.getByRole('region', { name: 'Hotels' })
+  for (const [score, word] of [['8.6', 'great'], ['7.2', 'okay'], ['5.4', 'poor']]) {
+    await expect(hotels.getByTitle(`Review score ${score} of 10: ${word}`)).toBeVisible()
+  }
+  await expect(hotels.getByText('Great', { exact: true })).toHaveCount(1)
+  await expect(hotels.getByText('Poor', { exact: true })).toHaveCount(1)
+})
+
 test('over budget: the cheapest hotels still show, with a note', async ({ page }) => {
   const picks = [0, 1, 2].map((k) => ({ ...pick(k, 'over_budget'), total_price: 600 + k * 30 }))
   await open(page, trip({ picks, hotel_budget: 400, over_budget: true }))
