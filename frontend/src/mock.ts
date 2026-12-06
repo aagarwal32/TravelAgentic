@@ -2,7 +2,8 @@
 // It follows the real graph's card order and answer rules (clarify.py, state.py
 // compute_missing) but never reads the trip text: every required field is asked.
 import type { AgentEvent } from './api.ts'
-import type { Answer, Card, Pause, TripResponse } from './types.ts'
+import type { ItineraryItem, Plan, PlanFlight, PlanFlightLeg, PlanPage, PlanSummary } from './plans.ts'
+import { recommendedOffer, type Answer, type Card, type FlightSlice, type Pause, type Place, type TripResponse } from './types.ts'
 
 const QUESTIONS: Record<string, Omit<Card, 'field'>> = {
   origin: { text: 'Where are you leaving from?', input: 'text' },
@@ -29,7 +30,10 @@ const QUESTIONS: Record<string, Omit<Card, 'field'>> = {
 
 // `history`: the trip before each answer, and which question it was asking then (for Back)
 type Snapshot = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null; asked: string | null }
-type Trip = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null; history: Snapshot[] }
+// `run`: the finished plan's run id, a new one whenever the trip changes, like the backend's
+// checkpoint id (routes/trips.py _generation)
+type Trip = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null; history: Snapshot[]; run?: { id: string; key: string } }
+let runs = 0
 
 // Which question a pause asks, as the backend tells them apart (routes/trips.py _question):
 // the same card re-asked after a bad answer is the same question
@@ -99,8 +103,97 @@ function respond(id: string): TripResponse {
     .filter((f) => t.c[f] == null && !(f === 'max_connections' && t.c.mode === 'drive')
       && !(f === 'trip_nights' && t.c.trip_type !== 'one_way')).map((f) => card(f, t.c)) }
   const now = asking(pause)
+  if (!pause && t.run?.key !== JSON.stringify(t.c)) t.run = { id: `mock-run-${++runs}`, key: JSON.stringify(t.c) }
   return { id, pause, can_go_back: !!now && t.history.some((h) => h.asked !== now), constraints: { ...t.c }, results: pause ? {} : results(t.c),
-    message: pause ? null : 'Your trip details are ready for planning.' }
+    message: pause ? null : 'Your trip details are ready for planning.',
+    // The finished run: what saving the plan sends (plans.ts), and its saved plan once saved
+    generation: pause || !t.run ? null : { id: t.run.id, saved_plan_id: savedRuns.get(t.run.id) ?? null } }
+}
+
+// Saved plans (plans.ts in mock mode), like the backend's travel_plans table: one per finished
+// run, so saving the same run again returns the same plan
+const savedPlans = new Map<string, Plan>() // public id -> plan, oldest first
+const savedRuns = new Map<string, string>() // run id -> public id
+const shortWait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+export async function mockSavePlan(trip: TripResponse): Promise<Plan> {
+  await shortWait(300)
+  const run = trip.generation?.id
+  const stored = [...trips.entries()].find(([, t]) => t.run?.id === run)
+  if (!run || !stored) throw new Error('This plan isn’t finished, so it can’t be saved yet.')
+  const known = savedRuns.get(run)
+  if (known) return savedPlans.get(known)!
+  // Built from the mock's own record of the run, like the server, not from what the page sent
+  const plan = mockPlan(respond(stored[0]), crypto.randomUUID().replaceAll('-', ''), new Date().toISOString())
+  savedPlans.set(plan.id, plan)
+  savedRuns.set(run, plan.id)
+  return plan
+}
+
+export async function mockListPlans(offset: number, limit: number): Promise<PlanPage> {
+  await shortWait(200)
+  const all = [...savedPlans.values()].reverse() // newest first
+  return { items: all.slice(offset, offset + limit).map(summaryOf), total: all.length, limit, offset }
+}
+
+export async function mockGetPlan(id: string): Promise<Plan | null> {
+  await shortWait(200)
+  return savedPlans.get(id) ?? null
+}
+
+const summaryOf = (p: Plan): PlanSummary => ({
+  id: p.id, saved_at: p.saved_at, origin: p.origin, destination: p.destination, mode: p.mode, trip_type: p.trip_type,
+  dates: p.dates, travelers: p.travelers, budget_usd: p.budget_usd, flight_total_usd: p.flight_total_usd,
+  hotel_from_usd: p.hotel_from_usd, hotel_count: p.hotel_count,
+})
+
+// A finished mock trip as a saved plan, in the public shape backend routes/plans.py returns
+// (the same allowlist: no ids, free text or account details)
+function mockPlan(trip: TripResponse, id: string, savedAt: string): Plan {
+  const c = trip.constraints
+  // The mock's typed cities have no state ("us--chicago"), so just the city
+  const where = (p: unknown) => { const place = p as Place | null | undefined; return place ? [place.city, place.state].filter(Boolean).join(', ') : '—' }
+  const leg = ({ origin, destination, depart_at, arrive_at, duration_min, stops, carriers }: FlightSlice): PlanFlightLeg =>
+    ({ origin, destination, depart_at, arrive_at, duration_min, stops, carriers })
+  const offers = trip.results.flight_offers
+  const best = recommendedOffer(offers)
+  const shortlist = offers?.status === 'ok' ? offers.shortlist ?? [] : []
+  const options: PlanFlight[] = best ? [best, ...shortlist.filter((o) => o !== best)].slice(0, 5).map((o) => ({
+    recommended: o === best, total_usd: o.total_amount, per_person_usd: o.per_person, tags: o.tags,
+    from_alternative_airport: o.from_alternative_airport, outbound: leg(o.outbound), inbound: o.inbound ? leg(o.inbound) : null,
+    red_eye: null, overnight_layover: null, airport_change: null, carry_on_included: null })) : []
+  const hotels = trip.results.hotel_options
+  const picks = hotels?.status === 'ok' ? hotels.picks ?? [] : []
+  const itinerary: ItineraryItem[] = []
+  if (best) itinerary.push({ date: best.outbound.depart_at.slice(0, 10), kind: 'outbound_flight', time: best.outbound.depart_at,
+    origin: best.outbound.origin, destination: best.outbound.destination })
+  if (picks.length && hotels?.checkin) itinerary.push({ date: hotels.checkin, kind: 'check_in', time: null, origin: null, destination: null })
+  if (picks.length && hotels?.checkout) itinerary.push({ date: hotels.checkout, kind: 'check_out', time: null, origin: null, destination: null })
+  if (best?.inbound) itinerary.push({ date: best.inbound.depart_at.slice(0, 10), kind: 'return_flight', time: best.inbound.depart_at,
+    origin: best.inbound.origin, destination: best.inbound.destination })
+  const order = { outbound_flight: 0, check_in: 1, check_out: 2, return_flight: 3 }
+  itinerary.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind])
+  const str = (v: unknown) => (typeof v === 'string' ? v : null)
+  return {
+    id, saved_at: savedAt, origin: where(c.origin_place), destination: where(c.destination_place),
+    mode: c.mode === 'drive' ? 'drive' : 'fly',
+    trip_type: c.trip_type === 'one_way' || c.trip_type === 'round_trip' ? c.trip_type as 'one_way' | 'round_trip' : null,
+    dates: { depart_date: str(c.depart_date), flexible_start: str(c.flexible_start), flexible_end: str(c.flexible_end),
+      return_date: str(c.return_date), nights: typeof c.trip_nights === 'number' ? c.trip_nights : null },
+    travelers: typeof c.travelers === 'number' ? c.travelers : 1, budget_usd: typeof c.budget === 'number' ? c.budget : null,
+    flight_total_usd: best?.total_amount ?? null,
+    hotel_from_usd: picks.length ? Math.min(...picks.map((h) => h.total_price)) : null, hotel_count: picks.length,
+    flights: offers ? { status: offers.status, prices_fetched_at: null, stops_relaxed: !!offers.stops_relaxed, options } : null,
+    stay: hotels ? {
+      status: hotels.status, checkin: hotels.checkin ?? null, checkout: hotels.checkout ?? null, rooms: hotels.rooms ?? null,
+      hotel_budget_usd: hotels.hotel_budget ?? null, over_budget: hotels.over_budget ?? null, sandbox_prices: !!hotels.sandbox,
+      prices_fetched_at: null, distances_from: hotels.area?.status === 'used' ? 'requested_area' : 'city_center',
+      hotels: picks.map((h) => ({ role: h.role, name: h.name, total_usd: h.total_price, per_night_usd: h.per_night, rating: h.rating,
+        distance_km: hotels.area?.status === 'used' ? null : h.distance_km,
+        latitude: h.latitude ?? null, longitude: h.longitude ?? null, address: h.address ?? null })),
+    } : null,
+    itinerary,
+  }
 }
 
 const wait = () => new Promise((r) => setTimeout(r, 400))

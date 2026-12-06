@@ -8,7 +8,10 @@ import { Composer, MessageBubble, TypedSuggestion } from './Conversation.tsx'
 import { me, signOut, type User } from './auth.ts'
 import { SignIn } from './SignIn.tsx'
 import { Nav } from './Nav.tsx'
-import { Account, Explore } from './pages.tsx'
+import { Account } from './pages.tsx'
+import { Explore } from './Explore.tsx'
+import { PlanSave, type SaveState } from './PlanSave.tsx'
+import { savePlan } from './plans.ts'
 import { usePage } from './router.ts'
 import { useMapTheme } from './map/theme.ts'
 import { BoardingPass } from './BoardingPass.tsx'
@@ -66,7 +69,7 @@ function SessionView({ restore, notice, onEnded }: {
   const [sessionWork] = useState(() => new AbortController())
   const [leaving, setLeaving] = useState(false)
   const [logoutError, setLogoutError] = useState('')
-  const [page, go] = usePage()
+  const [page, go, planPage] = usePage() // planPage: the saved plan open on Explore (/explore/<id>)
   const [mapTheme, setMapTheme, mapPreset] = useMapTheme() // day/night by US time, or the Account choice
   const day = mapPreset === 'day'
   const onAgent = page === 'agent' || (page === 'login' && !!user)
@@ -108,6 +111,8 @@ function SessionView({ restore, notice, onEnded }: {
   const [pinnedHotel, setPinnedHotel] = useState<string | null>(null) // selected: outlined, map close up
   const [openHotel, setOpenHotel] = useState<string | null>(null) // its card is expanded (one at a time)
   const [shownFlight, setShownFlight] = useState<string | null>(null) // the route on the map; null = recommended
+  // Saving the finished plan to Explore (POST /api/plans): for the plan's run only
+  const [saved, setSaved] = useState<SaveState | null>(null)
 
   const pause = trip?.pause ?? null
   const c = trip?.constraints ?? {}
@@ -148,6 +153,7 @@ function SessionView({ restore, notice, onEnded }: {
       const next = await call(onStep, abort.signal, onEvent)
       if (!live()) return
       setTrip(next)
+      trackSave(next, true) // a plan that finished in this run is saved right away
       setChatId(next.id)
       remember(next.id)
       syncChat(next.id)
@@ -164,6 +170,32 @@ function SessionView({ restore, notice, onEnded }: {
         current.current.abort = null
       }
     }
+  }
+
+  // Save a finished plan to Explore (plans.ts). Only ids go to the server, which reads the plan
+  // from its own record of the run, so a retry never plans again or repeats a search. A failed
+  // save leaves the plan on screen with a retry button.
+  async function save(t: TripResponse) {
+    const runId = t.generation?.id
+    if (!runId || sessionWork.signal.aborted) return
+    const same = (s: SaveState | null) => s?.generation === runId // a reply for a plan still shown
+    setSaved({ generation: runId, status: 'saving' })
+    try {
+      const plan = await savePlan(t)
+      setSaved((s) => (same(s) ? { generation: runId, status: 'saved', planId: plan.id } : s))
+    } catch (e) {
+      if (e instanceof SignedOut) return
+      setSaved((s) => (same(s) ? { generation: runId, status: 'failed', error: e instanceof Error ? e.message : undefined } : s))
+    }
+  }
+  // finishedHere: the plan's run just finished in this tab (save it now). A reopened plan shows
+  // whether it was saved, with a button when it wasn't (an earlier save failed, or it predates saving).
+  function trackSave(t: TripResponse, finishedHere: boolean) {
+    const generation = t.generation
+    if (!generation) setSaved(null)
+    else if (generation.saved_plan_id) setSaved({ generation: generation.id, status: 'saved', planId: generation.saved_plan_id })
+    else if (finishedHere) save(t)
+    else setSaved({ generation: generation.id, status: 'unsaved' })
   }
 
   const setAnswer = (field: string, a: Answer | null) =>
@@ -240,7 +272,7 @@ function SessionView({ restore, notice, onEnded }: {
     setMessages(opened.messages)
     showLatest.current = true
     setChatMode(!opened.trip)
-    if (opened.trip) { setTrip(opened.trip); setStep((n) => n + 1) }
+    if (opened.trip) { setTrip(opened.trip); trackSave(opened.trip, false); setStep((n) => n + 1) }
     remember(opened.id)
   }
   async function removeChat(id: string) {
@@ -314,7 +346,7 @@ function SessionView({ restore, notice, onEnded }: {
     current.current = { id: current.current.id + 1, abort: null }
     setLoading(false); setSearching(false); setSteps([]); setLiveItems([]); setShownFlight(null); setPinnedHotel(null); setOpenHotel(null)
     setTrip(null); setRequest(''); setError(null); setAnswers({}); setEditing(null); setActiveHotel(null)
-    setChatId(null); setMessages([]); setPendingReply(null); setChatMode(false)
+    setChatId(null); setMessages([]); setPendingReply(null); setChatMode(false); setSaved(null)
     remember(null)
   }
 
@@ -549,7 +581,7 @@ function SessionView({ restore, notice, onEnded }: {
         ) : page === 'account' ? (
           user ? <Account key="account" user={user} onSignOut={leave} leaving={leaving} logoutError={logoutError} mapTheme={mapTheme} onMapTheme={setMapTheme} /> : null
         ) : page === 'explore' ? (
-          <Explore key="explore" />
+          <Explore key={planPage ? `plan-${planPage}` : 'explore'} planId={planPage} go={go} />
         ) : !conversation ? (
           <motion.main key="hero" {...swap} className="relative z-10 flex min-h-dvh flex-col items-center justify-end px-4 pb-[12vh] text-center">
             {/* Text right on the map: dark by day, light at night */}
@@ -640,7 +672,11 @@ function SessionView({ restore, notice, onEnded }: {
                     <PrimaryButton disabled={loading}>{Object.keys(answers).length ? 'Plan my trip' : 'Skip and plan my trip'}</PrimaryButton>
                   </motion.form>
                 ) : (
-                  <motion.div key="results" {...swap}><Results trip={trip} activeHotel={activeHotel} selectedHotel={pinnedHotel} onHotelHover={setActiveHotel}
+                  <motion.div key="results" {...swap} className="grid grid-cols-[minmax(0,1fr)] gap-4">
+                    {saved && saved.generation === trip.generation?.id && (
+                      <PlanSave state={saved} onSave={() => save(trip)} onView={(id) => go('explore', id)} />
+                    )}
+                    <Results trip={trip} activeHotel={activeHotel} selectedHotel={pinnedHotel} onHotelHover={setActiveHotel}
                     openHotel={openHotel} onHotelSelect={selectHotel} onHotelDeselect={() => setPinnedHotel(null)}
                     onHotelClose={() => { setPinnedHotel(null); setOpenHotel(null) }}
                     shownFlight={routeFlight?.offer_id} onShowFlight={(id) => { setShownFlight(id); setMapView('route') }}

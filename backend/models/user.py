@@ -13,6 +13,7 @@ from db.database import Base
 
 if TYPE_CHECKING:
     from models.chat import Chat
+    from models.travel_plan import TravelPlan
 
 
 class RevokedToken(Base):
@@ -47,5 +48,8 @@ class User(Base):
 
     # relationship
     chats: Mapped[list["Chat"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    travel_plans: Mapped[list["TravelPlan"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )

@@ -44,9 +44,30 @@ trips are typed out letter by letter (green fading to grey, one line each;
 ## Sign in
 
 The floating navigation bar (`Nav.tsx`) has the pages: **Agent** (`/`, the planner),
-**Explore** (`/explore`, a placeholder for now), and on the right **Login** (`/login`) or,
+**Explore** (`/explore`, saved plans; see below), and on the right **Login** (`/login`) or,
 once signed in, **Account** (`/account`: your details and saved-trip count, and Sign out).
-Pages live in `pages.tsx`; `router.ts` keeps them in step with the URL and the back button.
+Account is in `pages.tsx`, Explore in `Explore.tsx`; `router.ts` keeps them in step with
+the URL and the back button, including a saved plan's own page, `/explore/<id>`.
+
+## Saved plans and Explore
+
+A plan that finishes in this tab is saved right away (`plans.ts` `savePlan`,
+`POST /api/plans`). Only the trip's id and its finished run's id (`trip.generation`) are
+sent: the server rebuilds the plan from its own record, so saving never plans again or
+repeats a search. A status line above the results (`PlanSave.tsx`) shows how it went:
+
+- "Saving…", then "Saved to Explore" with **View on Explore**.
+- If it fails: the error and **Retry save**. The plan stays on screen, and retrying only
+  saves.
+- A reopened chat never saves by itself. An unsaved plan shows **Save plan**; a saved one
+  shows its link.
+
+**Explore** (`Explore.tsx`, labels in `planFormat.ts`) lists saved plans newest first, 12
+at a time with **Show more plans**. Each card opens the plan's page: itinerary, flights,
+hotels and when the prices were found. It works without signing in and has loading, empty,
+error (Try again) and not-found states. Visitors see no names or account details; the
+backend only sends the fields in [docs/saved-plans.md](../docs/saved-plans.md#what-visitors-see).
+The mock backend keeps saved plans in the tab (`mock.ts` `mockSavePlan`).
 
 Anyone can view every page and type a trip; planning it needs an account, so "Plan trip"
 sends a guest to Login (what they typed is kept). The Login page (`SignIn.tsx`, calls in
@@ -84,8 +105,10 @@ Restart `npm run dev` after changing it. In dev, Vite proxies `/api` to
 | `POST /api/trips` | `{ "text": "..." }` |
 | `POST /api/trips/{id}/resume` | `{ "resume": { "value": ... } \| { "text": "..." } \| { "answers": {...} } }` |
 | `POST /api/trips/{id}/back` | none: back to the previous question (the **Back** button on question cards, shown when `can_go_back`) |
+| `POST /api/plans` | `{ "trip_id": 1, "generation_id": "..." }`: saves a finished plan (see Saved plans above) |
+| `GET /api/plans?offset=0&limit=12`, `GET /api/plans/{id}` | none: public, no sign-in |
 
-They return `{ id, pause, can_go_back, constraints, results, message }`; see `src/types.ts`. The app
+The trip routes return `{ id, pause, can_go_back, constraints, results, message, generation }`; see `src/types.ts`. The app
 calls them with `?stream=true`, which sends progress events (`{"seq", "type", "node",
 ...}`: airports, each flight search, the hotel center and radius rings; see
 [docs/agent.md](../docs/agent.md#live-progress-events)) while a step works, `{"node": ...}`
@@ -116,6 +139,7 @@ node src/api.check.ts        # reading the trip stream: steps, progress events, 
 node src/format.check.ts     # date labels show the year outside the current year
 node src/live/live.check.ts  # live map playback of a recorded stream (src/live/fixtures)
 node src/map/theme.check.ts  # day/night map by US Central time, and the Account override
+node src/plans.check.ts      # saving a finished mock plan (once per run), the public list, Explore labels
 ```
 
 ## Live planning map

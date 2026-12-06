@@ -10,18 +10,7 @@ function Shell({ children }: { children: ReactNode }) {
   return <motion.main {...page} className="relative z-10 flex min-h-dvh items-center justify-center px-4 pt-24 pb-12">{children}</motion.main>
 }
 
-// Placeholder until Explore is built: it stays on this page
-export function Explore() {
-  return (
-    <Shell>
-      <div className="glass grid w-full max-w-lg gap-3 rounded-[28px] p-8 text-center">
-        <p className="text-[11px] font-semibold tracking-[0.3em] text-emerald-200/80 uppercase">Coming soon</p>
-        <h1 className="text-4xl font-semibold tracking-tight text-white">Explore</h1>
-        <p className="text-slate-300">Browse destinations and ideas for your next trip. This page is on its way.</p>
-      </div>
-    </Shell>
-  )
-}
+// Explore (saved plans anyone can browse) is in Explore.tsx
 
 const THEMES: { value: MapTheme; label: string }[] = [{ value: 'auto', label: 'Auto' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]
 const hour = (h: number) => `${((h + 11) % 12) + 1} ${h < 12 ? 'am' : 'pm'}`

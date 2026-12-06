@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from core.config import settings
 from db.database import create_tables
-from routes import auth, auth_pages, chats, hotels, trips
+from routes import auth, auth_pages, chats, hotels, plans, trips
 from schemas.user import UserRegisterRequest
 
 
@@ -58,6 +58,7 @@ app.include_router(auth.router, prefix=settings.API_PREFIX)
 app.include_router(trips.router, prefix=settings.API_PREFIX)
 app.include_router(chats.router, prefix=settings.API_PREFIX)
 app.include_router(hotels.router, prefix=settings.API_PREFIX)
+app.include_router(plans.router, prefix=settings.API_PREFIX)
 app.include_router(auth_pages.router)
 app.mount("/auth-assets", StaticFiles(directory=auth_pages.BACKEND / "auth_assets"), name="auth_assets")
 

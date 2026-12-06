@@ -158,6 +158,11 @@ pip install -r requirements.txt       # if requirements.txt changed
 python scripts/download_datasets.py   # if new datasets were added
 ```
 
+**Saved travel plans** add a `travel_plans` table. Startup creates it in any database. To
+add it to an existing database before starting this version, stop the backend, back the
+database up, and run `python -m scripts.migrate_travel_plans` from `backend/`. It can be
+rerun, and it changes no other table. Details are in [docs/saved-plans.md](docs/saved-plans.md#setup-and-migration).
+
 ## Frontend
 
 A Vite + React app in `frontend/`. Run `cd frontend && npm install && npm run dev`,
@@ -205,6 +210,7 @@ How to use each part of the project, beyond setup:
 | [docs/agent.md](docs/agent.md) | The trip-intake agent and its terminal demo |
 | [docs/data.md](docs/data.md) | Downloading datasets and loading DOT Table 6 and the location tables |
 | [docs/hotels.md](docs/hotels.md) | LiteAPI setup and the hotel search functions |
+| [docs/saved-plans.md](docs/saved-plans.md) | Saving finished plans, the public Explore pages, what's stored and shown, and the migration |
 
 ## Day-to-Day Git Workflow
 

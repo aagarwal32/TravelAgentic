@@ -224,8 +224,12 @@ reads what the latest plan used, so answers given on question cards carry over. 
 (`LIMITS`): 40 messages and 5 plans per chat, 150 messages and 15 plans per user per day.
 Planning from the query box (`POST /api/trips`) checks the daily plan limit too.
 
-Starting and resuming return `{id, pause, constraints, results, message}`; `pause` is the
-card or optional stack to show, or null once planning is done. Graph state is saved with
+Starting and resuming return `{id, pause, can_go_back, constraints, results, message,
+generation}`. `pause` is the card or optional stack to show, or null once planning is done.
+`generation` names a finished run, for saving it as a public plan:
+`{"id": <its final checkpoint id>, "saved_plan_id": <public id or null>}`. It is null while
+a card waits, when a run didn't finish, and when the plan found no flight or hotel. See
+[saved-plans.md](saved-plans.md) and the `/api/plans` routes there. Graph state is saved with
 LangGraph's `SqliteSaver` in the `DATABASE_URL` file (in memory for any other database).
 Each user keeps their newest `MAX_SAVED_TRIPS` (30); starting another deletes the oldest
 and its saved state (not while it's planning or answering: the next new chat does). The graph runs in a worker thread: a second request on a running trip

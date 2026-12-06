@@ -32,7 +32,13 @@ export type TripResponse = {
     hotel_options?: HotelOptions
   }
   message: string | null
+  // The finished run behind the plan (backend routes/trips.py _generation): its id is what
+  // POST /api/plans saves, and saved_plan_id is set once it's saved. null while a card is
+  // waiting or the run didn't finish, and for a plan with no flight or hotel to save.
+  generation?: Generation | null
 }
+
+export type Generation = { id: string; saved_plan_id: string | null }
 
 // Result shapes (subset of backend/services/agent/state.py) the results view reads
 export type Place = { id: string; city: string; state: string; latitude: number; longitude: number; airports: string[] }

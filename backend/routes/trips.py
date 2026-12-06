@@ -15,6 +15,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import func
 
@@ -22,6 +23,7 @@ from core.config import settings
 from core.security import get_current_user
 from db.database import SessionLocal, get_db
 from models.chat import Chat, Message
+from models.travel_plan import TravelPlan
 from models.user import User
 from services.agent.llm import generate
 from services.agent.plan_facts import facts_text, fallback_summary, plan_facts
@@ -29,6 +31,7 @@ from services.agent.prompts import SUMMARY_PROMPT
 from services.agent.graph import PLANNING_RESULTS, build_graph, start_state
 from services.agent.llm import LLMError
 from services.location_service import LocationDataMissing
+from services.travel_plans import finished, saveable
 
 router = APIRouter(prefix="/trips", tags=["trips"])
 
@@ -116,8 +119,9 @@ def _previous_question(snapshot):
 
 
 def _trip(thread_id: str) -> dict:
-    """What the frontend reads: the pause (or None when done), constraints and results, and
-    whether Back can return to an earlier question."""
+    """What the frontend reads: the pause (or None when done), constraints and results,
+    whether Back can return to an earlier question, and the finished run to save
+    (`generation`, see _generation)."""
     snapshot = graph.get_state(_config(thread_id))
     values = snapshot.values
     messages = values.get("messages") or []
@@ -128,7 +132,28 @@ def _trip(thread_id: str) -> dict:
         "constraints": values.get("constraints", {}),
         "results": {key: values[key] for key in PLANNING_RESULTS.values() if key in values},
         "message": None if snapshot.interrupts or not messages else messages[-1].content,
+        "generation": _generation(thread_id, snapshot),
     }
+
+
+def _generation(thread_id: str, snapshot) -> dict | None:
+    """The finished run behind this plan, for saving it (POST /api/plans, routes/plans.py):
+    {"id": the run's final checkpoint id, "saved_plan_id": its saved plan's public id or None}.
+    None while a card is waiting or a run is unfinished (failed, abandoned or still going), and
+    for a plan with no flight or hotel to save. Planning again gives a new id."""
+    if not thread_id.startswith("chat-") or not finished(snapshot) or not saveable(snapshot.values):
+        return None
+    generation_id = snapshot.config["configurable"]["checkpoint_id"]
+    try:
+        with sessions() as db:
+            saved = db.scalar(select(TravelPlan.public_id).join(Chat, Chat.user_id == TravelPlan.user_id)
+                              .where(Chat.id == int(thread_id.removeprefix("chat-")),
+                                     TravelPlan.generation_id == generation_id))
+    except SQLAlchemyError:
+        # The plan still reaches the browser; saving it reports its own error if the database is down
+        log.exception("saved-plan lookup for %s failed", thread_id)
+        saved = None
+    return {"id": generation_id, "saved_plan_id": saved}
 
 
 def _error(status: int, message: str) -> dict:

@@ -67,9 +67,63 @@ or Duffel Links (a hosted checkout — with the live key that means real charges
 React trims usernames while the API stores them as submitted, including whitespace-only
 names that satisfy the length limits.
 
+### O10. Every finished plan is published, and owners can't remove one
+
+A plan that finishes is saved and listed on Explore straight away: `App.tsx` `run` →
+`trackSave` → `POST /api/plans`. The status line says the plan is public. There is no
+private setting, no opt-out, and no route or button to unpublish or delete a saved plan;
+a plan only goes away when its owner's account is deleted (`ON DELETE CASCADE`).
+Public plans carry no account details (see [saved-plans.md](saved-plans.md#what-visitors-see)),
+but they do show the trip's cities, dates, traveler count, budget and hotel picks. The
+details are in `backend/routes/plans.py` and `backend/models/travel_plan.py`. A fix
+needs:
+- `DELETE /api/plans/{id}` for the owner, or an `is_public` flag that the public queries
+  filter on;
+- a "My plans" view;
+- a decision on whether saving should stay automatic.
+
+### O11. An unsaved plan can be lost when its run is
+
+Saving reads the run's final checkpoint (`routes/plans.py` `save_plan`), so a plan can no
+longer be saved once that checkpoint is gone. The save then fails with 404, "no longer
+available". That happens when:
+- the chat plans again (`plan_chat` deletes the thread);
+- the chat is deleted, by hand or past `MAX_SAVED_TRIPS` (`_forget`);
+- the server restarts with a non-SQLite `DATABASE_URL` (O4).
+
+Plans that were already saved are unaffected: they are snapshots.
+
 ---
 
 ## Fixed
+
+### F41. The pagination test counted Strict Mode's repeated initial request
+
+`frontend/tests/explore.spec.ts` assumed exactly one initial list request. The development
+app's `StrictMode` (`src/main.tsx`) replays the loading effect; its aborted first request
+can still reach Playwright's route handler. The test now checks the loaded list before
+counting pagination requests. It still requires exactly offsets 2 then 4, deduplicated
+cards, and pagination ending. The full browser suite passes with this correction.
+
+### F38. Public hotel distances could reveal the requested private area
+
+Hotel coordinates combined with distances from the traveler's requested area could
+locate a home or workplace, even with the area's name omitted. `PlanStay` in
+`schemas/travel_plan.py` now clears those distances on both save and read, including
+older snapshots. City-center distances remain public. The mock follows the same rule.
+
+### F39. Non-finite numbers could make a saved plan unreadable
+
+The saved-plan schemas accepted infinite prices and budgets, which JSON serialization
+could turn into null after validation. Reading that stored plan then failed. All saved-plan
+schemas now reject non-finite numbers before insertion; the existing plan stays available.
+
+### F40. Explore could repeatedly fetch its last page after new plans were saved
+
+`frontend/src/Explore.tsx` used the deduplicated visible count as its next offset.
+Concurrent inserts shifted pages and increased the total, so the last page could contain
+only duplicates forever. It now tracks the offset consumed from each response separately
+from the visible cards. `frontend/tests/explore.spec.ts` covers overlapping pages.
 
 ### F36. Planning from the query box skipped the plan limits (UI feedback 11)
 
