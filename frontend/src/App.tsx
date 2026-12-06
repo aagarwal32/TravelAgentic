@@ -15,6 +15,7 @@ import { BoardingPass } from './BoardingPass.tsx'
 import { applyEdit, describeTrip, editCard, hotelCard, hotelOnlyEdit, type EditField } from './editTrip.ts'
 import { geocode, km, type LngLat } from './map/geo.ts'
 import { TripMap, type Scene } from './map/TripMap.tsx'
+import { EXAMPLES } from './map/idleRoutes.ts'
 import { QuestionCard } from './QuestionCard.tsx'
 import { nightsNeeded } from './cards.ts'
 import { HOTELS_SHOWN, Results } from './Results.tsx'
@@ -40,13 +41,9 @@ function hotelsRequest(c: Record<string, unknown>, answers?: Record<string, Answ
   return parts.join(' ')
 }
 
-// Typed into the empty query box one at a time; short enough to stay on one line
-const EXAMPLES = [
-  'Chicago to Austin, Feb 12–16, $1,500',
-  'Road trip Atlanta → Nashville in January',
-  'NYC for a weekend near Central Park',
-  'Seattle to Denver in March, 2 people',
-]
+// Typed into the empty query box one at a time (short enough to stay on one line); the idle
+// globe draws each one's route behind it (map/idleRoutes.ts)
+const EXAMPLE_TEXTS = EXAMPLES.map((e) => e.text)
 const GREETING = 'Tell me about the trip you have in mind: where you’re starting from, roughly when, and your budget. Or ask me for ideas.'
 const CHAT_LIST_WIDTH = 312 // the floating chats panel and its gap, kept clear on the map (lg screens)
 const COLLAPSED_LIST_WIDTH = 24 // collapsed: just the panel's left margin (the round button overlaps its corner)
@@ -91,7 +88,10 @@ function SessionView({ restore, notice, onEnded }: {
   const [request, setRequest] = useState('')
   // The example trip on screen in the empty query box; Tab fills it in
   const suggestion = useRef('')
-  const showSuggestion = useCallback((text: string) => { suggestion.current = text }, [])
+  // ...and its route on the idle globe, which fades out with the text
+  const [shownExample, setShownExample] = useState<{ text: string; fading: boolean } | null>(null)
+  const showSuggestion = useCallback((text: string) => { suggestion.current = text; setShownExample({ text, fading: false }) }, [])
+  const fadeSuggestion = useCallback(() => setShownExample((e) => e && { ...e, fading: true }), [])
   const [answers, setAnswers] = useState<Record<string, Answer>>({})
   const [loading, setLoading] = useState(false)
   const [searching, setSearching] = useState(false)
@@ -514,6 +514,10 @@ function SessionView({ restore, notice, onEnded }: {
     hotelFocus: mapView === 'hotels', activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
     focusHotel: hotels.find((h) => h.id === pinnedHotel)?.coords, // an open hotel card: fly in close
     via, returning,
+    // The example trip in the empty query box, drawn faintly on the idle globe (home only)
+    idleRoute: !trip && !chatId && !chatMode && !request && shownExample
+      ? (() => { const e = EXAMPLES.find((x) => x.text === shownExample.text); return e && { ...e, fading: shownExample.fading } })()
+      : undefined,
     controls: !!trip, // the map buttons, once a trip is being planned (not on a new chat)
   }
   // Other pages leave the trip as it is and let the globe idle behind them
@@ -738,7 +742,7 @@ function SessionView({ restore, notice, onEnded }: {
                     Tab in the empty box fills it in. */}
                 {!request && (
                   <div className="pointer-events-none absolute inset-x-0 top-3 flex h-6 items-center gap-3 text-left text-lg leading-6">
-                    <span className="min-w-0 flex-1"><TypedSuggestion texts={EXAMPLES} onShow={showSuggestion} /></span>
+                    <span className="min-w-0 flex-1"><TypedSuggestion texts={EXAMPLE_TEXTS} onShow={showSuggestion} onFade={fadeSuggestion} /></span>
                     <kbd aria-hidden className="hidden shrink-0 rounded-md border border-white/15 px-1.5 font-sans text-[11px] leading-5 text-slate-400 sm:block">Tab</kbd>
                   </div>
                 )}
@@ -750,7 +754,7 @@ function SessionView({ restore, notice, onEnded }: {
                     else if (e.key === 'Tab' && !e.shiftKey && !request && suggestion.current) { e.preventDefault(); setRequest(suggestion.current) }
                   }}
                   className="relative block max-h-40 min-h-12 w-full resize-none bg-transparent py-3 text-left text-lg leading-6 text-white outline-none [field-sizing:content]" />
-                <span id="trip-hint" className="sr-only">Press Tab to use the example trip shown, such as: {EXAMPLES[0]}</span>
+                <span id="trip-hint" className="sr-only">Press Tab to use the example trip shown, such as: {EXAMPLE_TEXTS[0]}</span>
               </div>
               <PrimaryButton disabled={!request.trim() || loading}>{loading ? 'Thinking…' : 'Plan trip'}</PrimaryButton>
             </form>

@@ -6,6 +6,8 @@ import { circle, ROLE_LABEL, ROUTE_VIEW, VERDICT_LABEL, type LiveState, type Ver
 import { greatCircle, MAPBOX_TOKEN, prefersReducedMotion, type LngLat } from './geo.ts'
 import type { Preset } from './theme.ts'
 import { MapControls } from './MapControls.tsx'
+import { IdleRoute } from './IdleRoute.tsx'
+import type { IdleRoute as IdleRouteData } from './idleRoutes.ts'
 
 export type Scene = {
   phase: 'idle' | 'intake' | 'searching' | 'results'
@@ -35,6 +37,8 @@ export type Scene = {
   // its layover ("DFW · 2h 10m layover")
   via?: { code: string; coords: LngLat; layover_min: number | null }[]
   returning?: boolean // the route shown is the return flight: drawn red, not blue
+  // Home only: the example trip typed in the query box, drawn faintly on the idle globe
+  idleRoute?: IdleRouteData & { fading: boolean }
 }
 
 // Lines drawn on the map, by light preset: by day darker shades, so they show on the light map
@@ -286,6 +290,7 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
         onDragStart={() => setHeld(true)}
         onDragEnd={() => setTimeout(() => setHeld(false), 2500)}
       >
+        {phase === 'idle' && scene.idleRoute && <IdleRoute key={scene.idleRoute.text} route={scene.idleRoute} preset={preset} />}
         {line && !live && (
           <Source id="route" type="geojson" data={line}>
             <Layer id="route-glow" type="line" slot="top"

@@ -720,6 +720,15 @@ class TripLoopTests(unittest.TestCase):
         self.assertEqual(budget['prefill_value'], COMPLETE['budget'])   # the stand-in finds no flights
         self.assertIn('trip budget', budget['note'])
 
+    def test_the_hotel_budget_is_prefilled_in_whole_dollars(self):
+        # The number box takes no cents: $1,252.37 left is offered as 1252
+        self.start({**self.ONE_WAY, 'trip_nights': 2, 'budget': 1252.37})
+        self.answer({'answers': {}})
+        budget = self.hotels_only()['cards'][-1]
+        self.assertEqual(budget['prefill_value'], 1252)
+        self.assertIsInstance(budget['prefill_value'], int)
+        self.assertIn('$1,252 trip budget', budget['note'])
+
     def test_a_hotel_budget_of_your_own_is_used_and_kept_for_the_next_hotel_search(self):
         self.start({**self.ONE_WAY, 'trip_nights': 2})
         self.answer({'answers': {}})

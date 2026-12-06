@@ -69,12 +69,13 @@ def _money(amount: float) -> str:
 def hotel_budget_card(state: TripState, c: TripConstraints) -> dict:
     """The Search hotels step's hotel budget: prefilled with the traveler's own (set on an
     earlier search) or what's left of the trip budget after the flight, with a note saying
-    which. Left as it is, nothing changes; a new amount is used for this plan's hotels only."""
-    left = budget_left(state)
+    which. Left as it is, nothing changes; a new amount is used for this plan's hotels only.
+    Whole dollars: the number box takes no cents."""
+    left = round(budget_left(state))
     flight = recommended_offer(state.get("flight_offers"))
     own = state.get("hotel_budget_set")
     if own is not None:
-        value = own
+        value = round(own)
         note = f"Your hotel budget from the last hotel search. {_money(left)} of the trip budget is left after the flight."
     elif flight is not None and c.budget:
         value = left

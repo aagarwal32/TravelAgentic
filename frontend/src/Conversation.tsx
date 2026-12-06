@@ -109,7 +109,8 @@ export function Composer({ onSend, busy, disabledReason, autoFocus }: {
 // green and fades to grey. Kept to one line; each stays a while before the next.
 // onShow reports the example on screen, so Tab can fill it in.
 const TYPE_MS = 45, HOLD_MS = 5200, FADE_MS = 450
-export function TypedSuggestion({ texts, onShow }: { texts: string[]; onShow?: (text: string) => void }) {
+// onFade: the text starts fading out (the idle globe's route fades with it)
+export function TypedSuggestion({ texts, onShow, onFade }: { texts: string[]; onShow?: (text: string) => void; onFade?: () => void }) {
   const [index, setIndex] = useState(0)
   const [count, setCount] = useState(0)
   const [leaving, setLeaving] = useState(false)
@@ -125,10 +126,10 @@ export function TypedSuggestion({ texts, onShow }: { texts: string[]; onShow?: (
       const timer = setTimeout(() => setCount((n) => n + 1), TYPE_MS)
       return () => clearTimeout(timer)
     }
-    const hold = setTimeout(() => setLeaving(true), HOLD_MS)
+    const hold = setTimeout(() => { setLeaving(true); onFade?.() }, HOLD_MS)
     const next = setTimeout(() => { setLeaving(false); setCount(0); setIndex((i) => i + 1) }, HOLD_MS + FADE_MS)
     return () => { clearTimeout(hold); clearTimeout(next) }
-  }, [count, text, still])
+  }, [count, text, still, onFade])
   return (
     <span aria-hidden className={`block truncate whitespace-nowrap transition-opacity duration-500 ${leaving ? 'opacity-0' : 'opacity-100'}`}>
       {still ? <span className="text-slate-400">{text}</span>
