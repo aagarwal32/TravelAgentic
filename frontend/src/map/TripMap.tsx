@@ -387,13 +387,15 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
         )}
         {live?.searches.map((q) => {
           const a = where.get(q.from), b = where.get(q.to)
-          if (!a || !b || q.status === 'started') return null
+          // Only searches that found flights get a price; one that found none (or failed) is just
+          // its greyed route (live-search-miss), so no label covers the fares around it
+          if (!a || !b || q.status !== 'done') return null
           const mid = greatCircle(a, b, 2)[1]
           return (
             <Marker key={`price-${q.id}`} longitude={mid[0]} latitude={mid[1]}>
               <motion.span {...drop} className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap shadow-lg
-                ${q.status === 'done' ? 'bg-slate-950/85 text-emerald-200 ring-1 ring-emerald-300/40' : 'bg-slate-950/70 text-slate-400'} light:bg-paper/95`}>
-                {q.status === 'done' ? `$${Math.round(q.cheapest ?? 0)}` : '✕'}
+                bg-slate-950/85 text-emerald-200 ring-1 ring-emerald-300/40 light:bg-paper/95`}>
+                {`$${Math.round(q.cheapest ?? 0)}`}
               </motion.span>
             </Marker>
           )
