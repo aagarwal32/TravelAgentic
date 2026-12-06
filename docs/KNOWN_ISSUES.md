@@ -71,6 +71,58 @@ names that satisfy the length limits.
 
 ## Fixed
 
+### F41. The chat agent answered a question with more trip questions
+
+Asked something before planning ("is Austin fun in March?"), the agent skipped the question
+and asked for the trip's details instead. The chat agent and the planner's intake were
+already separate prompts; `CHAT_PROMPT` (`prompts.py`) told it to "help them decide" every
+detail. It now answers first and asks at most two short questions, only about where from,
+where to and roughly when (the planner asks for the rest).
+
+### F40. A drive with a date window searched hotels from the window's first day only
+
+"Drive to Orlando sometime in March" planned hotels checking in March 1, as if that were the
+date. `stay_dates` (`hotel_search.py`) uses the window's start when there's no flight to
+follow, and searching every day of the window would cost several hotel searches per plan.
+Drives now leave on one day: `compute_missing` asks a drive with a window for an exact day
+(the card has no range). Flights keep their windows.
+
+### F39. Adding nights to a one-way plan searched flights again, and hotel wishes without nights were dropped
+
+A one-way flight planned without nights skipped hotels. Its **Add nights** button opened the
+boarding-pass edit, which re-plans from scratch: the flights were searched again (live Duffel
+searches) and the first plan's results were gone. Separately, the optional cards let you fill
+in the hotel card but not the nights, and hotels were then skipped without a word. Now a plan
+without hotels offers **Search hotels** in the chat, a hotels-only run on the same plan
+(`ask_hotels` in `graph.py`, `POST /api/chats/{id}/plan/hotels`) that keeps the flights. On
+the optional cards, hotel wishes make the nights required (`cards.ts` in the frontend,
+`ask_optional` on the backend).
+
+Follow-up: boarding-pass edits of the nights (one-way flight or drive) and of the hotel wishes
+also searched flights again. They now search hotels only (`hotel_answers` in `ask_hotels`), and
+every other edit asks before planning again. The Search hotels step also takes a hotel budget
+of its own, which may go over the trip budget on purpose (the summary says by how much).
+
+### F38. Flights to or from Alaska and Hawaii couldn't be searched
+
+Anchorage → San Diego (round trip) ended with "no usable origin or destination airports"
+and 0 searches, though Alaska Airlines flies it. The DOT tables we load (Table 1a and
+Table 6) only cover the 48 contiguous states, so all 62 Alaska and 10 Hawaii airports have
+no `dot_market_id`, and flight search only searches airports with a checked market
+(`location_service._search_eligible_airports`). The "no home market" branch of
+`search_airport_codes` used the same list, and without trends `flight_search` read
+`Place.flight_airports`, also empty. Falling back to `Place.airports` wouldn't do:
+Anchorage's closest is MRI (Merrill Field, general aviation).
+
+Now a hand-checked `NO_MARKET_AIRPORTS` list (Alaska and Hawaii airports with scheduled
+service) is the home group for a place without a market, in both places. Lower-48 places
+all have markets, and the radius keeps these airports away from them, so nothing else
+changes. These trips have no fare history: live prices only, no chart or alternatives.
+Two side effects of the same trip are fixed too: the San Diego side's hub was labeled
+"DOT market 32575" (its name came from a fare trend, which needs a market at both ends;
+now `get_market_name` names it), and the card and summary said the airports "could not
+be identified" (the reason now names the city with no airport we can search).
+
 ### F36. Planning from the query box skipped the plan limits (UI feedback 11)
 
 `start_trip` (`POST /api/trips`) made a chat and started planning without the daily plan

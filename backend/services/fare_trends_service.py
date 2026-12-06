@@ -407,6 +407,11 @@ def _market_names(db: Session, market_ids: set[int]) -> dict[int, str]:
     return {market_id: market for market_id, market in db.execute(query)}
 
 
+def get_market_name(db: Session, market_id: int) -> str | None:
+    """A DOT market's Table 6 name ("Los Angeles, CA (Metropolitan Area)"), or None."""
+    return _market_names(db, {market_id}).get(market_id)
+
+
 def _market_route(db: Session, origin_market_id: int | None,
                   dest_market_id: int | None) -> tuple[_Route | None, dict | None]:
     """The route between two DOT market ids. Returns (route, None), or (None, a no_history result)."""

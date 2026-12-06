@@ -2,14 +2,15 @@
 // the usage limits. Planning from a chat streams like the trip routes (api.ts).
 import { fetchPrivate, readTripStream, type OnEvent, type OnStep } from './api.ts'
 import * as mock from './mock.ts'
-import type { TripResponse } from './types.ts'
+import type { Answer, TripResponse } from './types.ts'
 
 const useMock = import.meta.env?.VITE_USE_MOCK !== 'false'
 
 export type ChatMessage = {
   id: number | string; role: 'user' | 'assistant'; content: string
-  kind: 'chat' | 'plan' | 'summary' // plan: a planning request; summary: the agent's summary of a plan
-  stopped?: boolean // a planning request left while the planner was asking questions
+  // plan: a planning request; hotels: Search hotels on the current plan; summary: the agent's summary of a plan
+  kind: 'chat' | 'plan' | 'hotels' | 'summary'
+  stopped?: boolean // a planning request (or Search hotels) left while its questions were open
   created_at: string | null
 }
 export type Chat = { id: string; title: string | null; messages: ChatMessage[]; trip: TripResponse | null }
@@ -70,6 +71,28 @@ export async function planChat(id: string, onStep?: OnStep, signal?: AbortSignal
 export async function stopPlan(id: string): Promise<Chat> {
   if (useMock) return { id, title: null, messages: mockChats.get(id)?.messages ?? [], trip: null }
   const res = await fetchPrivate(`/api/chats/${encodeURIComponent(id)}/plan/stop`, { method: 'POST' })
+  if (!res.ok) throw await failure(res)
+  return res.json()
+}
+
+// Search hotels on the chat's finished plan, without searching flights again: the planner asks
+// for the nights (when missing) and hotel wishes (answered with resumeTrip), then searches
+// hotels and adds a new summary. Streamed like a trip.
+// With answers (a hotel-only boarding-pass edit: new nights or hotel wishes), it searches at
+// once instead of opening the hotel cards.
+export async function searchHotels(id: string, onStep?: OnStep, signal?: AbortSignal, onEvent?: OnEvent,
+  answers?: Record<string, Answer>): Promise<TripResponse> {
+  if (useMock) return mock.searchHotels(id, answers, onStep, onEvent)
+  const res = await fetchPrivate(`/api/chats/${encodeURIComponent(id)}/plan/hotels?stream=true`, {
+    method: 'POST', signal, ...(answers ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers }) } : {}) })
+  if (!res.ok || !res.body) throw await failure(res)
+  return readTripStream(res.body, onStep, onEvent)
+}
+
+// Cancel Search hotels while its cards are open: the plan stays as it was. Returns the chat.
+export async function stopHotels(id: string): Promise<Chat> {
+  if (useMock) return { id, title: null, messages: mockChats.get(id)?.messages ?? [], trip: await mock.cancelHotels(id) }
+  const res = await fetchPrivate(`/api/chats/${encodeURIComponent(id)}/plan/hotels/stop`, { method: 'POST' })
   if (!res.ok) throw await failure(res)
   return res.json()
 }

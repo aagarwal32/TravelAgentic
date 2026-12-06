@@ -16,6 +16,7 @@ from services.agent.state import (CoverageNote, FlightOffers, TripConstraints, T
                                   flight_skip_reason)
 from services.airlines import AIRLINES, airline_name, flies_with, google_flights_url
 from services.duffel_client import DuffelError, DuffelSearchBlocked
+from services.location_service import no_market_airport_codes, place_label
 from services.flight_service import _initial_departure_dates, _search_offers, _shortlist_offers, recommended_offer
 
 MAX_SEARCHES_PER_TRIP = 10
@@ -209,6 +210,24 @@ def airport_positions(codes: set[str]) -> dict[str, list[float]]:
     return {code: [lon, lat] for code, lon, lat in rows}
 
 
+AIRLINES_PER_SEARCH = 6
+
+
+def _airlines(offers: list[dict]) -> list[dict]:
+    """The airlines a search found, most offers first, with their logos when Duffel gave
+    them: the live panel shows them as the sources the agent looked through."""
+    counts: dict[str, int] = {}
+    logos: dict[str, str] = {}
+    for offer in offers:
+        for leg in (offer["outbound"], offer.get("inbound")):
+            for carrier in (leg or {}).get("carriers", []):
+                counts[carrier] = counts.get(carrier, 0) + 1
+                if (leg.get("logos") or {}).get(carrier):
+                    logos.setdefault(carrier, leg["logos"][carrier])
+    ranked = sorted(counts, key=lambda name: (-counts[name], name))[:AIRLINES_PER_SEARCH]
+    return [{"name": name, **({"logo": logos[name]} if name in logos else {})} for name in ranked]
+
+
 def flight_search(state: TripState) -> dict:
     """Probe dates on the main route, widen to the other routes, then spend the rest.
 
@@ -265,12 +284,19 @@ def flight_search(state: TripState) -> dict:
         if not isinstance(codes, list) or not codes:
             # Without trends: the place's own airport only, the closest one with a DOT
             # market (flight_airports is closest first). Older saved places lack it.
-            codes = (place.flight_airports if place.flight_airports is not None else place.airports)[:1]
+            codes = ((place.flight_airports if place.flight_airports is not None else place.airports)[:1]
+                     or no_market_airport_codes(place)[:1])   # Alaska and Hawaii have no market
         selected = [code.strip().upper() for code in codes
                     if isinstance(code, str) and re.fullmatch(r"[A-Z]{3}", code.strip().upper())]
         airports[side] = list(dict.fromkeys(selected))
-    if not airports["origin"] or not airports["destination"]:
-        result["reason"] = "no usable origin or destination airports"
+    unsearchable = [(side, place) for side, place in (("origin", c.origin_place), ("destination", c.destination_place))
+                    if not airports[side]]
+    if unsearchable:
+        # Said plainly in the card and the summary: which city, and that no airport near it
+        # is one we can search (not that the airports "couldn't be identified")
+        side, place = unsearchable[0]
+        result["reason"] = (f"no airport we can search flights {'from' if side == 'origin' else 'to'} "
+                            f"near {place_label(place)}")
         return {"flight_offers": result}
 
     # Narrow candidate bounds before using trend dates as calendar-heuristic seeds.
@@ -383,7 +409,8 @@ def flight_search(state: TripState) -> dict:
         if log["error"]:
             emit("flight_search", id=search_id, status="failed", error=log["error"])
         elif log["offers"]:
-            emit("flight_search", id=search_id, status="done", offers=log["offers"], cheapest=log["cheapest_total"])
+            emit("flight_search", id=search_id, status="done", offers=log["offers"], cheapest=log["cheapest_total"],
+                 airlines=_airlines(found_per_search[-1]))
         else:
             emit("flight_search", id=search_id, status="empty")
 

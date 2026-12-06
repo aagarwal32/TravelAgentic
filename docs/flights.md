@@ -9,6 +9,11 @@ starts with its own counter. Use a live key only for the pre-demo run.
 
 `services/flight_service.py` builds one-way and round-trip offer requests, parses
 usable USD offers cheapest first, and calculates connection and baggage metrics.
+Each slice also keeps, when Duffel gives them (`_slice_extras`): its `connections`
+(airport, city, layover minutes), every airport's `[lon, lat]`, and each airline's
+`logo_symbol_url` (its tail logo) by name. The map draws the route through the
+connections with their layovers, the flight card shows the logos, and each finished
+search's `flight_search` event lists the `airlines` it found for the live panel.
 `refresh_offer` refetches an individual offer through the same daily guard so a
 caller can confirm its fare, expiry and baggage before displaying it. Duffel may
 change the fare or provide additional details on refresh. [Get a single offer](https://duffel.com/docs/api/v2/offers#get-a-single-offer)

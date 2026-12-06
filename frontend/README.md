@@ -29,11 +29,23 @@ trips are typed out letter by letter (green fading to grey, one line each;
   in what it learned and asks only what's still missing (or searches at once).
 - The chat shows the conversation, then the plan (questions, the live map, the results)
   where it was started, then the agent's short summary; you can keep chatting about the
-  plan and plan again. Boarding-pass edits re-plan inside the same chat.
+  plan and plan again. Boarding-pass edits re-plan inside the same chat, after a confirm
+  ("This plans the trip again"; Cancel goes back to the editor with the change kept). A
+  flight's corner ("Flight · One-way") switches it between one-way and round trip. Once
+  the plan has finished, two edits search hotels only and keep the flights: the nights of a
+  one-way flight or a drive, and the hotel wishes (the bed icon in the corner, next to the
+  travelers and budget icons; `hotelCard`/`hotelOnlyEdit` in `editTrip.ts`).
 - Question cards have **Back** (the previous question) and **Stop planning** (back to the chat,
   `POST /api/chats/{id}/plan/stop`; the divider then reads "Planning stopped"). On the optional
   cards, clicking a chosen option again clears it. Travelers isn't asked: it's 1 unless the
   request says otherwise.
+- A finished plan offers **Search hotels** (amber, a magnifying glass) under the summary, or
+  **Edit hotel search** when hotels were found. It's a step of its own in the chat ("Search
+  hotels in San Diego, CA"): the nights (required), the hotel card and the hotel budget
+  (filled in with what the flight leaves, with a note), then a hotels-only search on the
+  same plan (`searchHotels`/`stopHotels` in `chats.ts`). After 10 in a chat it says so instead. The flights stay where they were, with the first summary; the hotels show under
+  the new step (`Results` `part`), then a new summary. Only the latest search keeps its hotels.
+  On the optional cards, hotel wishes make the nights required (`cards.ts`).
 - Deleting a chat (the trash icon on hover) asks in its row: Cancel or Delete.
 - Usage limits (per chat and per day) come back as a message saying what to do.
 - Clicking a hotel card opens it in place with the hotel's details (`hotels.ts`,
@@ -82,6 +94,21 @@ The app follows the map: light by day, dark at night (US Central time), or whate
   a darker blue route, a red destination pin, and white hotel price pills with dark text (the
   selected one dark). `amber-300` isn't mirrored, so fills and outlines stay golden; amber
   text on hotel cards becomes a blue link or grey by day.
+- The idle globe (home, empty query box) draws each example trip's route as it's typed in the
+  box (`map/idleRoutes.ts`, `map/IdleRoute.tsx`): circles pulse at the start, any connection
+  and the end, the line (dashed for a drive) fades out with the text, and the camera doesn't
+  move. A lone city only pulses. Nothing with reduced motion.
+- Map buttons (`map/MapControls.tsx`, large screens, once a trip is being planned): zoom in and out, and a
+  compass pad that faces the camera north, east, south or west; the middle needle turns with
+  the map and faces north again. Not in the browser tests: they run without a Mapbox token.
+- Hotel review scores are a colored pill by the card's label (`RatingPill` in `Results.tsx`):
+  8+ Great (green), 6–7.9 Okay (yellow), below 6 Poor (red). The hotel's key photo fills the
+  card's left side; it's also first in the opened card's gallery, to see it full size.
+- Flight cards: each flight (going, and coming back) leads with its airline's logo
+  (`AirlineLogo.tsx`; initials without one) and lists its connections ("1 stop (DFW)").
+  Clicking a flight's route line shows that flight on the map: the departure in blue, the
+  return in red, through its connections, each marked with its layover. While flights are
+  searched, the live panel lists the airlines found, with their logos.
 
 ## Sign in
 

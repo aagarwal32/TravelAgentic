@@ -43,13 +43,39 @@ first request ─► extract ─┬─ required detail missing → clarify      
   - Left as it was, nothing is sent and the request's wishes are kept. Changed, its answer
     (tags and text as one line) replaces `hotel_amenities`, `hotel_area` and
     `hotel_preferences`, so a removed tag is gone.
+  - A one-way flight without nights also gets the nights card here (optional: it may need
+    no hotel). Once the hotel card asks for something (an answer, or what it started with
+    when left as it was), the nights are needed: the frontend says so on the card and keeps
+    the button off (`nightsNeeded` in `frontend/src/cards.ts`), and the backend asks the
+    cards again with `NIGHTS_FOR_HOTELS` (`cards_error`) rather than skip hotels silently.
+    Clearing the hotel card makes the nights optional again.
+- **`ask_hotels`** (`graph.py`) is **Search hotels** on a finished plan, offered in the chat
+  under every finished plan ("Edit hotel search" when hotels were found). `POST
+  /api/chats/{id}/plan/hotels` runs the same plan again with `hotels_only` set: `START`
+  goes to `ask_hotels`, which asks for:
+  - the nights: required. Empty when the trip has no stay length; filled in when the stay is
+    measured in nights (a one-way flight or a drive), so they can change without new flights;
+  - the hotel card;
+  - the **hotel budget**: filled in with what's left of the trip budget after the
+    recommended flight (`budget_left`), or the traveler's own from an earlier search, with a
+    note saying which. A new amount is saved as `hotel_budget_set` and `hotel_search` uses
+    it instead of what's left, even above the trip budget (the summary then says by how
+    much: `over_total_note` in `plan_facts.py`). It lives only in this plan's state, so
+    planning again drops it.
+
+  Then `extract` saves the answers and goes straight to `hotel_search` and a new summary.
+  Flight trends and flight search don't run, so the flights stay as they were. `{"cancel":
+  true}` (`POST .../plan/hotels/stop`) ends without changes. A hotel-only boarding-pass edit
+  (a one-way flight's or a drive's nights, or the hotel wishes from the bed icon) sends the
+  answers with the request (`hotel_answers`): `ask_hotels` uses them without pausing. A
+  chat gets `MAX_HOTEL_SEARCHES_PER_CHAT` (10) of these; cancelled ones don't count.
 
 | Card | Input |
 |---|---|
 | Fly or drive, one-way or round trip (flights only), layovers | buttons |
 | Travelers, budget | number |
 | Return date | calendar (from the earliest departure) |
-| Departure date | calendar for one date or a range, **or** typed text ("sometime in March") |
+| Departure date | calendar for one date or a range, **or** typed text ("sometime in March"); a drive picks one day |
 | Which place ("Which Greenville?") | buttons, **or** typed text (see [Places](#places-origin-and-destination)) |
 | Origin, destination, activities, hotel | typed text |
 
@@ -102,6 +128,11 @@ A departure is either an **exact date** (`depart_date`) or a **departure window*
 leave on *any* day from December 1 to December 31. The window only describes the
 departure; the user can also supply a fixed return date or a number of nights.
 Any departure selected later must satisfy those details too.
+
+Windows are for flights only. A drive's hotels are booked from its departure day, and a
+window would only search the window's first day, so `compute_missing` asks a drive with a
+window for one day. The card has no range (`exact_only`), says why (`hint`), and a window
+typed in answer is asked again (`ERROR_TEXT["depart_date_drive"]`).
 
 A round trip needs a return date or a stated stay length. If neither is known,
 an exact departure asks for the return date and a departure window asks for nights:
@@ -223,6 +254,8 @@ the thread above. The chat routes need sign-in too:
 | `POST /api/chats/{id}/messages {text}` | The next message; streams the reply as `{"type": "chat"}`, `{"type": "text", "delta"}` pieces, then `{"type": "message"}` (or `{"error", "status"}`) |
 | `GET /api/chats/{id}` | Messages (`kind`: `chat`, `plan` for a planning request, `summary` for the plan summary), the plan as the trip routes return it (or null), and usage against the limits |
 | `POST /api/chats/{id}/plan {request?}` | Plans from the conversation (condensed by one AI call, `CONDENSE_PROMPT`) or from `request` (a boarding-pass edit); streams like the trip routes. Planning again starts the plan over |
+| `POST /api/chats/{id}/plan/hotels` | **Search hotels** on the chat's finished plan, without searching flights again: adds a `hotels` message ("Search hotels in San Diego, CA", plus "for 4 nights" or "with new hotel wishes: ..." for an edit), then runs `ask_hotels` (its cards are answered with `POST /api/trips/{id}/resume`), `hotel_search` and a new summary. Optional body `{"answers": {"trip_nights": {"value": n}, "hotel_preferences": {"text": "..."}}}` searches at once without the cards. Not counted as a plan or a message; `429` after 10 in a chat. `409` unless the plan has finished |
+| `POST /api/chats/{id}/plan/hotels/stop` | **Cancel** on the Search hotels cards: the plan stays as it was (no search, no summary) and the `hotels` message is marked `stopped`. `409` unless those cards are open |
 | `POST /api/chats/{id}/plan/stop` | **Stop planning** on a question card: drops the unfinished plan (the chat is back to chatting) and marks its request `stopped`, which the chat reply and `CONDENSE_PROMPT` read as "nothing was planned". Still counts toward the plan limits. `409` unless the plan is waiting on questions |
 
 Replies use `CHAT_PROMPT` (US trips only, short, never a live price) with the newest 12
@@ -624,7 +657,10 @@ from Table 6's newest quarter, used for flight search's coverage notes.
    HHR is never searched), then the alternative's, near miss's and hub's
    main airport. When the home market has no searchable airport (Portsmouth, NH:
    PSM isn't verified), the hub's main airport comes first. Without a home market,
-   only verified place-associated codes enter the home group. A non-null market or membership in `Place.airports` alone is
+   only verified place-associated codes enter the home group, then the place's
+   hand-checked Alaska/Hawaii airports (`NO_MARKET_AIRPORTS`: DOT's tables cover only
+   the 48 contiguous states, so ANC or HNL have no market and would otherwise never
+   be searched). A non-null market or membership in `Place.airports` alone is
    insufficient. `options[].airports` lists the whole market, main first.
 5. **Budget:** estimate flights using the home route's selection fare times the
    number of travelers, multiplied by two for a round trip and one for one-way.

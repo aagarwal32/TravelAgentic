@@ -221,7 +221,10 @@ does not read the Table 1a download, download files or ingest rows.
 This conservative rule can omit legitimate name-matched or unmapped commercial
 airports. Without a home market, only verified codes already associated with the
 place form the home search group, followed by the alternative's and near miss's
-main airports. Without evidence that group is empty. Inside a market, airports are
+main airports, then any of the place's `NO_MARKET_AIRPORTS` (`location_service.py`):
+hand-checked Alaska and Hawaii airports with scheduled service, which DOT's tables
+leave out because they cover only the 48 contiguous states. Without either, that
+group is empty. Inside a market, airports are
 ranked by `passengers`, then unrounded city-to-airport distance and IATA.
 Historical eligibility is not proof of currently bookable service. More complete
 coverage requires reliable source evidence or retained provenance.

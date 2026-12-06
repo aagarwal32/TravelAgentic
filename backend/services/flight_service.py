@@ -4,7 +4,7 @@ from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -167,7 +167,7 @@ def _parse_slice(value: dict) -> "FlightSlice":
                     or any(not isinstance(stop, dict) for stop in intermediate_stops)):
                 raise ValueError
             stops += len(intermediate_stops)
-        return {
+        parsed = {
             "origin": segments[0]["origin"]["iata_code"],
             "destination": segments[-1]["destination"]["iata_code"],
             "depart_at": segments[0]["departing_at"],
@@ -176,8 +176,69 @@ def _parse_slice(value: dict) -> "FlightSlice":
             "stops": stops,
             "carriers": carriers,
         }
+        parsed.update(_slice_extras(segments, carriers))
+        return parsed
     except (KeyError, TypeError, ValueError):
         raise DuffelError("Duffel returned an invalid flight slice") from None
+
+
+def _coords(airport: dict) -> Optional[list[float]]:
+    """[lon, lat] from a Duffel airport, or None when it has no usable position."""
+    lat, lon = airport.get("latitude"), airport.get("longitude")
+    if isinstance(lat, (int, float)) and isinstance(lon, (int, float)) and not isinstance(lat, bool) \
+            and -90 <= lat <= 90 and -180 <= lon <= 180:
+        return [float(lon), float(lat)]
+    return None
+
+
+def _logo(segment: dict) -> Optional[str]:
+    """The airline's square symbol (its tail logo) from Duffel, operating carrier first."""
+    for field in ("operating_carrier", "marketing_carrier"):
+        url = (segment.get(field) or {}).get("logo_symbol_url") if isinstance(segment.get(field), dict) else None
+        if isinstance(url, str) and url.startswith("https://"):
+            return url
+    return None
+
+
+def _slice_extras(segments: list[dict], carriers: list[str]) -> dict:
+    """What the map and the flight card show beyond the summary, each only when known:
+    - connections: the airports where the traveler changes planes, with the layover in
+      minutes (both times are local to that airport, so plain subtraction is right) and
+      its position;
+    - airports: [lon, lat] of every airport on the slice, for drawing its route;
+    - logos: each airline's symbol by name (as in carriers)."""
+    extras: dict = {}
+    connections = []
+    for before, after in zip(segments, segments[1:]):
+        airport = before["destination"]
+        try:
+            minutes = int((datetime.fromisoformat(after["departing_at"]).replace(tzinfo=None)
+                           - datetime.fromisoformat(before["arriving_at"]).replace(tzinfo=None)).total_seconds() // 60)
+        except ValueError:
+            minutes = None
+        connection = {"airport": airport["iata_code"],
+                      "layover_min": minutes if minutes is not None and minutes >= 0 else None}
+        if isinstance(airport.get("city_name"), str):
+            connection["city"] = airport["city_name"]
+        connections.append(connection)
+    if connections:
+        extras["connections"] = connections
+    airports = {}
+    for segment in segments:
+        for field in ("origin", "destination"):
+            point = _coords(segment[field])
+            if point:
+                airports[segment[field]["iata_code"]] = point
+    if airports:
+        extras["airports"] = airports
+    logos = {}
+    for segment, carrier in zip(segments, carriers):
+        url = _logo(segment)
+        if url and carrier not in logos:
+            logos[carrier] = url
+    if logos:
+        extras["logos"] = logos
+    return extras
 
 
 RED_EYE_HOURS = (time(1), time(4))  # local night hours that make a flight a red-eye

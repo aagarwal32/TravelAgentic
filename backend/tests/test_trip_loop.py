@@ -19,7 +19,7 @@ from location_fixtures import (DALLAS_FORT_WORTH_MARKET, GREENVILLE_SC_MARKET, S
                                airport_rows, location_engine)
 from services.agent import llm
 from services.agent.graph import build_graph, parse_line, start_state
-from services.agent.nodes.clarify import (COULD_NOT_UNDERSTAND, ERROR_TEXT, PLACE_NOT_FOUND, QUESTIONS,
+from services.agent.nodes.clarify import (COULD_NOT_UNDERSTAND, ERROR_TEXT, NIGHTS_FOR_HOTELS, PLACE_NOT_FOUND, QUESTIONS,
                                           build_card, merge_answers)
 from services.agent.nodes.extract import parse_json_object
 from services.agent.prompts import EXTRACT_PROMPT
@@ -633,6 +633,157 @@ class TripLoopTests(unittest.TestCase):
         stack = self.start(trip)
         fields = [card['field'] for card in stack['cards']] if stack and stack.get('type') == 'optional_cards' else []
         self.assertNotIn('trip_nights', fields)
+
+    ONE_WAY = {**{k: v for k, v in COMPLETE.items() if k != 'return_date'}, 'trip_type': 'one_way'}
+
+    def test_hotel_wishes_without_nights_ask_for_the_nights(self):
+        self.start(self.ONE_WAY)
+        again = self.answer({'answers': {'hotel_preferences': {'text': 'a quiet room'}}},
+                            {'hotel_preferences': 'a quiet room'})
+        # Asked again, filled in with the wishes, instead of skipping hotels silently
+        self.assertEqual(again['type'], 'optional_cards')
+        self.assertEqual(again['error'], NIGHTS_FOR_HOTELS)
+        self.assertEqual([c['field'] for c in again['cards']], ['hotel_preferences', 'trip_nights'])
+        self.assertEqual(again['cards'][0]['prefill']['text'], 'a quiet room')
+        self.assertIsNone(self.answer({'answers': {'trip_nights': {'value': 3}}}))
+        self.assertEqual(self.constraints()['trip_nights'], 3)
+        self.hotels.assert_called_once()
+
+    def test_prefilled_hotel_wishes_need_nights_until_the_card_is_cleared(self):
+        stack = self.start({**self.ONE_WAY, 'hotel_preferences': 'a quiet room'})
+        self.assertIn('trip_nights', [c['field'] for c in stack['cards']])
+        again = self.answer({'answers': {}})   # skipping everything: the wishes still need nights
+        self.assertEqual(again['error'], NIGHTS_FOR_HOTELS)
+        # Cleared: no hotels wanted, so nights are optional again and the plan finishes
+        self.assertIsNone(self.answer({'answers': {'hotel_preferences': {'text': ''}}}))
+        self.assertIsNone(self.constraints()['hotel_preferences'])
+        self.hotels.assert_not_called()
+
+    def hotels_only(self):
+        """Search hotels on the finished plan (POST /chats/{id}/plan/hotels)."""
+        return self._pause(self.graph.invoke({'hotels_only': True, 'pending_answers': [], 'cards_error': None},
+                                             self.config))
+
+    def test_search_hotels_adds_hotels_without_searching_flights_again(self):
+        self.start(self.ONE_WAY)
+        self.assertIsNone(self.answer({'answers': {}}))   # no nights: hotels skipped
+        before = self.graph.get_state(self.config).values
+        self.assertEqual(before['hotel_options']['status'], 'skipped')
+        self.flights.reset_mock()
+        cards = self.hotels_only()
+        self.assertEqual(cards['type'], 'hotel_cards')
+        self.assertEqual([(c['field'], c.get('required')) for c in cards['cards']],
+                         [('trip_nights', True), ('hotel_preferences', None), ('hotel_budget', None)])
+        self.assertNotIn('prefill_value', cards['cards'][0])   # no nights yet: empty
+        self.assertIsNone(self.answer({'answers': {'trip_nights': {'value': 3}}}))
+        after = self.graph.get_state(self.config).values
+        self.flights.assert_not_called()
+        self.hotels.assert_called_once()
+        self.assertEqual(after['flight_offers'], before['flight_offers'])
+        self.assertEqual(after['hotel_options']['status'], 'empty')   # searched (the stand-in finds none)
+        self.assertEqual(after['constraints']['trip_nights'], 3)
+        self.assertFalse(after['hotels_only'])
+
+    def test_search_hotels_asks_again_without_nights_and_can_be_cancelled(self):
+        self.start(self.ONE_WAY)
+        self.answer({'answers': {}})
+        before = self.graph.get_state(self.config).values
+        self.hotels_only()
+        again = self.answer({'answers': {}})
+        self.assertEqual((again['type'], again['error']), ('hotel_cards', NIGHTS_FOR_HOTELS))
+        self.assertIsNone(self.answer({'cancel': True}))
+        after = self.graph.get_state(self.config).values
+        self.hotels.assert_not_called()
+        self.assertEqual(after['hotel_options'], before['hotel_options'])
+        self.assertEqual(after['constraints'], before['constraints'])
+        self.assertFalse(after['hotels_only'])
+
+    def test_search_hotels_again_asks_only_the_hotel_card_when_the_stay_is_known(self):
+        self.start(COMPLETE)
+        self.answer({'answers': {}})   # round trip: hotels searched, none found
+        cards = self.hotels_only()
+        # A round trip's stay follows its return flight: no nights card
+        self.assertEqual([c['field'] for c in cards['cards']], ['hotel_preferences', 'hotel_budget'])
+        self.assertIsNone(self.answer({'answers': {'hotel_preferences': {'text': 'pool'}}},
+                                      {'hotel_amenities': ['pool']}))
+        self.assertEqual(self.constraints()['hotel_amenities'], ['pool'])
+        self.assertEqual(self.hotels.call_count, 2)
+
+    def test_the_hotel_budget_card_starts_with_what_the_flight_leaves(self):
+        self.start({**self.ONE_WAY, 'trip_nights': 2})
+        self.answer({'answers': {}})
+        cards = self.hotels_only()
+        nights, budget = cards['cards'][0], cards['cards'][-1]
+        # A one-way trip's nights can change without new flights: offered, filled in
+        self.assertEqual((nights['field'], nights['required'], nights['prefill_value']), ('trip_nights', True, 2))
+        self.assertEqual(budget['field'], 'hotel_budget')
+        self.assertEqual(budget['prefill_value'], COMPLETE['budget'])   # the stand-in finds no flights
+        self.assertIn('trip budget', budget['note'])
+
+    def test_the_hotel_budget_is_prefilled_in_whole_dollars(self):
+        # The number box takes no cents: $1,252.37 left is offered as 1252
+        self.start({**self.ONE_WAY, 'trip_nights': 2, 'budget': 1252.37})
+        self.answer({'answers': {}})
+        budget = self.hotels_only()['cards'][-1]
+        self.assertEqual(budget['prefill_value'], 1252)
+        self.assertIsInstance(budget['prefill_value'], int)
+        self.assertIn('$1,252 trip budget', budget['note'])
+
+    def test_a_hotel_budget_of_your_own_is_used_and_kept_for_the_next_hotel_search(self):
+        self.start({**self.ONE_WAY, 'trip_nights': 2})
+        self.answer({'answers': {}})
+        self.hotels_only()
+        self.assertIsNone(self.answer({'answers': {'hotel_budget': {'value': 5000}}}))
+        values = self.graph.get_state(self.config).values
+        self.assertEqual(values['hotel_budget_set'], 5000)
+        self.assertEqual((values['hotel_options']['hotel_budget'], values['hotel_options']['budget_set']), (5000, True))
+        self.assertEqual(self.hotels.call_args.kwargs['max_total'], 5000)   # over the $300 trip budget: allowed
+        again = self.hotels_only()['cards'][-1]
+        self.assertEqual(again['prefill_value'], 5000)
+        self.assertIn('last hotel search', again['note'])
+
+    def test_answers_given_up_front_search_hotels_without_asking(self):
+        self.start({**self.ONE_WAY, 'trip_nights': 2})
+        self.answer({'answers': {}})
+        self.flights.reset_mock()
+        self.hotels.reset_mock()
+        done = self._pause(self.graph.invoke({'hotels_only': True, 'pending_answers': [], 'cards_error': None,
+                                              'hotel_answers': {'trip_nights': {'value': 4}}}, self.config))
+        self.assertIsNone(done)
+        values = self.graph.get_state(self.config).values
+        self.assertEqual(values['constraints']['trip_nights'], 4)
+        self.assertIsNone(values['hotel_answers'])
+        self.flights.assert_not_called()
+        self.hotels.assert_called_once()
+
+    def test_wishes_up_front_on_a_trip_without_nights_open_the_cards(self):
+        self.start(self.ONE_WAY)
+        self.answer({'answers': {}})
+        self.ai.side_effect = [json.dumps({'hotel_amenities': ['pool']})]
+        cards = self._pause(self.graph.invoke({'hotels_only': True, 'pending_answers': [], 'cards_error': None,
+                                               'hotel_answers': {'hotel_preferences': {'text': 'pool'}}}, self.config))
+        self.assertEqual((cards['type'], cards['error']), ('hotel_cards', NIGHTS_FOR_HOTELS))
+
+    DRIVE_WINDOW = {**{k: v for k, v in FLEXIBLE.items() if k != 'trip_type'}, 'mode': 'drive', 'trip_nights': 2}
+
+    def test_a_drive_with_a_window_asks_for_one_departure_day(self):
+        card = self.start(self.DRIVE_WINDOW)
+        self.assertEqual(card['card']['field'], 'depart_date')
+        self.assertTrue(card['card']['exact_only'])
+        self.assertEqual(card['card']['hint'], 'A road trip needs one departure day. You said between Mar 1 and Mar 31.')
+        self.answer({'value': '2099-03-10'})
+        c = self.constraints()
+        self.assertEqual((c['depart_date'], c['flexible_start'], c['flexible_end']), ('2099-03-10', None, None))
+
+    def test_a_drive_answered_with_a_window_is_asked_again(self):
+        self.start(self.DRIVE_WINDOW)
+        again = self.answer({'value': {'start': '2099-03-01', 'end': '2099-03-05'}})
+        self.assertEqual((again['card']['field'], again['error']), ('depart_date', ERROR_TEXT['depart_date_drive']))
+
+    def test_a_flight_keeps_its_window(self):
+        stack = self.start({**FLEXIBLE, 'trip_nights': 3})
+        self.assertEqual(stack['type'], 'optional_cards')
+        self.assertNotIn('exact_only', build_card('depart_date', TripConstraints(**FLEXIBLE)))
 
     def test_return_card_never_asks_latest_date_back(self):
         card = build_card('return_date', TripConstraints(**FLEXIBLE))

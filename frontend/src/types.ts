@@ -15,6 +15,13 @@ export type Card = {
   // place), and what it starts with (the request's hotel wishes)
   tags?: string[]
   prefill?: { tags: string[]; text: string }
+  required?: boolean // on the hotel cards: the nights
+  // Number cards on the hotel cards: what they start with (the nights; the hotel budget: what's
+  // left after the flight, or the traveler's own), and a note saying where it came from
+  prefill_value?: number
+  note?: string
+  exact_only?: boolean // the departure card of a drive: one day, no range
+  hint?: string // a short note under the question (why it's asked again)
 }
 
 // What resuming the graph takes: a picked value or typed text, never both.
@@ -22,7 +29,9 @@ export type Answer = { value: unknown } | { text: string }
 
 export type Pause =
   | { type: 'required_question'; card: Card; error: string | null }
-  | { type: 'optional_cards'; cards: Card[] }
+  | { type: 'optional_cards'; cards: Card[]; error?: string | null }
+  // Search hotels on a finished plan (graph.ask_hotels): the nights when missing, and the hotel card
+  | { type: 'hotel_cards'; cards: Card[]; error?: string | null }
 
 // Response of POST /api/trips and POST /api/trips/{id}/resume.
 export type TripResponse = {
@@ -44,6 +53,10 @@ export type Place = { id: string; city: string; state: string; latitude: number;
 export type FlightSlice = {
   origin: string; destination: string; depart_at: string; arrive_at: string
   duration_min: number; stops: number; carriers: string[]
+  // Each only when the flight provider gave it (flight_service._slice_extras)
+  connections?: { airport: string; city?: string; layover_min: number | null }[]
+  airports?: Record<string, [number, number]> // IATA -> [lon, lat]
+  logos?: Record<string, string> // airline name -> its symbol (tail logo) URL
 }
 export type FlightOffer = {
   offer_id: string; total_amount: number; per_person: number; currency: string; expires_at: string
@@ -96,6 +109,7 @@ export type HotelPick = {
   total_price: number; per_night: number; rating: number | null; distance_km: number
   matched_amenities?: string[]; missing_amenities?: string[]; preference_fit?: 'good' | 'partial'; preference_why?: string
   latitude?: number; longitude?: number; address?: string
+  photo?: string // the hotel's key photo: the card's thumbnail (left out of its gallery)
 }
 export type HotelArea = {
   query: string; name: string | null; km_from_city_center: number | null
@@ -104,7 +118,7 @@ export type HotelArea = {
 }
 export type HotelOptions = {
   status: string; reason?: string; checkin?: string; checkout?: string; rooms?: number
-  hotel_budget?: number; over_budget?: boolean; sandbox?: boolean; picks?: HotelPick[]
+  hotel_budget?: number; budget_set?: boolean; over_budget?: boolean; sandbox?: boolean; picks?: HotelPick[]
   radius_m?: number; area?: HotelArea
   unknown_amenities?: string[]; unmet_hard?: string[]; rating_floor_applied?: boolean
   preferences_used?: boolean; preferences_error?: string

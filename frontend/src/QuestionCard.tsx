@@ -9,6 +9,7 @@ type Props = {
   onPick?: (answer: Answer) => void // set on required cards: a picked option submits at once
   onHighlight?: (option: Option | null) => void // hovering an option (map pins)
   compact?: boolean
+  hint?: string // a short note under the question, e.g. "Needed to search hotels"
 }
 
 const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-white placeholder:text-slate-400 light:border-white/15 light:bg-paper light:focus:bg-paper '
@@ -16,7 +17,7 @@ const input = 'w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 te
 
 // One agent card. Reports {value} for pickers and {text} for typed answers, the only
 // two shapes the backend accepts (clarify.to_pending); null means "not answered".
-export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: Props) {
+export function QuestionCard({ card, onChange, onPick, onHighlight, compact, hint }: Props) {
   const id = useId()
   const [picked, setPicked] = useState<unknown>(undefined)
   const [text, setText] = useState('')
@@ -65,10 +66,17 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
       </>
       break
     case 'number':
-      body = <input type="number" inputMode="numeric" aria-labelledby={id} min={card.min} max={card.max}
-        placeholder={card.field === 'budget' ? 'e.g. 1500' : card.min != null && card.max != null ? `${card.min}–${card.max}` : ''}
-        className={input}
-        onChange={(e) => e.target.value === '' ? (setPicked(undefined), onChange(null)) : pick(Number(e.target.value))} />
+      // A prefilled number (the hotel cards) is left out of the answer until it's changed
+      body = <>
+        <input type="number" inputMode="numeric" aria-labelledby={id} min={card.min} max={card.max}
+          defaultValue={card.prefill_value}
+          placeholder={card.field === 'budget' || card.field === 'hotel_budget' ? 'e.g. 1500'
+            : card.min != null && card.max != null ? `${card.min}–${card.max}` : ''}
+          className={input}
+          onChange={(e) => e.target.value === '' || Number(e.target.value) === card.prefill_value
+            ? (setPicked(undefined), onChange(null)) : pick(Number(e.target.value))} />
+        {card.note && <p className="-mt-1 px-1 text-xs text-slate-400">{card.note}</p>}
+      </>
       break
     case 'date':
       body = <>
@@ -79,21 +87,21 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
       break
     case 'date_or_range':
       body = <>
-        <div role="radiogroup" aria-label="Date type" className="inline-flex justify-self-start rounded-full border border-white/10 bg-white/5 p-1 text-sm">
+        {!card.exact_only && <div role="radiogroup" aria-label="Date type" className="inline-flex justify-self-start rounded-full border border-white/10 bg-white/5 p-1 text-sm">
           {[false, true].map((r) => (
             <button key={String(r)} type="button" role="radio" aria-checked={range === r} onClick={() => dates(r, start, '')}
               className="rounded-full px-4 py-1.5 text-slate-300 transition aria-checked:bg-white/15 aria-checked:text-white">
               {r ? 'Flexible range' : 'Exact date'}
             </button>
           ))}
-        </div>
+        </div>}
         <Calendar label={range ? 'Departure window' : 'Departure date'} range={range} start={start} end={end}
           onChange={(s, e) => dates(range, s, e)} />
         <DateSummary text={!start ? (range ? 'Pick the earliest day you could leave' : 'Pick a day')
           : !range ? `Leaving ${shortName(start)}`
             : !end ? `From ${shortName(start)}: now pick the latest day`
               : `Any day from ${shortName(start)} to ${shortName(end)}`} />
-        {card.allow_text && typed('Or describe it, like "sometime in March"')}
+        {card.allow_text && typed(card.exact_only ? 'Or type it, like "next Friday"' : 'Or describe it, like "sometime in March"')}
       </>
       break
   }
@@ -102,6 +110,7 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact }: P
     <fieldset className="grid gap-3">
       <legend id={id} className={compact ? 'mb-3 text-sm font-medium text-slate-200' : 'mb-4 text-2xl font-semibold leading-snug tracking-tight text-white'}>
         {card.text}
+        {(hint ?? card.hint) && <span className="mt-0.5 block text-xs font-medium text-amber-200">{hint ?? card.hint}</span>}
       </legend>
       {body}
     </fieldset>

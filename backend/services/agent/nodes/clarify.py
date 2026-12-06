@@ -36,12 +36,15 @@ ERROR_TEXT = {
     "trip_type":   "Choose One-way or Round trip.",
     "depart_date": "Pick a date or range from today on, with the end after the start.",
     "return_date": "Pick a return date after your departure.",
+    "depart_date_drive": "Pick one day from today on: a road trip needs an exact departure day.",
     "trip_nights": f"Enter a number of nights from {TRIP_NIGHTS_MIN} to {TRIP_NIGHTS_MAX}.",
     "travelers":   "Enter a number from 1 to 9.",
     "budget":      "Enter a budget of at least $1.",
 }
 
 # Shown when a typed answer couldn't be used
+# Hotel wishes on a one-way trip without nights: there's no stay to search hotels for
+NIGHTS_FOR_HOTELS = "Add how many nights you're staying to search hotels, or clear the hotel card to skip them."
 COULD_NOT_UNDERSTAND = "Sorry, I couldn't understand that. Please try again."
 
 # Shown on the city card again when a typed city isn't a US place we know
@@ -131,6 +134,15 @@ def hotel_card_extras(c: TripConstraints, area_suggestion: str | None) -> dict:
     return {"tags": offered, "prefill": {"tags": chosen, "text": c.hotel_preferences or ""}}
 
 
+def wants_hotel(c: TripConstraints, answers: dict) -> bool:
+    """Whether the hotel card asks for hotels: its answer has text, or (left as it was) it
+    started filled in with the request's hotel wishes. A cleared card answers ""."""
+    answer = answers.get("hotel_preferences")
+    if isinstance(answer, dict) and "text" in answer:
+        return bool(str(answer["text"]).strip())
+    return bool(c.hotel_amenities or c.hotel_area or c.hotel_preferences)
+
+
 def build_card(field: str, c: TripConstraints, place_choices: dict | None = None,
                area_suggestion: str | None = None) -> dict:
     card = {"field": field, **QUESTIONS[field]}
@@ -142,6 +154,12 @@ def build_card(field: str, c: TripConstraints, place_choices: dict | None = None
         options = list((place_choices or {}).get(field, []))
         city = options[0]["label"].split(" (")[0].split(",")[0] if options else "city"
         card.update(text=card["text"].format(city=city), options=options)
+    elif field == "depart_date" and c.mode == "drive":
+        # A drive's hotels are booked from one day: no range (compute_missing)
+        card.update(text="Which day do you want to leave?", exact_only=True)
+        if c.flexible_start and c.flexible_end:
+            card["hint"] = (f"A road trip needs one departure day. You said between "
+                            f"{c.flexible_start:%b %-d} and {c.flexible_end:%b %-d}.")
     elif field == "return_date":
         # A return can fall inside the departure window. Its minimum is the
         # earliest possible departure, not the end of the window.

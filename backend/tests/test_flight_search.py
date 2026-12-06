@@ -12,7 +12,7 @@ with patch.dict(os.environ, {
     from services.agent.nodes import flight_search as fs
     from services.agent.nodes.flight_search import MAX_SEARCHES_PER_TRIP, flight_search
     from services.agent.nodes.hotel_search import hotel_search
-    from services.agent.state import FlightOffers
+    from services.agent.state import FlightOffers, Place
     from services.duffel_client import DuffelError, DuffelSearchBlocked
     from services.flight_service import _parse_offer, _search_offers
 
@@ -412,6 +412,23 @@ class FlightSearchTests(unittest.TestCase):
         self.search.assert_called_once()
         self.assertEqual(self.search.call_args.args[:2], ("DFW", "JFK"))
 
+    def test_fallback_uses_an_alaska_or_hawaii_airport_without_a_market(self):
+        # Anchorage: DOT leaves Alaska out, so no airport has a market; MRI is general aviation
+        trip = {**TRIP, "origin_place": {**TRIP["origin_place"], "airports": ["MRI", "ANC"],
+                                        "dot_market_id": None, "flight_airports": []}}
+        self.run_node(trip)
+        self.search.assert_called_once()
+        self.assertEqual(self.search.call_args.args[:2], ("ANC", "JFK"))
+
+    def test_no_searchable_airport_names_the_city(self):
+        origin = {**TRIP["origin_place"], "airports": ["MRI"], "dot_market_id": None, "flight_airports": []}
+        result = self.run_node({**TRIP, "origin_place": origin})
+        self.search.assert_not_called()
+        self.assertEqual(result["reason"], f"no airport we can search flights from near {fs.place_label(Place(**origin))}")
+        destination = {**TRIP["destination_place"], "airports": [], "flight_airports": []}
+        result = self.run_node({**TRIP, "destination_place": destination})
+        self.assertTrue(result["reason"].startswith("no airport we can search flights to near "))
+
     def test_flexible_followups_use_cheapest_probe_and_preserve_stay_length(self):
         cheaper = {**self.offer, "offer_id": "off_cheaper", "total_amount": 210.0}
         self.search.side_effect = [[self.offer], [cheaper], [], [], []]
@@ -666,3 +683,14 @@ class AirportPositionTests(unittest.TestCase):
             self.assertEqual(airport_positions({"AUS", "ZZZ"}), {"AUS": [-97.67, 30.19]})
             self.assertEqual(airport_positions(set()), {})
         engine.dispose()
+
+
+class AirlinesFoundTests(unittest.TestCase):
+    def test_airlines_a_search_found_most_offers_first_with_logos(self):
+        # Shown in the live panel as the sources the agent looked through
+        leg = lambda *names, logos=None: {"carriers": list(names), **({"logos": logos} if logos else {})}
+        offers = [{"outbound": leg("Delta", logos={"Delta": "https://x/DL.svg"}), "inbound": leg("Delta")},
+                  {"outbound": leg("United", "Delta"), "inbound": None},
+                  {"outbound": leg("Spirit"), "inbound": None}]
+        self.assertEqual(fs._airlines(offers), [{"name": "Delta", "logo": "https://x/DL.svg"}, {"name": "Spirit"}, {"name": "United"}])
+        self.assertEqual(fs._airlines([]), [])

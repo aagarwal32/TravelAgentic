@@ -6,11 +6,15 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from test_trips_api import fake_graph
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+
+from test_trips_api import State, ask, fake_graph, plan
 
 with patch.dict(os.environ, {
     "SECRET_KEY": "test-only-secret-key-at-least-32-bytes-long", "DATABASE_URL": "sqlite://",
@@ -24,6 +28,37 @@ with patch.dict(os.environ, {
     from routes import chats, trips
     from services.agent.llm import LLMError
     from services.agent.plan_facts import fallback_summary, plan_facts
+
+
+class HotelsState(State, total=False):
+    hotels_only: bool
+    pending_answers: list
+    cards_error: str | None
+    area_suggestion: str | None
+    hotel_answers: dict | None
+
+
+def ask_hotels(state: HotelsState) -> dict:
+    if state.get("hotel_answers"):   # given up front: nothing asked
+        return {"hotel_answers": None}
+    reply = interrupt({"type": "hotel_cards", "cards": [], "error": None})
+    if reply.get("cancel"):
+        return {"hotels_only": False}
+    return {}
+
+
+def hotels_graph():
+    """The stand-in graph plus a Search hotels path, like the real one: START goes to the hotel
+    cards when hotels_only is set, and Cancel ends without planning."""
+    b = StateGraph(HotelsState)
+    b.add_node("ask", ask)
+    b.add_node("ask_hotels", ask_hotels)
+    b.add_node("plan", lambda state: {**plan(state), "hotels_only": False})
+    b.add_conditional_edges(START, lambda s: "ask_hotels" if s.get("hotels_only") else "ask", ["ask", "ask_hotels"])
+    b.add_edge("ask", "plan")
+    b.add_conditional_edges("ask_hotels", lambda s: "plan" if s.get("hotels_only") else END, ["plan", END])
+    b.add_edge("plan", END)
+    return b.compile(checkpointer=InMemorySaver())
 
 
 def lines(response) -> list[dict]:
@@ -225,6 +260,99 @@ class ChatRouteTests(unittest.TestCase):
                                       "status": 502})
 
 
+class SearchHotelsRouteTests(ChatRouteTests):
+    """Search hotels on a finished plan (the chat's suggestion): same plan, flights kept."""
+    def setUp(self):
+        super().setUp()
+        for patcher in (patch.object(trips, "graph", hotels_graph()),
+                        patch.object(chats, "suggest_area", lambda model, c: "Balboa Park")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def planned(self):
+        chat_id, _ = self.start()
+        self.client.post(f"/api/chats/{chat_id}/plan")
+        self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"value": "fly"}})
+        return chat_id
+
+    def test_search_hotels_adds_to_the_plan_with_a_new_summary_and_isnt_a_plan(self):
+        chat_id = self.planned()
+        used = self.client.get(f"/api/chats/{chat_id}").json()["usage"]
+        trip = self.client.post(f"/api/chats/{chat_id}/plan/hotels").json()
+        self.assertEqual(trip["pause"]["type"], "hotel_cards")
+        self.assertFalse(trip["can_go_back"])   # Back would reopen the plan's own questions
+        state = trips.graph.get_state(trips._config(trips._thread(int(chat_id)))).values
+        self.assertEqual(state["area_suggestion"], "Balboa Park")
+        trip = self.client.post(f"/api/trips/{chat_id}/resume", json={"resume": {"answers": {}}}).json()
+        self.assertEqual(trip["message"], "Here's your plan.")
+        chat = self.client.get(f"/api/chats/{chat_id}").json()
+        self.assertEqual([m["kind"] for m in chat["messages"]][-4:], ["plan", "summary", "hotels", "summary"])
+        self.assertEqual(chat["messages"][-2]["content"], "Search hotels in your destination")
+        self.assertEqual(chat["usage"], used)   # neither a plan nor a message
+        # The chat's reply knows the first summary came before the hotel search
+        lines(self.client.post(f"/api/chats/{chat_id}/messages", json={"text": "Which hotel?"}))
+        history = self.replies[-1][1]
+        self.assertIn("(Summary of the current plan before its latest hotel search, since updated", history[-4]["content"])
+        self.assertIn("(Pressed Search hotels", history[-3]["content"])
+        self.assertEqual(history[-2]["content"], "Here's your plan.")   # the new summary, unmarked
+
+    def test_only_a_finished_plan_can_search_hotels(self):
+        chat_id, _ = self.start()
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/hotels").status_code, 409)   # nothing planned
+        self.client.post(f"/api/chats/{chat_id}/plan")
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/hotels").status_code, 409)   # still asking
+        self.assertNotIn("hotels", [m["kind"] for m in self.client.get(f"/api/chats/{chat_id}").json()["messages"]])
+
+    def test_cancel_leaves_the_plan_as_it_was(self):
+        chat_id = self.planned()
+        self.assertEqual(self.client.post(f"/api/chats/{chat_id}/plan/hotels/stop").status_code, 409)   # nothing open
+        self.client.post(f"/api/chats/{chat_id}/plan/hotels")
+        chat = self.client.post(f"/api/chats/{chat_id}/plan/hotels/stop").json()
+        self.assertIsNone(chat["trip"]["pause"])
+        self.assertEqual(chat["trip"]["results"]["hotel_options"], {"status": "ok"})
+        self.assertEqual([(m["kind"], m["stopped"]) for m in chat["messages"]][-2:], [("summary", False), ("hotels", True)])
+        # The plan's first summary is still the current one
+        history = chats._history(self.Session().scalars(select(Message).order_by(Message.id)).all())
+        self.assertIn("then cancelled, so nothing changed", history[-1]["content"])
+        self.assertNotIn("since updated", json.dumps(history))
+
+
+    def test_a_hotel_only_edit_searches_at_once_and_says_what_changed(self):
+        chat_id = self.planned()
+        trip = self.client.post(f"/api/chats/{chat_id}/plan/hotels",
+                                json={"answers": {"trip_nights": {"value": 4}}}).json()
+        self.assertIsNone(trip["pause"])
+        self.assertEqual(trip["message"], "Here's your plan.")
+        messages = self.client.get(f"/api/chats/{chat_id}").json()["messages"]
+        self.assertEqual(messages[-2]["content"], "Search hotels in your destination for 4 nights")
+        self.client.post(f"/api/chats/{chat_id}/plan/hotels", json={"answers": {"hotel_preferences": {"text": "Pool"}}})
+        messages = self.client.get(f"/api/chats/{chat_id}").json()["messages"]
+        self.assertEqual(messages[-2]["content"], "Search hotels in your destination with new hotel wishes: Pool")
+        # Only the nights and the hotel wishes can be given this way
+        bad = self.client.post(f"/api/chats/{chat_id}/plan/hotels", json={"answers": {"budget": {"value": 1}}})
+        self.assertEqual(bad.status_code, 422)
+
+    def test_a_chat_searches_hotels_at_most_ten_times(self):
+        chat_id = self.planned()
+        for _ in range(chats.MAX_HOTEL_SEARCHES_PER_CHAT - 1):
+            self.client.post(f"/api/chats/{chat_id}/plan/hotels", json={"answers": {"trip_nights": {"value": 2}}})
+        # A cancelled one doesn't count
+        self.client.post(f"/api/chats/{chat_id}/plan/hotels")
+        self.client.post(f"/api/chats/{chat_id}/plan/hotels/stop")
+        self.client.post(f"/api/chats/{chat_id}/plan/hotels", json={"answers": {"trip_nights": {"value": 2}}})
+        over = self.client.post(f"/api/chats/{chat_id}/plan/hotels")
+        self.assertEqual((over.status_code, over.json()["detail"]), (429, chats.HOTEL_LIMIT_TEXT))
+
+
+class ChatPromptTests(unittest.TestCase):
+    def test_the_agent_answers_first_and_asks_at_most_two_main_questions(self):
+        # A question before planning was met with a list of trip questions instead of an answer
+        from services.agent.prompts import CHAT_PROMPT
+        self.assertIn("Always answer what they asked first", CHAT_PROMPT)
+        self.assertIn("at most two short questions", CHAT_PROMPT)
+        self.assertIn("Never list\neverything the planner needs", CHAT_PROMPT)
+
+
 class HistoryTests(unittest.TestCase):
     def test_turns_alternate_start_with_the_user_and_mark_plan_requests(self):
         msgs = [Message(role="assistant", content="Hi!"), Message(role="user", content="Chicago to Austin"),
@@ -306,10 +434,23 @@ class PlanFactsTests(unittest.TestCase):
     def test_over_budget_hotels_come_with_a_note_that_leads_the_summary(self):
         note = self.over_budget(600.0)["budget_note"]
         self.assertEqual(note, "No hotel fits the $600.00 left for hotels after the flight; these are the 3 cheapest found, "
-                               "from $820.00. Check their exact room prices, or raise the budget and plan again.")
+                               "from $820.00. Check their exact room prices, or raise the hotel budget with Edit hotel search.")
         self.assertTrue(self.over_budget(600.0, flight=False)["budget_note"].startswith("No hotel fits the $600.00 budget;"))
         self.assertTrue(self.over_budget(0.0)["budget_note"].startswith("The flight uses the whole budget"))
         self.assertNotIn("budget_note", plan_facts(self.VALUES))   # hotels that fit: no note
+
+    def test_a_hotel_budget_of_your_own_is_named_and_going_over_the_trip_budget_is_said(self):
+        own = {**self.VALUES["hotel_options"], "budget_set": True, "hotel_budget": 1400.0,
+               "picks": [{**self.VALUES["hotel_options"]["picks"][0], "total_price": 1300.0}]}
+        facts = plan_facts({**self.VALUES, "hotel_options": own})
+        self.assertEqual(facts["hotel_budget_usd"], 1400.0)
+        self.assertEqual(facts["over_total_note"], "With your $1,400.00 hotel budget, the flight and the cheapest hotel "
+                                                   "come to $1,615.13, $115.13 over the $1,500.00 trip budget.")
+        self.assertTrue(fallback_summary(facts).startswith("With your $1,400.00 hotel budget"))
+        self.assertNotIn("over_total_note", plan_facts(self.VALUES))
+        over = {**self.VALUES["hotel_options"], "budget_set": True, "hotel_budget": 300.0, "over_budget": True}
+        self.assertTrue(plan_facts({**self.VALUES, "hotel_options": over})["budget_note"].startswith(
+            "No hotel fits your $300.00 hotel budget;"))
         self.assertTrue(fallback_summary(self.over_budget(600.0)).startswith("No hotel fits"))
 
     def with_area(self, status, name="Walt Disney World Resort"):

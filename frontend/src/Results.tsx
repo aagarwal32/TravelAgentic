@@ -1,5 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { AirlineLogo } from './AirlineLogo.tsx'
 import { bookingUrl, googleFlightsUrl } from './bookingLinks.ts'
 import { FareChart } from './FareChart.tsx'
 import { fareFacts } from './fareFacts.ts'
@@ -34,11 +35,14 @@ type Props = {
   onHotelDeselect?: () => void // a click outside: back to the overview, the card stays open
   onHotelClose?: () => void // Minimize
   shownFlight?: string // offer_id of the route on the map (the recommended one by default)
-  onShowFlight?: (offerId: string) => void
-  onAddNights?: () => void // hotels were skipped for want of a stay length
+  shownLeg?: 'outbound' | 'inbound' // which of its flights the map shows
+  onShowFlight?: (offerId: string, leg?: 'outbound' | 'inbound') => void
+  // After Search hotels the plan shows in two parts: its flights where they were ('plan'), and
+  // the hotels under the Search hotels step ('hotels'). Otherwise, everything together.
+  part?: 'plan' | 'hotels'
 }
 
-export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHover, onHotelSelect, onHotelDeselect, onHotelClose, shownFlight, onShowFlight, onAddNights }: Props) {
+export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHover, onHotelSelect, onHotelDeselect, onHotelClose, shownFlight, shownLeg, onShowFlight, part }: Props) {
   const { flight_trends: trends, flight_offers: offers, hotel_options: hotels } = trip.results
   const to = trip.constraints.destination_place as Place | undefined
   const budget = trip.constraints.budget as number | undefined
@@ -57,9 +61,11 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
   // A hotel opened from the map stays in the list even when it's past the first few
   const shownHotels = allHotels ? picks : picks.filter((h, k) => k < HOTELS_SHOWN || h.hotel_id === openHotel)
   let i = 0
+  const plan = part !== 'hotels', hotelPart = part !== 'plan'
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+      {plan && <>
       <motion.header {...rise(i++)} className="px-1">
         <p className="text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Your trip is ready</p>
         <h2 className="text-3xl font-semibold leading-tight tracking-tight text-white">
@@ -78,7 +84,8 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
           <FlightNotices offers={offers} />
           {flights.length ? flights.map((o) => <FlightCard key={o.offer_id} offer={o} travelers={travelers} drive={trends?.drive_minutes}
               from={(trip.constraints.origin_place as Place | undefined)?.city} to={to?.city} recommended={o === recommended}
-              shown={o.offer_id === (shownFlight ?? recommended?.offer_id)} onShow={() => onShowFlight?.(o.offer_id)} />)
+              shown={o.offer_id === (shownFlight ?? recommended?.offer_id)} shownLeg={shownLeg}
+              onShow={(leg) => onShowFlight?.(o.offer_id, leg)} />)
             : <Empty>{offers.reason ?? 'No flights found for these dates.'}</Empty>}
           {ordered.length > FLIGHTS_SHOWN && (
             <button type="button" onClick={() => setAllFlights((all) => !all)}
@@ -89,8 +96,9 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
           <WhyTheseFlights trends={trends} offers={offers} />
         </motion.section>
       )}
+      </>}
 
-      {hotels && (
+      {hotelPart && hotels && (
         <motion.section {...rise(i++)} aria-label="Hotels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <SectionTitle aside={hotels.sandbox ? 'Sandbox prices' : undefined}>Where to stay</SectionTitle>
           <HotelNotices hotels={hotels} />
@@ -102,15 +110,9 @@ export function Results({ trip, activeHotel, selectedHotel, openHotel, onHotelHo
               stay={{ checkin: hotels.checkin, checkout: hotels.checkout, adults: travelers, rooms: hotels.rooms ?? 1 }}
               wanted={(trip.constraints.hotel_amenities as string[] | undefined) ?? []} />
           ))
-            : !trip.constraints.trip_nights && staysByNights(trip.constraints) && onAddNights ? (
-              <div className="glass grid gap-3 rounded-2xl p-5">
-                <p className="text-sm text-slate-300">How long are you staying? Add the number of nights and I’ll find hotels.</p>
-                <button type="button" onClick={onAddNights}
-                  className="justify-self-start rounded-full bg-amber-300 px-5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-amber-200">
-                  Add nights
-                </button>
-              </div>
-            ) : <Empty>{hotels.reason ?? 'No hotels fit this budget.'}</Empty>}
+            : <Empty>{hotels.status === 'skipped' && !trip.constraints.trip_nights && staysByNights(trip.constraints)
+              ? 'Hotels weren’t searched: the trip has no number of nights. Use Search hotels below to add them.'
+              : hotels.reason ?? 'No hotels fit this budget.'}</Empty>}
           {picks.length > HOTELS_SHOWN && (
             <button type="button" onClick={() => setAllHotels((all) => !all)}
               className="justify-self-start rounded-full px-4 py-2 text-sm text-sky-200 transition hover:bg-white/10 hover:text-white">
@@ -226,7 +228,6 @@ function FareInsight({ trends, offers, travelers, chartKey, homeCode }: {
   )
 }
 
-const card = 'glass block rounded-3xl p-5 transition'
 const FLIGHTS_SHOWN = 3
 const KIND: Record<string, string> = { home: 'Your airports', alternative: 'Cheaper airport', near_miss: 'Near miss', hub: 'Nearby hub' }
 
@@ -294,6 +295,32 @@ const AREA: Record<string, (name: string) => string> = {
 }
 
 // Where the hotel search looked and what it couldn't match
+// A hotel's review score (LiteAPI's 0–10), colored by how good it is, with a word so the
+// color isn't the only signal: 8+ Great (green), 6–7.9 Okay (yellow), below 6 Poor (red)
+const RATING_TONES = {
+  great: { word: 'Great', cls: 'bg-emerald-400/15 text-emerald-200 ring-emerald-300/30 light:bg-[#dcfce7] light:text-[#166534] light:ring-[#86efac]' },
+  okay: { word: 'Okay', cls: 'bg-amber-300/15 text-amber-200 ring-amber-300/30 light:bg-[#fef3c7] light:text-[#92400e] light:ring-[#fcd34d]' },
+  poor: { word: 'Poor', cls: 'bg-rose-400/15 text-rose-200 ring-rose-300/30 light:bg-[#ffe4e6] light:text-[#9f1239] light:ring-[#fda4af]' },
+}
+// The hotel's key photo down the card's left side; gone if it fails to load
+function Thumbnail({ url, className }: { url: string; className: string }) {
+  const [failed, setFailed] = useState(false)
+  if (failed) return null
+  return <img src={url} alt="" loading="lazy" onError={() => setFailed(true)}
+    className={`min-h-24 shrink-0 object-cover ${className}`} />
+}
+
+function RatingPill({ rating }: { rating: number | null }) {
+  if (rating == null) return null
+  const tone = RATING_TONES[rating >= 8 ? 'great' : rating >= 6 ? 'okay' : 'poor']
+  return (
+    <span title={`Review score ${rating.toFixed(1)} of 10: ${tone.word.toLowerCase()}`}
+      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${tone.cls}`}>
+      <span className="font-mono">{rating.toFixed(1)}</span><span>{tone.word}</span>
+    </span>
+  )
+}
+
 function HotelNotices({ hotels }: { hotels: HotelOptions }) {
   const area = hotels.area
   const picks = hotels.picks ?? []
@@ -301,8 +328,9 @@ function HotelNotices({ hotels }: { hotels: HotelOptions }) {
   const left = hotels.hotel_budget ?? 0
   return <>
     {hotels.over_budget && picks.length > 0 && (
-      <Notice>{left > 0 ? `No hotel fits the ${money(left)} left for hotels` : 'Nothing is left in the budget for hotels'}, so
-        these are the cheapest found. Check their exact room prices, or raise your budget and plan again.</Notice>
+      <Notice>{hotels.budget_set ? `No hotel fits your ${money(left)} hotel budget`
+        : left > 0 ? `No hotel fits the ${money(left)} left for hotels` : 'Nothing is left in the budget for hotels'}, so
+        these are the cheapest found. Check their exact room prices, or raise the hotel budget with Edit hotel search.</Notice>
     )}
     {area && <Notice tone={area.status === 'used' ? 'slate' : 'amber'}>{AREA[area.status]?.(area.name ?? area.query)}</Notice>}
     {hotels.preferences_used && picks.length > 0 && (
@@ -322,9 +350,11 @@ const NOTABLE_DRIVE_MIN = 20
 
 // A card selects (shows on the map) when clicked anywhere; only the "Book on" text is a link.
 // The recommended card is tinted light blue, the cheapest green.
-function FlightCard({ offer, travelers, drive, from, to, recommended, shown, onShow }: {
+// Each flight (going, and coming back) leads with its airline's logo. Hovering a flight's route
+// line and clicking it shows that flight on the map: the departure blue, the return red.
+function FlightCard({ offer, travelers, drive, from, to, recommended, shown, shownLeg, onShow }: {
   offer: FlightOffer; travelers: number; drive?: FlightTrends['drive_minutes']; from?: string; to?: string
-  recommended?: boolean; shown?: boolean; onShow?: () => void
+  recommended?: boolean; shown?: boolean; shownLeg?: 'outbound' | 'inbound'; onShow?: (leg?: 'outbound' | 'inbound') => void
 }) {
   const [expired] = useState(() => Date.parse(offer.expires_at) < Date.now())
   const tags = offer.tags.filter((t) => TAG[t])
@@ -336,12 +366,12 @@ function FlightCard({ offer, travelers, drive, from, to, recommended, shown, onS
   const tint = recommended ? 'bg-sky-300/12 ring-1 ring-inset ring-sky-300/45'
     : offer.tags.includes('cheapest') ? 'bg-emerald-400/10 ring-1 ring-inset ring-emerald-300/40' : ''
   return (
-    <div onClick={onShow} className={`${card} relative cursor-pointer hover:-translate-y-0.5 ${expired ? 'opacity-50' : ''}
+    <div onClick={() => onShow?.()} className={`glass block rounded-3xl px-4 py-3.5 transition relative cursor-pointer hover:-translate-y-0.5 ${expired ? 'opacity-50' : ''}
       ${shown ? 'outline-2 outline-white/70 light:outline-sky-300' : ''}`}>
       {tint && <span aria-hidden className={`pointer-events-none absolute inset-0 rounded-3xl ${tint}`} />}
       <div className="relative">
         {(tags.length > 0 || expired || recommended) && (
-          <div className="mb-3 flex flex-wrap gap-2">
+          <div className="mb-2.5 flex flex-wrap gap-2">
             {recommended && <span className="rounded-full bg-sky-300 px-2.5 py-0.5 text-[11px] font-semibold text-slate-950">Recommended</span>}
             {tags.map((t) => (
               <span key={t} className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${t === 'cheapest'
@@ -350,12 +380,14 @@ function FlightCard({ offer, travelers, drive, from, to, recommended, shown, onS
             {expired && <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] text-slate-300">Price expired</span>}
           </div>
         )}
-        <div className="grid gap-3">
-          <Leg slice={offer.outbound} />
-          {offer.inbound && <Leg slice={offer.inbound} />}
+        <div className="grid gap-2.5">
+          <Leg slice={offer.outbound} onShow={() => onShow?.('outbound')}
+            active={shown && (shownLeg !== 'inbound' || !offer.inbound)} label="departure" />
+          {offer.inbound && <Leg slice={offer.inbound} returning onShow={() => onShow?.('inbound')}
+            active={shown && shownLeg === 'inbound'} label="return" />}
         </div>
-        {drives.map((d) => <p key={String(d)} className="mt-3 text-xs text-amber-200/90 light:text-[#475569]">{d}</p>)}
-        <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/10 pt-3">
+        {drives.map((d) => <p key={String(d)} className="mt-2.5 text-xs text-amber-200/90 light:text-[#475569]">{d}</p>)}
+        <div className="mt-3 flex items-center justify-between gap-3 border-t border-white/10 pt-2.5">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <a href={googleFlightsUrl(offer, travelers)} {...external} onClick={(e) => e.stopPropagation()}
               aria-label={`Book ${offer.outbound.origin} to ${offer.outbound.destination}, ${money(offer.total_amount)}, on Google Flights (opens in a new tab)`}
@@ -374,34 +406,46 @@ function FlightCard({ offer, travelers, drive, from, to, recommended, shown, onS
   )
 }
 
-function Leg({ slice }: { slice: FlightSlice }) {
+function Leg({ slice, returning, active, label, onShow }: {
+  slice: FlightSlice; returning?: boolean; active?: boolean; label: string; onShow: () => void
+}) {
+  const via = slice.connections?.map((v) => v.airport).join(', ')
+  const tone = returning ? 'from-rose-300/20 via-rose-300 to-rose-300/20' : 'from-sky-300/20 via-sky-300 to-sky-300/20'
   return (
-    <div className="grid grid-cols-[auto_1fr_auto] items-center gap-3">
-      <div>
-        <div className="font-mono text-lg text-white">{clock(slice.depart_at)}</div>
-        <div className="text-xs text-slate-400">{slice.origin} · {day(slice.depart_at)}</div>
+    // Fixed columns, so a round trip's two route lines line up
+    <div className="grid grid-cols-[auto_8.25rem_minmax(0,1fr)_3.75rem] items-center gap-2.5">
+      <AirlineLogo name={slice.carriers[0]} url={slice.logos?.[slice.carriers[0]]} />
+      <div className="min-w-0">
+        <div className="font-mono text-base leading-tight text-white">{clock(slice.depart_at)}</div>
+        <div className="truncate text-[11px] text-slate-400">{slice.origin} · {day(slice.depart_at)}</div>
       </div>
-      <div className="text-center">
-        <div className="text-[11px] text-slate-400">{duration(slice.duration_min)}</div>
-        <div className="relative my-1 h-px bg-gradient-to-r from-sky-300/20 via-sky-300 to-sky-300/20">
+      <button type="button" onClick={(e) => { e.stopPropagation(); onShow() }} aria-pressed={active}
+        aria-label={`Show the ${label} route on the map`} title={`Show the ${label} route on the map`}
+        className={`group/route min-w-0 rounded-xl px-1.5 py-1 text-center transition hover:bg-white/[0.07]
+          focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50 ${active ? 'bg-white/[0.06]' : ''}`}>
+        <div className="text-[10px] text-slate-400">{duration(slice.duration_min)}</div>
+        {/* One height always (2px), drawn at half thickness until hovered or shown, so hovering
+            doesn't move anything on the card */}
+        <div className={`relative my-1 h-0.5 bg-gradient-to-r transition-transform ${tone} ${active ? '' : 'scale-y-50 group-hover/route:scale-y-100'}`}>
           {Array.from({ length: slice.stops }, (_, k) => (
             <span key={k} className="absolute top-1/2 size-1.5 -translate-y-1/2 rounded-full bg-amber-300"
               style={{ left: `${((k + 1) / (slice.stops + 1)) * 100}%` }} />
           ))}
         </div>
-        <div className="truncate text-[11px] text-slate-400">
-          {slice.stops ? `${slice.stops} stop${slice.stops > 1 ? 's' : ''}` : 'Nonstop'} · {slice.carriers.join(', ')}
+        <div className="truncate text-[10px] text-slate-400">
+          {slice.stops ? `${slice.stops} stop${slice.stops > 1 ? 's' : ''}${via ? ` (${via})` : ''}` : 'Nonstop'} · {[...new Set(slice.carriers)].join(', ')}
         </div>
-      </div>
+      </button>
       <div className="text-right">
-        <div className="font-mono text-lg text-white">
+        <div className="font-mono text-base leading-tight text-white">
           {clock(slice.arrive_at)}{nextDay(slice.depart_at, slice.arrive_at) && <sup className="text-amber-300"> +1</sup>}
         </div>
-        <div className="text-xs text-slate-400">{slice.destination}</div>
+        <div className="text-[11px] text-slate-400">{slice.destination}</div>
       </div>
     </div>
   )
 }
+
 
 // Hovering highlights the hotel's pin. Clicking selects it (outline, map close up) and opens
 // its card in place with the details, closing any other open card. A click outside or Esc
@@ -437,11 +481,14 @@ function HotelCard({ hotel, href, active, open, selected, onHover, onOpen, onDes
       className={`glass relative block scroll-mt-24 rounded-3xl p-5 transition-shadow ${open ? 'z-10 shadow-[0_24px_60px_rgba(0,0,0,0.55)]' : 'hover:-translate-y-0.5'}
         ${selected ? 'outline-2 outline-amber-300/70 light:outline-amber-300' : `cursor-pointer ${active ? 'outline-2 outline-amber-300/40 light:outline-amber-300/70' : ''}`}`}>
       <div className="flex gap-4">
-        <div className="grid size-14 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-300/30 to-fuchsia-400/20 font-mono text-lg font-bold text-amber-200 light:from-[#fef3c7] light:to-[#fde68a] light:text-ink">
-          {hotel.rating != null ? hotel.rating.toFixed(1) : '—'}
-        </div>
+        {/* The key photo fills the card's left side (to its edges; open, down to the details) */}
+        {hotel.photo && <Thumbnail url={hotel.photo}
+          className={`-mt-5 -ml-5 w-28 self-stretch ${open ? 'rounded-tl-3xl rounded-br-2xl' : '-mb-5 rounded-l-3xl'}`} />}
         <div className="min-w-0 flex-1">
-          <span className="text-[11px] font-semibold tracking-wider text-amber-200/80 uppercase light:text-[#64748b]">{ROLE[hotel.role]}</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <RatingPill rating={hotel.rating} />
+            <span className="text-[11px] font-semibold tracking-wider text-amber-200/80 uppercase light:text-[#64748b]">{ROLE[hotel.role]}</span>
+          </div>
           <h4 className="line-clamp-2 font-medium text-white">{hotel.name ?? 'Hotel'}</h4>
           <p className="text-xs text-slate-400">
             {hotel.address ? `${hotel.address} · ` : ''}{hotel.distance_km.toFixed(1)} km from center · {money(hotel.per_night)}/night
