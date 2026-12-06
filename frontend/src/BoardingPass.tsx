@@ -1,15 +1,17 @@
 import { AnimatePresence, motion } from 'motion/react'
 import type { ReactNode } from 'react'
 import { dayRange, day, money } from './format.ts'
-import type { EditField } from './editTrip.ts'
+import { hotelWishes, type EditField } from './editTrip.ts'
 import type { FlightOffer, Place } from './types.ts'
 
 // The trip so far, as a boarding pass that fills in while the agent learns each detail.
 // `flight` is the recommended offer, once results are in.
 // With onEdit set, each field is a button that opens its editor; the plane/car toggles the mode.
-export function BoardingPass({ c, flight, onEdit }: {
-  c: Record<string, unknown>; flight?: FlightOffer; onEdit?: (field: EditField | 'mode') => void
+// The bed opens the hotel card (onHotel: only once the plan has finished).
+export function BoardingPass({ c, flight, onEdit, onHotel }: {
+  c: Record<string, unknown>; flight?: FlightOffer; onEdit?: (field: EditField | 'mode') => void; onHotel?: () => void
 }) {
+  const wishes = hotelWishes(c)
   const from = c.origin_place as Place | undefined, to = c.destination_place as Place | undefined
   const fly = c.mode !== 'drive'
   const drive = c.mode === 'drive'
@@ -54,13 +56,21 @@ export function BoardingPass({ c, flight, onEdit }: {
       </div>
       {/* perforation */}
       <div className="mx-4 border-t border-dashed border-white/15" />
-      <div className="grid grid-cols-4 gap-1 px-3 py-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-1 px-3 py-2">
         <Editable label="departure" onClick={edit('depart_date')}><Stat label="Depart" value={depart} /></Editable>
         <Editable label={stayLabel === 'Return' ? 'return' : 'stay length'} onClick={edit('return')}>
           <Stat label={stayLabel} value={back} />
         </Editable>
-        <Editable label="travelers" onClick={edit('travelers')}><Stat label="Travelers" value={c.travelers ? String(c.travelers) : null} /></Editable>
-        <Editable label="budget" onClick={edit('budget')}><Stat label="Budget" value={c.budget ? money(c.budget as number) : null} /></Editable>
+        {/* Travelers, budget and the hotel wishes, as icons in the corner */}
+        <div className="flex items-center gap-0.5">
+          <IconStat label="travelers" title="Travelers" onClick={edit('travelers')} icon={<PersonIcon />}
+            value={c.travelers ? String(c.travelers) : null} />
+          <IconStat label="budget" title="Total budget" onClick={edit('budget')} icon={<BillIcon />}
+            value={c.budget ? money(c.budget as number) : null} />
+          <IconStat label="hotel wishes" title={wishes ? `Hotel wishes: ${wishes}` : 'Hotel wishes'} onClick={onHotel}
+            icon={<span className="relative"><BedIcon />
+              {wishes && <span aria-hidden className="absolute -top-0.5 -right-1 size-1.5 rounded-full bg-amber-300" />}</span>} />
+        </div>
       </div>
     </div>
   )
@@ -78,6 +88,30 @@ function Editable({ label, onClick, right, children }: { label: string; onClick?
     </button>
   )
 }
+
+// A small icon with its value (travelers, budget) or alone (the hotel), editable when onClick is set
+function IconStat({ label, title, icon, value, onClick }: {
+  label: string; title: string; icon: ReactNode; value?: string | null; onClick?: () => void
+}) {
+  const body = <>
+    <span className="text-sky-200/80">{icon}</span>
+    {value !== undefined && <span className={`text-sm font-medium ${value ? 'text-white' : 'text-slate-500'}`}>{value ?? '—'}</span>}
+  </>
+  const cls = 'flex items-center gap-1.5 rounded-xl px-2 py-2'
+  if (!onClick) return <div title={title} aria-label={title} className={cls}>{body}</div>
+  return (
+    <button type="button" onClick={onClick} title={title} aria-label={`Edit ${label}`}
+      className={`${cls} transition hover:bg-white/[0.07] focus-visible:bg-white/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50`}>
+      {body}
+    </button>
+  )
+}
+
+const iconProps = { 'aria-hidden': true, viewBox: '0 0 20 20', className: 'size-4', fill: 'none', stroke: 'currentColor',
+  strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
+const PersonIcon = () => <svg {...iconProps}><circle cx="10" cy="6.5" r="3" /><path d="M4 17c.6-3.2 3-5 6-5s5.4 1.8 6 5" /></svg>
+const BillIcon = () => <svg {...iconProps}><rect x="2.5" y="5" width="15" height="10" rx="1.5" /><circle cx="10" cy="10" r="2" /><path d="M5 7.5v.01M15 12.5v.01" /></svg>
+const BedIcon = () => <svg {...iconProps}><path d="M2.5 15.5v-10M2.5 12h15v3.5M17.5 12v-1.5a2.5 2.5 0 0 0-2.5-2.5H9v4" /><circle cx="5.75" cy="9.5" r="1.5" /></svg>
 
 function Field({ k, sub, right }: { k: string; sub: string; right?: boolean }) {
   return (

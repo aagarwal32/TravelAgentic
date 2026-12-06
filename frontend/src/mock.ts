@@ -32,7 +32,8 @@ const QUESTIONS: Record<string, Omit<Card, 'field'>> = {
 // `history`: the trip before each answer, and which question it was asking then (for Back)
 type Snapshot = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null; asked: string | null }
 type Trip = { c: Record<string, unknown>; optionalAsked: boolean; error: string | null; history: Snapshot[]
-  hotelsOnly?: boolean } // Search hotels on the finished plan (graph.ask_hotels)
+  hotelsOnly?: boolean // Search hotels on the finished plan (graph.ask_hotels)
+  hotelBudget?: number } // the traveler's own hotel budget, set there
 
 // Which question a pause asks, as the backend tells them apart (routes/trips.py _question):
 // the same card re-asked after a bad answer is the same question
@@ -104,8 +105,7 @@ function respond(id: string): TripResponse {
   else if (!t.optionalAsked) pause = { type: 'optional_cards', cards: ['max_connections', 'activities', 'hotel_preferences', 'trip_nights']
     .filter((f) => t.c[f] == null && !(f === 'max_connections' && t.c.mode === 'drive')
       && !(f === 'trip_nights' && t.c.trip_type !== 'one_way')).map((f) => card(f, t.c)) }
-  else if (t.hotelsOnly) pause = { type: 'hotel_cards', error: t.error, cards: [
-    ...(noStay(t.c) ? [{ ...card('trip_nights', t.c), required: true }] : []), card('hotel_preferences', t.c)] }
+  else if (t.hotelsOnly) pause = { type: 'hotel_cards', error: t.error, cards: hotelCards(t) }
   const now = asking(pause)
   return { id, pause, can_go_back: !t.hotelsOnly && !!now && t.history.some((h) => h.asked !== now), constraints: { ...t.c }, results: pause ? {} : results(t.c),
     message: pause ? null : 'Your trip details are ready for planning.' }
@@ -134,7 +134,11 @@ export async function resumeTrip(id: string, resume: unknown, onStep?: (node: st
     else t.error = "Sorry, I couldn't understand that. Please try again."
   } else if (before?.type === 'hotel_cards') {
     const answers = (resume as { answers?: Record<string, Answer> }).answers ?? {}
-    for (const cd of before.cards) if (answers[cd.field] && accepts(cd, answers[cd.field])) save(t.c, cd.field, answers[cd.field])
+    const budget = answers.hotel_budget
+    if (budget && 'value' in budget && typeof budget.value === 'number' && budget.value > 0) t.hotelBudget = budget.value
+    for (const cd of before.cards) {
+      if (cd.field !== 'hotel_budget' && answers[cd.field] && accepts(cd, answers[cd.field])) save(t.c, cd.field, answers[cd.field])
+    }
     if (noStay(t.c)) t.error = NIGHTS_FOR_HOTELS
     else {
       t.hotelsOnly = false
@@ -163,14 +167,31 @@ export async function resumeTrip(id: string, resume: unknown, onStep?: (node: st
   return respond(id)
 }
 
-// Like POST /chats/{id}/plan/hotels and its stop: Search hotels on the finished plan, or cancel it
-export async function searchHotels(id: string): Promise<TripResponse> {
+// Like graph.ask_hotels: the nights (empty when missing, filled in when the stay is measured in
+// nights), the hotel card and the hotel budget (what's left after the flight, or the traveler's own)
+function hotelCards(t: Trip): Card[] {
+  const byNights = t.c.trip_nights != null && (t.c.mode === 'drive' || t.c.trip_type === 'one_way')
+  const nights: Card[] = noStay(t.c) ? [{ ...card('trip_nights', t.c), required: true }]
+    : byNights ? [{ ...card('trip_nights', t.c), required: true, prefill_value: t.c.trip_nights as number }] : []
+  const left = ((t.c.budget as number | undefined) ?? 0) - (t.c.mode === 'drive' ? 0 : MOCK_FLIGHT)
+  return [...nights, card('hotel_preferences', t.c), { field: 'hotel_budget', text: "What's your hotel budget for the whole stay, in USD?",
+    input: 'number', min: 1, prefill_value: t.hotelBudget ?? left,
+    note: t.hotelBudget != null ? 'Your hotel budget from the last hotel search.'
+      : t.c.mode === 'drive' ? `Prefilled with your $${left} trip budget. Change it if you like.`
+        : `Prefilled with the $${left} left of your $${t.c.budget} budget after the $${MOCK_FLIGHT} flight. Change it if you like.` }]
+}
+const MOCK_FLIGHT = 248
+
+// Like POST /chats/{id}/plan/hotels and its stop: Search hotels on the finished plan, or cancel it.
+// With answers (a hotel-only edit), it searches at once.
+export async function searchHotels(id: string, answers?: Record<string, Answer>, onStep?: (node: string) => void,
+  onEvent?: (event: AgentEvent) => void): Promise<TripResponse> {
   await wait()
   const t = trips.get(id)
   if (!t) throw new Error("There's no finished plan to search hotels for. Plan the trip first.")
   t.hotelsOnly = true
   t.error = null
-  return respond(id)
+  return answers ? resumeTrip(id, { answers }, onStep, onEvent) : respond(id)
 }
 export async function cancelHotels(id: string): Promise<TripResponse | null> {
   const t = trips.get(id)

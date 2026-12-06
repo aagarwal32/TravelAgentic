@@ -300,8 +300,9 @@ function HotelNotices({ hotels }: { hotels: HotelOptions }) {
   const left = hotels.hotel_budget ?? 0
   return <>
     {hotels.over_budget && picks.length > 0 && (
-      <Notice>{left > 0 ? `No hotel fits the ${money(left)} left for hotels` : 'Nothing is left in the budget for hotels'}, so
-        these are the cheapest found. Check their exact room prices, or raise your budget and plan again.</Notice>
+      <Notice>{hotels.budget_set ? `No hotel fits your ${money(left)} hotel budget`
+        : left > 0 ? `No hotel fits the ${money(left)} left for hotels` : 'Nothing is left in the budget for hotels'}, so
+        these are the cheapest found. Check their exact room prices, or raise the hotel budget with Edit hotel search.</Notice>
     )}
     {area && <Notice tone={area.status === 'used' ? 'slate' : 'amber'}>{AREA[area.status]?.(area.name ?? area.query)}</Notice>}
     {hotels.preferences_used && picks.length > 0 && (

@@ -12,7 +12,7 @@ import { Account, Explore } from './pages.tsx'
 import { usePage } from './router.ts'
 import { useMapTheme } from './map/theme.ts'
 import { BoardingPass } from './BoardingPass.tsx'
-import { applyEdit, describeTrip, editCard, type EditField } from './editTrip.ts'
+import { applyEdit, describeTrip, editCard, hotelCard, hotelOnlyEdit, type EditField } from './editTrip.ts'
 import { geocode, km, type LngLat } from './map/geo.ts'
 import { TripMap, type Scene } from './map/TripMap.tsx'
 import { QuestionCard } from './QuestionCard.tsx'
@@ -23,7 +23,22 @@ import { LivePanel } from './live/LivePanel.tsx'
 import { candidateKeys, expand, type Item } from './live/reduce.ts'
 import { usePlayback } from './live/usePlayback.ts'
 import { money } from './format.ts'
-import { recommendedOffer, type Answer, type Option, type Place, type TripResponse } from './types.ts'
+import { recommendedOffer, type Answer, type Card, type Option, type Place, type TripResponse } from './types.ts'
+
+// Search hotels and hotel-only edits a chat gets (routes/chats.py MAX_HOTEL_SEARCHES_PER_CHAT)
+const HOTEL_SEARCHES_PER_CHAT = 10
+
+// The chat's line for a hotel search, like routes/chats.py hotels_request: "Search hotels in
+// San Diego, CA", plus what a boarding-pass edit changed
+function hotelsRequest(c: Record<string, unknown>, answers?: Record<string, Answer>): string {
+  const to = c.destination_place as Place | undefined
+  const parts = [`Search hotels in ${to ? `${to.city}, ${to.state}` : 'your destination'}`]
+  const nights = answers?.trip_nights
+  if (nights && 'value' in nights && typeof nights.value === 'number') parts.push(`for ${nights.value} night${nights.value === 1 ? '' : 's'}`)
+  const wishes = answers?.hotel_preferences
+  if (wishes && 'text' in wishes) parts.push(wishes.text.trim() ? `with new hotel wishes: ${wishes.text.trim()}` : 'without hotel wishes')
+  return parts.join(' ')
+}
 
 // Typed into the empty query box one at a time; short enough to stay on one line
 const EXAMPLES = [
@@ -101,6 +116,11 @@ function SessionView({ restore, notice, onEnded }: {
   const [highlight, setHighlight] = useState<string | null>(null)
   const [editing, setEditing] = useState<EditField | null>(null)
   const [editAnswer, setEditAnswer] = useState<Answer | null>(null)
+  // The trip an edit would plan again, waiting for the traveler to confirm (it searches anew)
+  const [replan, setReplan] = useState<Record<string, unknown> | null>(null)
+  // The bed on the boarding pass: the hotel card (and the nights, when missing), searched alone
+  const [hotelEdit, setHotelEdit] = useState(false)
+  const [hotelEditAnswers, setHotelEditAnswers] = useState<Record<string, Answer>>({})
   const [steps, setSteps] = useState<string[]>([]) // agent steps finished during the current request
   // The agent's progress events for the current request, played back on the map at a
   // readable pace (src/live); the results wait until playback ends
@@ -158,7 +178,7 @@ function SessionView({ restore, notice, onEnded }: {
       remember(next.id)
       syncChat(next.id)
       setAnswers({})
-      setEditing(null)
+      setEditing(null); setReplan(null); setHotelEdit(false)
       setStep((n) => n + 1)
       return true
     } catch (e) {
@@ -255,13 +275,15 @@ function SessionView({ restore, notice, onEnded }: {
   // Search hotels on the finished plan, without searching its flights again (the agent's
   // suggestion when the plan has none: no nights given, none found, or all over budget). It
   // shows as its own step in the chat, under which the cards and then the hotels appear.
-  function startHotelSearch() {
+  // With answers (a hotel-only boarding-pass edit: new nights or hotel wishes), it searches at
+  // once instead of opening the cards.
+  function startHotelSearch(answers?: Record<string, Answer>) {
     if (!trip || !chatId || loading) return
-    const to = c.destination_place as Place | undefined
+    setEditing(null); setReplan(null); setHotelEdit(false)
     const local: ChatMessage = { id: `local-hotels-${messages.length}`, role: 'user', kind: 'hotels', created_at: null,
-      content: `Search hotels in ${to ? `${to.city}, ${to.state}` : 'your destination'}` }
+      content: hotelsRequest(c, answers) }
     setMessages((list) => [...list, local])
-    run((onStep, signal, onEvent) => searchHotels(chatId, onStep, signal, onEvent))
+    run((onStep, signal, onEvent) => searchHotels(chatId, onStep, signal, onEvent, answers), !!answers)
       .then((ok) => { if (!ok) setMessages((list) => list.filter((m) => m !== local)) })
   }
   // Cancel it while its cards are open: the plan stays as it was
@@ -364,7 +386,7 @@ function SessionView({ restore, notice, onEnded }: {
     current.current.abort?.abort()
     current.current = { id: current.current.id + 1, abort: null }
     setLoading(false); setSearching(false); setSteps([]); setLiveItems([]); setShownFlight(null); setPinnedHotel(null); setOpenHotel(null)
-    setTrip(null); setRequest(''); setError(null); setAnswers({}); setEditing(null); setActiveHotel(null)
+    setTrip(null); setRequest(''); setError(null); setAnswers({}); setEditing(null); setReplan(null); setHotelEdit(false); setActiveHotel(null)
     setChatId(null); setMessages([]); setPendingReply(null); setChatMode(false)
     remember(null)
   }
@@ -493,9 +515,13 @@ function SessionView({ restore, notice, onEnded }: {
   const after = hotelsIndex >= 0 ? messages.slice(hotelsIndex + 1) : planIndex >= 0 ? messages.slice(planIndex + 1) : []
   // Hotels to search again: none searched (a one-way flight without nights), none found, or
   // all over budget. Offered as the agent's suggestion under its summary.
+  // Offered on every finished plan: "Edit hotel search" when hotels were found (to change the
+  // wishes, nights or hotel budget), else "Search hotels". A chat gets HOTEL_SEARCHES_PER_CHAT.
   const hotelResult = trip?.results.hotel_options
-  const canSearchHotels = done && !!chatId && !!hotelResult && (hotelResult.status === 'empty' || hotelResult.status === 'error'
-    || !!hotelResult.over_budget || (hotelResult.status === 'skipped' && c.trip_nights == null))
+  const hotelLimitReached = messages.filter((m) => m.kind === 'hotels' && !m.stopped).length >= HOTEL_SEARCHES_PER_CHAT
+  const hotelsOffered = done && !!chatId && !!hotelResult
+  const canSearchHotels = hotelsOffered && !hotelLimitReached
+  const hotelsFound = hotelResult?.status === 'ok' && !hotelResult.over_budget
   const chatOpen = !trip || done // the composer shows except while the plan asks or runs
   // Planning from the chat needs something the traveler said
   const canPlan = !!chatId && messages.some((m) => m.role === 'user')
@@ -540,17 +566,46 @@ function SessionView({ restore, notice, onEnded }: {
   // Back to the previous question (a wrong city, a wrong date); the answers after it are dropped
   const goBack = () => { if (trip && !loading) run((_onStep, signal) => backTrip(trip.id, signal)) }
 
-  // An edit re-plans this chat from a sentence restating the trip (see editTrip.ts)
-  const restart = (next: Record<string, unknown>) => run((onStep, signal, onEvent) => chatId
-    ? planChat(chatId, onStep, signal, onEvent, describeTrip(next)) : startTrip(describeTrip(next), onStep, signal, onEvent))
+  // An edit re-plans this chat from a sentence restating the trip (see editTrip.ts). The new
+  // planning request shows at once, so the earlier plan's Search hotels steps make way for it.
+  function restart(next: Record<string, unknown>) {
+    const request = describeTrip(next)
+    const local: ChatMessage = { id: `local-plan-${messages.length}`, role: 'user', kind: 'plan', created_at: null, content: request }
+    if (chatId) setMessages((list) => [...list, local])
+    run((onStep, signal, onEvent) => chatId
+      ? planChat(chatId, onStep, signal, onEvent, request) : startTrip(request, onStep, signal, onEvent))
+      .then((ok) => { if (!ok) setMessages((list) => list.filter((m) => m !== local)) })
+  }
   function onEdit(field: EditField | 'mode') {
     if (loading) return
-    if (field === 'mode') restart({ ...c, mode: c.mode === 'drive' ? 'fly' : 'drive' })
+    setHotelEdit(false); setReplan(null)
+    // Switching fly/drive plans again: asked first, like any edit that searches anew
+    if (field === 'mode') { setEditing(null); setReplan({ ...c, mode: c.mode === 'drive' ? 'fly' : 'drive' }) }
     else { setEditing(field); setEditAnswer(null) }
   }
+  // A finished one-way flight's or drive's nights search hotels only; other edits plan the trip
+  // again, once the traveler confirms
+  const hotelsOnlyEdit = done && !!chatId && !!editing && hotelOnlyEdit(editing, c)
   function saveEdit(e: FormEvent) {
     e.preventDefault()
-    if (editing && editAnswer) restart(applyEdit(c, editing, editAnswer))
+    if (replan) { restart(replan); return } // confirmed
+    if (!editing || !editAnswer) return
+    if (hotelsOnlyEdit) startHotelSearch({ trip_nights: editAnswer })
+    else setReplan(applyEdit(c, editing, editAnswer))
+  }
+  // The bed on the boarding pass: the hotel card, plus the nights when a one-way flight has none
+  function openHotelEdit() {
+    if (loading) return
+    setEditing(null); setReplan(null); setHotelEditAnswers({}); setHotelEdit(true)
+  }
+  const hotelEditCards: Card[] = [
+    ...(c.mode !== 'drive' && c.trip_type === 'one_way' && c.trip_nights == null
+      ? [{ field: 'trip_nights', text: 'How many nights do you want to stay?', input: 'number' as const, min: 1, max: 30, required: true }] : []),
+    hotelCard(c),
+  ]
+  function saveHotelEdit(e: FormEvent) {
+    e.preventDefault()
+    if (Object.keys(hotelEditAnswers).length && !nightsNeeded(hotelEditCards, hotelEditAnswers)) startHotelSearch(hotelEditAnswers)
   }
   // Clicking a "Which Greenville?" pin picks it, like its button
   function onChoose(label: string) {
@@ -706,20 +761,60 @@ function SessionView({ restore, notice, onEnded }: {
               {!trip && !messages.length && <MessageBubble message={{ id: 'greeting', role: 'assistant', content: GREETING, kind: 'chat', created_at: null }} />}
               {before.map((m) => <MessageBubble key={m.id} message={m} />)}
               {trip && <>
-              <div ref={tripTop}><BoardingPass c={c} flight={flight} onEdit={loading ? undefined : onEdit} /></div>
+              <div ref={tripTop}><BoardingPass c={c} flight={flight} onEdit={loading ? undefined : onEdit}
+                onHotel={canSearchHotels && !loading ? openHotelEdit : undefined} /></div>
               <AnimatePresence mode="wait">
-                {editing && !loading ? (
-                  <motion.form key={`edit-${editing}`} {...swap} onSubmit={saveEdit} className="glass grid gap-5 rounded-3xl p-6">
+                {(editing || replan) && !loading ? (
+                  <motion.form key={`edit-${editing ?? 'mode'}`} {...swap} onSubmit={saveEdit} className="glass grid gap-5 rounded-3xl p-6">
                     <p className="-mb-3 text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">Change your trip</p>
-                    <QuestionCard card={editCard(editing, c)} onChange={setEditAnswer} />
-                    <p className="text-xs text-slate-400">{done ? 'I’ll search again with the new details.' : 'I’ll pick up where we left off with the new details.'}</p>
+                    {editing
+                      ? <QuestionCard card={editCard(editing, c)} onChange={(a) => { setEditAnswer(a); setReplan(null) }} />
+                      : <p className="text-2xl font-semibold leading-snug tracking-tight text-white">Switch to {replan?.mode === 'drive' ? 'driving' : 'flying'}?</p>}
+                    {replan ? (
+                      // Edits that search anew are confirmed first: Cancel goes back to the editor
+                      <div role="alert" className="grid gap-3 rounded-2xl border border-amber-300/30 bg-amber-300/10 p-4">
+                        <p className="text-sm text-amber-100">
+                          This plans the trip again: new {replan.mode === 'drive' ? 'route and hotel' : 'flight and hotel'} searches.
+                          It counts toward this chat’s plan limit.
+                        </p>
+                        <div className="flex gap-2">
+                          <PrimaryButton>Continue</PrimaryButton>
+                          <button type="button" onClick={() => setReplan(null)}
+                            className="rounded-full px-5 py-3 text-sm text-slate-300 transition hover:bg-white/10 hover:text-white">Cancel</button>
+                        </div>
+                      </div>
+                    ) : <>
+                      <p className="text-xs text-slate-400">{hotelsOnlyEdit ? 'I’ll search hotels only for the new stay and keep the rest of the plan.'
+                        : done ? 'I’ll search again with the new details.' : 'I’ll pick up where we left off with the new details.'}</p>
+                      <div className="flex gap-2">
+                        <PrimaryButton disabled={!editAnswer}>{hotelsOnlyEdit ? 'Search hotels' : 'Update trip'}</PrimaryButton>
+                        <button type="button" onClick={() => setEditing(null)}
+                          className="rounded-full px-5 py-3 text-sm text-slate-300 transition hover:bg-white/10 hover:text-white">Cancel</button>
+                      </div>
+                    </>}
+                  </motion.form>
+                ) : hotelEdit && !loading ? (
+                  <motion.form key="edit-hotel" {...swap} onSubmit={saveHotelEdit} className="glass grid gap-5 rounded-3xl p-6">
+                    <p className="-mb-3 text-[10px] font-semibold tracking-[0.25em] text-amber-200/80 uppercase">Hotel wishes</p>
+                    {hotelEditCards.map((card) => (
+                      <QuestionCard key={card.field} card={card} compact hint={card.required ? 'Needed to search hotels' : undefined}
+                        onChange={(a) => setHotelEditAnswers((prev) => {
+                          const next = { ...prev }
+                          if (a) next[card.field] = a
+                          else delete next[card.field]
+                          return next
+                        })} />
+                    ))}
+                    <p className="text-xs text-slate-400">I’ll search hotels only and keep the rest of the plan as it is.</p>
                     <div className="flex gap-2">
-                      <PrimaryButton disabled={!editAnswer}>Update trip</PrimaryButton>
-                      <button type="button" onClick={() => setEditing(null)}
+                      <PrimaryButton disabled={!Object.keys(hotelEditAnswers).length || nightsNeeded(hotelEditCards, hotelEditAnswers)}>
+                        {nightsNeeded(hotelEditCards, hotelEditAnswers) ? 'Add the nights to search hotels' : 'Search hotels'}
+                      </PrimaryButton>
+                      <button type="button" onClick={() => setHotelEdit(false)}
                         className="rounded-full px-5 py-3 text-sm text-slate-300 transition hover:bg-white/10 hover:text-white">Cancel</button>
                     </div>
                   </motion.form>
-                ) : searching || replaying || (loading && editing) ? (
+                ) : (searching || replaying || (loading && editing)) && !hotelsMode ? (
                   <motion.div key="searching" {...swap}>
                     {playback.active
                       ? <LivePanel playback={playback} fly={fly} city={(c.destination_place as Place | undefined)?.city} />
@@ -810,9 +905,13 @@ function SessionView({ restore, notice, onEnded }: {
               {/* What to do next, under the agent's latest message */}
               {chatOpen && !replaying && pendingReply == null && (canPlan || canSearchHotels) && (
                 <Suggestions disabled={loading} items={[
-                  ...(canSearchHotels ? [{ label: 'Search hotels', onClick: startHotelSearch, tone: 'amber' as const, icon: 'search' as const }] : []),
+                  ...(canSearchHotels ? [{ label: hotelsFound ? 'Edit hotel search' : 'Search hotels', onClick: () => startHotelSearch(),
+                    tone: 'amber' as const, icon: 'search' as const }] : []),
                   ...(canPlan ? [{ label: trip ? 'Plan again from this chat' : 'Plan this trip', onClick: planFromChat }] : []),
                 ]} />
+              )}
+              {chatOpen && !replaying && pendingReply == null && hotelsOffered && hotelLimitReached && (
+                <p className="-mt-2 pl-1 text-xs text-slate-400">This chat has searched hotels {HOTEL_SEARCHES_PER_CHAT} times, the limit.</p>
               )}
               {error && <ErrorNote>{error}</ErrorNote>}
             </div>

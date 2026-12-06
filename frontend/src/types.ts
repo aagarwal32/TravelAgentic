@@ -15,7 +15,11 @@ export type Card = {
   // place), and what it starts with (the request's hotel wishes)
   tags?: string[]
   prefill?: { tags: string[]; text: string }
-  required?: boolean // on the hotel cards: the nights, when the trip has no stay length yet
+  required?: boolean // on the hotel cards: the nights
+  // Number cards on the hotel cards: what they start with (the nights; the hotel budget: what's
+  // left after the flight, or the traveler's own), and a note saying where it came from
+  prefill_value?: number
+  note?: string
 }
 
 // What resuming the graph takes: a picked value or typed text, never both.
@@ -107,7 +111,7 @@ export type HotelArea = {
 }
 export type HotelOptions = {
   status: string; reason?: string; checkin?: string; checkout?: string; rooms?: number
-  hotel_budget?: number; over_budget?: boolean; sandbox?: boolean; picks?: HotelPick[]
+  hotel_budget?: number; budget_set?: boolean; over_budget?: boolean; sandbox?: boolean; picks?: HotelPick[]
   radius_m?: number; area?: HotelArea
   unknown_amenities?: string[]; unmet_hard?: string[]; rating_floor_applied?: boolean
   preferences_used?: boolean; preferences_error?: string

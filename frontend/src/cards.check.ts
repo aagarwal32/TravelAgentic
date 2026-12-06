@@ -19,4 +19,6 @@ assert.equal(nightsNeeded([nights, hotel(['Pool'])], { hotel_preferences: { text
 // Search hotels marks the nights required outright; no nights card, nothing to need
 assert.equal(nightsNeeded([{ ...nights, required: true }, hotel()], {}), true)
 assert.equal(nightsNeeded([hotel(['Pool'])], {}), false)
+// Already filled in (a one-way trip's or a drive's nights on Edit hotel search): given
+assert.equal(nightsNeeded([{ ...nights, required: true, prefill_value: 3 }, hotel(['Pool'])], {}), false)
 console.log('nights rule ok')

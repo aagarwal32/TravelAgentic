@@ -79,7 +79,9 @@ test('Search hotels adds hotels to the plan without searching flights, under its
   expect(hotelsAt).toBeLessThan(secondAt)
   await expect(page.getByRole('region', { name: 'Flights' })).toHaveCount(1)   // not shown twice
   await expect(page.getByRole('region', { name: 'Hotels' })).toHaveCount(1)
-  await expect(page.getByRole('button', { name: 'Search hotels' })).toHaveCount(0)   // hotels found: not offered
+  // Hotels found: offered as "Edit hotel search" instead
+  await expect(page.getByRole('button', { name: 'Search hotels', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Edit hotel search' })).toBeVisible()
 })
 
 test('Cancel leaves the plan as it was', async ({ page }) => {

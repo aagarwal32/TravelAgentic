@@ -8,6 +8,7 @@ conversation, and what each user can spend, small (LIMITS below).
 """
 import json
 import logging
+from typing import Literal
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -42,6 +43,7 @@ MAX_MESSAGES_PER_CHAT = 40
 MAX_MESSAGES_PER_DAY = 150      # per user, UTC day
 MAX_PLANS_PER_CHAT = 5
 MAX_PLANS_PER_DAY = 15          # per user, UTC day
+MAX_HOTEL_SEARCHES_PER_CHAT = 10   # Search hotels and hotel-only edits: no flight searches, but LiteAPI calls
 CONTEXT_MESSAGES = 12           # the newest messages sent with each reply (plus the plan's facts)
 CONDENSE_MESSAGES = 30          # the newest messages turned into a planning request
 
@@ -51,6 +53,12 @@ LIMITS = {"messages_per_chat": MAX_MESSAGES_PER_CHAT, "messages_per_day": MAX_ME
 
 class MessageIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+
+
+class HotelsIn(BaseModel):
+    # A hotel-only boarding-pass edit: the new nights ({"value": n}) or hotel wishes
+    # ({"text": ...}), searched at once without the cards. Omitted, the cards are asked.
+    answers: dict[Literal["trip_nights", "hotel_preferences"], dict] | None = None
 
 
 class PlanIn(BaseModel):
@@ -310,25 +318,47 @@ def _finished_plan(thread: str):
     return snapshot
 
 
+HOTEL_LIMIT_TEXT = f"This chat has searched hotels {MAX_HOTEL_SEARCHES_PER_CHAT} times, the limit."
+
+
+def hotels_request(where: str, answers: dict | None) -> str:
+    """The chat's line for a hotel search: "Search hotels in San Diego, CA", plus what a
+    boarding-pass edit changed ("for 4 nights", "with new hotel wishes: Pool")."""
+    changes = []
+    nights = (answers or {}).get("trip_nights", {}).get("value")
+    if isinstance(nights, int) and not isinstance(nights, bool):
+        changes.append(f"for {nights} night{'s' if nights != 1 else ''}")
+    if "text" in (answers or {}).get("hotel_preferences", {}):
+        wishes = str(answers["hotel_preferences"]["text"]).strip()
+        changes.append(f"with new hotel wishes: {wishes}" if wishes else "without hotel wishes")
+    return " ".join([f"Search hotels in {where}", *changes])
+
+
 @router.post("/{chat_id}/plan/hotels")
-def search_hotels(chat_id: int, user: CurrentUser, db: Session = Depends(get_db), stream: bool = False):
+def search_hotels(chat_id: int, user: CurrentUser, body: HotelsIn | None = None, db: Session = Depends(get_db),
+                  stream: bool = False):
     """Search hotels for the chat's finished plan without searching flights again: after a
     one-way flight without nights, or hotels that came back empty or over budget. The planner
     asks for the nights (when missing) and the hotel wishes, then runs hotel_search and a new
-    summary on the same plan. Not counted as a plan (it makes no flight searches). Answers
-    like the trip routes; the cards are answered with POST /trips/{id}/resume."""
+    summary on the same plan. Not counted as a plan (it makes no flight searches), but a chat
+    gets MAX_HOTEL_SEARCHES_PER_CHAT. With body.answers (a hotel-only boarding-pass edit) the
+    search runs at once. Answers like the trip routes; the cards are answered with POST
+    /trips/{id}/resume."""
     chat = _owned(db, user, chat_id)
     _not_planning(chat)
+    if sum(_kind(m) == "hotels" and not _stopped(m) for m in chat.messages) >= MAX_HOTEL_SEARCHES_PER_CHAT:
+        raise HTTPException(429, HOTEL_LIMIT_TEXT)
     thread = _thread(chat.id)
     values = _finished_plan(thread).values
     c = TripConstraints(**values["constraints"])
-    graph_input = {"hotels_only": True, "pending_answers": [], "cards_error": None}
+    answers = body.answers if body and body.answers else None
+    graph_input = {"hotels_only": True, "pending_answers": [], "cards_error": None, "hotel_answers": answers}
     if "area_suggestion" not in values and not c.hotel_area:
         # The hotel card's "Near ..." tag, when the plan never asked for one (an AI call here,
         # not in ask_hotels, which re-runs on resume)
         graph_input["area_suggestion"] = suggest_area(settings.LLM_MODEL, c)
     where = place_label(c.destination_place) if c.destination_place else (c.destination or "your destination")
-    db.add(Message(chat_id=chat.id, role="user", content=f"Search hotels in {where}", data={"kind": "hotels"}))
+    db.add(Message(chat_id=chat.id, role="user", content=hotels_request(where, answers), data={"kind": "hotels"}))
     chat.updated_at = func.now()
     db.commit()
     return trips._reply(thread, graph_input, stream)

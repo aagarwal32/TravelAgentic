@@ -54,8 +54,9 @@ export function Suggestions({ items, disabled }: { items: Suggestion[]; disabled
         <button key={s.label} type="button" onClick={s.onClick} disabled={disabled}
           className={`flex items-center gap-1.5 rounded-full border py-1.5 pr-3.5 pl-3 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-4
             disabled:cursor-not-allowed disabled:opacity-50 ${s.tone === 'amber'
-              // amber-300 isn't mirrored in light mode, so dark text stays readable on it there too
-              ? 'border-amber-300 bg-amber-300 font-semibold text-slate-950 hover:border-amber-200 hover:bg-amber-200 focus-visible:ring-amber-300/40 light:text-ink'
+              // amber-300 isn't mirrored in light mode, so dark text stays readable on it there too; hover
+              // brightens it (amber-200 is mirrored to a dark orange in light mode)
+              ? 'border-amber-300 bg-amber-300 font-semibold text-slate-950 hover:brightness-110 hover:shadow-[0_0_0_3px_rgb(252_211_77/0.25)] focus-visible:ring-amber-300/40 light:text-ink light:hover:brightness-105'
               : 'border-sky-300/40 bg-sky-300/10 text-sky-100 hover:border-sky-300/70 hover:bg-sky-300/20 hover:text-white focus-visible:ring-sky-300/30 light:bg-paper/80 light:hover:bg-paper'}`}>
           {s.icon === 'search' ? (
             <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">

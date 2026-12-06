@@ -1,6 +1,6 @@
 // Self-check for boarding-pass edits. Run: node src/editTrip.check.ts
 import assert from 'node:assert/strict'
-import { applyEdit, describeTrip, editCard } from './editTrip.ts'
+import { applyEdit, describeTrip, editCard, hotelCard, hotelOnlyEdit, hotelWishes } from './editTrip.ts'
 
 const c = {
   origin: 'Seattle', destination: 'Greenville', mode: 'fly', trip_type: 'round_trip',
@@ -34,4 +34,15 @@ assert.equal(editCard('return', drive).input, 'number')
 assert.equal(applyEdit(drive, 'return', { value: 5 }).trip_nights, 5)
 assert.equal(describeTrip({ ...drive, trip_type: 'one_way' }),
   'Drive from Seattle, WA to Greenville, SC, leaving 2027-03-05, for 2 nights, 2 people, total budget $1500')
+// Hotel-only edits: a one-way flight's or a drive's nights; everything else plans again
+assert.equal(hotelOnlyEdit('return', oneWay), true)
+assert.equal(hotelOnlyEdit('return', drive), true)
+assert.equal(hotelOnlyEdit('return', c), false) // a round trip's return is a flight
+assert.equal(hotelOnlyEdit('budget', oneWay), false)
+// The bed's hotel card starts with the trip's wishes
+const wishes = { ...c, hotel_amenities: ['pool', 'wifi'], hotel_area: 'Balboa Park, San Diego, CA', hotel_preferences: 'quiet room' }
+assert.deepEqual(hotelCard(wishes).prefill, { tags: ['Pool', 'WiFi', 'Near Balboa Park'], text: 'quiet room' })
+assert.deepEqual(hotelCard(wishes).tags, ['Breakfast', 'Parking', 'Gym'])
+assert.equal(hotelWishes(wishes), 'Pool, WiFi, Near Balboa Park, quiet room')
+assert.equal(hotelWishes(c), '')
 console.log('edit sentences ok')

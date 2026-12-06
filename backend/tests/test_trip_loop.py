@@ -673,7 +673,8 @@ class TripLoopTests(unittest.TestCase):
         cards = self.hotels_only()
         self.assertEqual(cards['type'], 'hotel_cards')
         self.assertEqual([(c['field'], c.get('required')) for c in cards['cards']],
-                         [('trip_nights', True), ('hotel_preferences', None)])
+                         [('trip_nights', True), ('hotel_preferences', None), ('hotel_budget', None)])
+        self.assertNotIn('prefill_value', cards['cards'][0])   # no nights yet: empty
         self.assertIsNone(self.answer({'answers': {'trip_nights': {'value': 3}}}))
         after = self.graph.get_state(self.config).values
         self.flights.assert_not_called()
@@ -701,11 +702,58 @@ class TripLoopTests(unittest.TestCase):
         self.start(COMPLETE)
         self.answer({'answers': {}})   # round trip: hotels searched, none found
         cards = self.hotels_only()
-        self.assertEqual([c['field'] for c in cards['cards']], ['hotel_preferences'])
+        # A round trip's stay follows its return flight: no nights card
+        self.assertEqual([c['field'] for c in cards['cards']], ['hotel_preferences', 'hotel_budget'])
         self.assertIsNone(self.answer({'answers': {'hotel_preferences': {'text': 'pool'}}},
                                       {'hotel_amenities': ['pool']}))
         self.assertEqual(self.constraints()['hotel_amenities'], ['pool'])
         self.assertEqual(self.hotels.call_count, 2)
+
+    def test_the_hotel_budget_card_starts_with_what_the_flight_leaves(self):
+        self.start({**self.ONE_WAY, 'trip_nights': 2})
+        self.answer({'answers': {}})
+        cards = self.hotels_only()
+        nights, budget = cards['cards'][0], cards['cards'][-1]
+        # A one-way trip's nights can change without new flights: offered, filled in
+        self.assertEqual((nights['field'], nights['required'], nights['prefill_value']), ('trip_nights', True, 2))
+        self.assertEqual(budget['field'], 'hotel_budget')
+        self.assertEqual(budget['prefill_value'], COMPLETE['budget'])   # the stand-in finds no flights
+        self.assertIn('trip budget', budget['note'])
+
+    def test_a_hotel_budget_of_your_own_is_used_and_kept_for_the_next_hotel_search(self):
+        self.start({**self.ONE_WAY, 'trip_nights': 2})
+        self.answer({'answers': {}})
+        self.hotels_only()
+        self.assertIsNone(self.answer({'answers': {'hotel_budget': {'value': 5000}}}))
+        values = self.graph.get_state(self.config).values
+        self.assertEqual(values['hotel_budget_set'], 5000)
+        self.assertEqual((values['hotel_options']['hotel_budget'], values['hotel_options']['budget_set']), (5000, True))
+        self.assertEqual(self.hotels.call_args.kwargs['max_total'], 5000)   # over the $300 trip budget: allowed
+        again = self.hotels_only()['cards'][-1]
+        self.assertEqual(again['prefill_value'], 5000)
+        self.assertIn('last hotel search', again['note'])
+
+    def test_answers_given_up_front_search_hotels_without_asking(self):
+        self.start({**self.ONE_WAY, 'trip_nights': 2})
+        self.answer({'answers': {}})
+        self.flights.reset_mock()
+        self.hotels.reset_mock()
+        done = self._pause(self.graph.invoke({'hotels_only': True, 'pending_answers': [], 'cards_error': None,
+                                              'hotel_answers': {'trip_nights': {'value': 4}}}, self.config))
+        self.assertIsNone(done)
+        values = self.graph.get_state(self.config).values
+        self.assertEqual(values['constraints']['trip_nights'], 4)
+        self.assertIsNone(values['hotel_answers'])
+        self.flights.assert_not_called()
+        self.hotels.assert_called_once()
+
+    def test_wishes_up_front_on_a_trip_without_nights_open_the_cards(self):
+        self.start(self.ONE_WAY)
+        self.answer({'answers': {}})
+        self.ai.side_effect = [json.dumps({'hotel_amenities': ['pool']})]
+        cards = self._pause(self.graph.invoke({'hotels_only': True, 'pending_answers': [], 'cards_error': None,
+                                               'hotel_answers': {'hotel_preferences': {'text': 'pool'}}}, self.config))
+        self.assertEqual((cards['type'], cards['error']), ('hotel_cards', NIGHTS_FOR_HOTELS))
 
     def test_return_card_never_asks_latest_date_back(self):
         card = build_card('return_date', TripConstraints(**FLEXIBLE))

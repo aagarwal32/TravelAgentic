@@ -140,6 +140,12 @@ def room_count(travelers: int) -> int:
 
 
 def hotel_budget(state: TripState) -> float:
+    """The traveler's own hotel budget (set on the Search hotels step), else what's left."""
+    own = state.get("hotel_budget_set")
+    return round(own, 2) if own is not None else budget_left(state)
+
+
+def budget_left(state: TripState) -> float:
     """The trip budget minus the recommended flight, if flights found offers; never below 0."""
     budget = TripConstraints(**state["constraints"]).budget or 0.0
     flight = recommended_offer(state.get("flight_offers"))
@@ -342,6 +348,7 @@ def hotel_search(state: TripState) -> dict:
     result: HotelOptions = {
         "status": "empty", "reason": "no hotels found", "checkin": checkin.isoformat(),
         "checkout": checkout.isoformat(), "rooms": room_count(travelers), "hotel_budget": hotel_budget(state),
+        "budget_set": state.get("hotel_budget_set") is not None,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "over_budget": False,
         "picks": [], "unknown_amenities": [tag for tag in requested if tag not in amenities],
         "unmet_hard": [], "rating_floor_applied": False, "preferences_used": False,

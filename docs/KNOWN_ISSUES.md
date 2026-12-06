@@ -82,6 +82,11 @@ without hotels offers **Search hotels** in the chat, a hotels-only run on the sa
 the optional cards, hotel wishes make the nights required (`cards.ts` in the frontend,
 `ask_optional` on the backend).
 
+Follow-up: boarding-pass edits of the nights (one-way flight or drive) and of the hotel wishes
+also searched flights again. They now search hotels only (`hotel_answers` in `ask_hotels`), and
+every other edit asks before planning again. The Search hotels step also takes a hotel budget
+of its own, which may go over the trip budget on purpose (the summary says by how much).
+
 ### F38. Flights to or from Alaska and Hawaii couldn't be searched
 
 Anchorage → San Diego (round trip) ended with "no usable origin or destination airports"

@@ -2,7 +2,7 @@
 // the usage limits. Planning from a chat streams like the trip routes (api.ts).
 import { fetchPrivate, readTripStream, type OnEvent, type OnStep } from './api.ts'
 import * as mock from './mock.ts'
-import type { TripResponse } from './types.ts'
+import type { Answer, TripResponse } from './types.ts'
 
 const useMock = import.meta.env?.VITE_USE_MOCK !== 'false'
 
@@ -78,9 +78,13 @@ export async function stopPlan(id: string): Promise<Chat> {
 // Search hotels on the chat's finished plan, without searching flights again: the planner asks
 // for the nights (when missing) and hotel wishes (answered with resumeTrip), then searches
 // hotels and adds a new summary. Streamed like a trip.
-export async function searchHotels(id: string, onStep?: OnStep, signal?: AbortSignal, onEvent?: OnEvent): Promise<TripResponse> {
-  if (useMock) return mock.searchHotels(id)
-  const res = await fetchPrivate(`/api/chats/${encodeURIComponent(id)}/plan/hotels?stream=true`, { method: 'POST', signal })
+// With answers (a hotel-only boarding-pass edit: new nights or hotel wishes), it searches at
+// once instead of opening the hotel cards.
+export async function searchHotels(id: string, onStep?: OnStep, signal?: AbortSignal, onEvent?: OnEvent,
+  answers?: Record<string, Answer>): Promise<TripResponse> {
+  if (useMock) return mock.searchHotels(id, answers, onStep, onEvent)
+  const res = await fetchPrivate(`/api/chats/${encodeURIComponent(id)}/plan/hotels?stream=true`, {
+    method: 'POST', signal, ...(answers ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers }) } : {}) })
   if (!res.ok || !res.body) throw await failure(res)
   return readTripStream(res.body, onStep, onEvent)
 }

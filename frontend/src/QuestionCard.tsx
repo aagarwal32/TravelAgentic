@@ -66,10 +66,17 @@ export function QuestionCard({ card, onChange, onPick, onHighlight, compact, hin
       </>
       break
     case 'number':
-      body = <input type="number" inputMode="numeric" aria-labelledby={id} min={card.min} max={card.max}
-        placeholder={card.field === 'budget' ? 'e.g. 1500' : card.min != null && card.max != null ? `${card.min}–${card.max}` : ''}
-        className={input}
-        onChange={(e) => e.target.value === '' ? (setPicked(undefined), onChange(null)) : pick(Number(e.target.value))} />
+      // A prefilled number (the hotel cards) is left out of the answer until it's changed
+      body = <>
+        <input type="number" inputMode="numeric" aria-labelledby={id} min={card.min} max={card.max}
+          defaultValue={card.prefill_value}
+          placeholder={card.field === 'budget' || card.field === 'hotel_budget' ? 'e.g. 1500'
+            : card.min != null && card.max != null ? `${card.min}–${card.max}` : ''}
+          className={input}
+          onChange={(e) => e.target.value === '' || Number(e.target.value) === card.prefill_value
+            ? (setPicked(undefined), onChange(null)) : pick(Number(e.target.value))} />
+        {card.note && <p className="-mt-1 px-1 text-xs text-slate-400">{card.note}</p>}
+      </>
       break
     case 'date':
       body = <>

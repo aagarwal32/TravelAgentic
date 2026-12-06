@@ -25,6 +25,34 @@ export function editCard(field: EditField, c: C): Card {
   }
 }
 
+// Edits that only change the hotels, once the plan has finished: a one-way flight's or a
+// drive's nights (no new flights needed). Saved, they search hotels only; every other edit
+// plans the trip again.
+export const hotelOnlyEdit = (field: EditField, c: C) => field === 'return' && staysByNights(c)
+
+// The hotel card from the boarding pass, like clarify.hotel_card_extras: it starts with the
+// trip's hotel wishes (amenities and a place as tags, then what was typed) and offers the
+// common amenities not chosen yet
+const TAG_LABELS: Record<string, string> = { wifi: 'WiFi', 'ev charging': 'EV charging', '24-hour front desk': '24-hour front desk' }
+const COMMON_TAGS = ['breakfast', 'pool', 'parking', 'wifi', 'gym']
+const tagLabel = (t: string) => TAG_LABELS[t] ?? t.charAt(0).toUpperCase() + t.slice(1)
+function chosenTags(c: C): string[] {
+  const tags = (Array.isArray(c.hotel_amenities) ? c.hotel_amenities as string[] : []).map(tagLabel)
+  if (typeof c.hotel_area === 'string' && c.hotel_area) tags.push(`Near ${c.hotel_area.split(',')[0].trim()}`)
+  return tags
+}
+export function hotelCard(c: C): Card {
+  const amenities = Array.isArray(c.hotel_amenities) ? c.hotel_amenities as string[] : []
+  return { field: 'hotel_preferences', text: 'Anything you want in a hotel?', input: 'text',
+    tags: COMMON_TAGS.filter((t) => !amenities.includes(t)).map(tagLabel),
+    prefill: { tags: chosenTags(c), text: typeof c.hotel_preferences === 'string' ? c.hotel_preferences : '' } }
+}
+// The trip's hotel wishes as one line (the boarding pass's bed tooltip)
+export function hotelWishes(c: C): string {
+  const text = typeof c.hotel_preferences === 'string' ? c.hotel_preferences.trim() : ''
+  return [...chosenTags(c), text].filter(Boolean).join(', ')
+}
+
 // The constraints with one edit applied (the backend validates the result again).
 export function applyEdit(c: C, field: EditField, a: Answer): C {
   const v = 'value' in a ? a.value : a.text

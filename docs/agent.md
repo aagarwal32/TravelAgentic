@@ -50,12 +50,25 @@ first request ─► extract ─┬─ required detail missing → clarify      
     cards again with `NIGHTS_FOR_HOTELS` (`cards_error`) rather than skip hotels silently.
     Clearing the hotel card makes the nights optional again.
 - **`ask_hotels`** (`graph.py`) is **Search hotels** on a finished plan, offered in the chat
-  when the plan has no hotels (no nights, none found, or all over budget). `POST
+  under every finished plan ("Edit hotel search" when hotels were found). `POST
   /api/chats/{id}/plan/hotels` runs the same plan again with `hotels_only` set: `START`
-  goes to `ask_hotels`, which asks for the nights (required, when the trip has no stay
-  length) and the hotel card, then `extract` saves them and goes straight to
-  `hotel_search` and a new summary. Flight trends and flight search don't run, so the flights
-  stay as they were. `{"cancel": true}` (`POST .../plan/hotels/stop`) ends without changes.
+  goes to `ask_hotels`, which asks for:
+  - the nights: required. Empty when the trip has no stay length; filled in when the stay is
+    measured in nights (a one-way flight or a drive), so they can change without new flights;
+  - the hotel card;
+  - the **hotel budget**: filled in with what's left of the trip budget after the
+    recommended flight (`budget_left`), or the traveler's own from an earlier search, with a
+    note saying which. A new amount is saved as `hotel_budget_set` and `hotel_search` uses
+    it instead of what's left, even above the trip budget (the summary then says by how
+    much: `over_total_note` in `plan_facts.py`). It lives only in this plan's state, so
+    planning again drops it.
+
+  Then `extract` saves the answers and goes straight to `hotel_search` and a new summary.
+  Flight trends and flight search don't run, so the flights stay as they were. `{"cancel":
+  true}` (`POST .../plan/hotels/stop`) ends without changes. A hotel-only boarding-pass edit
+  (a one-way flight's or a drive's nights, or the hotel wishes from the bed icon) sends the
+  answers with the request (`hotel_answers`): `ask_hotels` uses them without pausing. A
+  chat gets `MAX_HOTEL_SEARCHES_PER_CHAT` (10) of these; cancelled ones don't count.
 
 | Card | Input |
 |---|---|
@@ -236,7 +249,7 @@ the thread above. The chat routes need sign-in too:
 | `POST /api/chats/{id}/messages {text}` | The next message; streams the reply as `{"type": "chat"}`, `{"type": "text", "delta"}` pieces, then `{"type": "message"}` (or `{"error", "status"}`) |
 | `GET /api/chats/{id}` | Messages (`kind`: `chat`, `plan` for a planning request, `summary` for the plan summary), the plan as the trip routes return it (or null), and usage against the limits |
 | `POST /api/chats/{id}/plan {request?}` | Plans from the conversation (condensed by one AI call, `CONDENSE_PROMPT`) or from `request` (a boarding-pass edit); streams like the trip routes. Planning again starts the plan over |
-| `POST /api/chats/{id}/plan/hotels` | **Search hotels** on the chat's finished plan, without searching flights again: adds a `hotels` message ("Search hotels in San Diego, CA"), then runs `ask_hotels` (its cards are answered with `POST /api/trips/{id}/resume`), `hotel_search` and a new summary. Not counted as a plan or a message. `409` unless the plan has finished |
+| `POST /api/chats/{id}/plan/hotels` | **Search hotels** on the chat's finished plan, without searching flights again: adds a `hotels` message ("Search hotels in San Diego, CA", plus "for 4 nights" or "with new hotel wishes: ..." for an edit), then runs `ask_hotels` (its cards are answered with `POST /api/trips/{id}/resume`), `hotel_search` and a new summary. Optional body `{"answers": {"trip_nights": {"value": n}, "hotel_preferences": {"text": "..."}}}` searches at once without the cards. Not counted as a plan or a message; `429` after 10 in a chat. `409` unless the plan has finished |
 | `POST /api/chats/{id}/plan/hotels/stop` | **Cancel** on the Search hotels cards: the plan stays as it was (no search, no summary) and the `hotels` message is marked `stopped`. `409` unless those cards are open |
 | `POST /api/chats/{id}/plan/stop` | **Stop planning** on a question card: drops the unfinished plan (the chat is back to chatting) and marks its request `stopped`, which the chat reply and `CONDENSE_PROMPT` read as "nothing was planned". Still counts toward the plan limits. `409` unless the plan is waiting on questions |
 

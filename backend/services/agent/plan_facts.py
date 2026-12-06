@@ -49,9 +49,16 @@ def plan_facts(values: dict) -> Optional[dict]:
                          "hotels_near": _hotels_near(hotels.get("area"))}
     elif hotels:
         facts["hotels"] = hotels.get("reason") or "no hotels found"
+    if hotels.get("budget_set") and hotels.get("hotel_budget") is not None:
+        facts["hotel_budget_usd"] = hotels["hotel_budget"]   # the traveler's own, from Search hotels
     if c.get("budget") is not None:
         spent = (flight["total_amount"] if flight else 0) + (picks[0]["total_price"] if picks else 0)
         facts["budget_left_usd"] = round(c["budget"] - spent, 2)
+        if hotels.get("budget_set") and picks and spent > c["budget"]:
+            # Allowed on purpose (a bigger hotel budget than the flight leaves), but said plainly
+            facts["over_total_note"] = (f"With your ${hotels['hotel_budget']:,.2f} hotel budget, the flight and the "
+                                        f"cheapest hotel come to ${spent:,.2f}, ${spent - c['budget']:,.2f} over the "
+                                        f"${c['budget']:,.2f} trip budget.")
     notes = [f"{n['airline']} carries {round(n['market_share'] * 100)}% of {n['airports']} but isn't in our results"
              for n in offers.get("coverage") or []]
     if offers.get("stops_relaxed"):
@@ -106,16 +113,18 @@ def budget_note(hotels: dict, flew: bool) -> Optional[str]:
     left = hotels.get("hotel_budget") or 0
     cheapest = f"the {len(picks)} cheapest found, from ${picks[0]['total_price']:,.2f}" if len(picks) > 1 \
         else f"the cheapest found, at ${picks[0]['total_price']:,.2f}"
-    if left <= 0:
+    if hotels.get("budget_set"):
+        why = f"No hotel fits your ${left:,.2f} hotel budget"
+    elif left <= 0:
         why = "The flight uses the whole budget, so nothing is left for hotels"
     else:
         why = f"No hotel fits the ${left:,.2f} left for hotels after the flight" if flew \
             else f"No hotel fits the ${left:,.2f} budget"
-    return f"{why}; these are {cheapest}. Check their exact room prices, or raise the budget and plan again."
+    return f"{why}; these are {cheapest}. Check their exact room prices, or raise the hotel budget with Edit hotel search."
 
 
 # Notes written by code that lead the summary word for word (the AI summarizes the rest)
-LEAD_NOTES = ("area_note", "budget_note")
+LEAD_NOTES = ("area_note", "budget_note", "over_total_note")
 
 
 def facts_text(facts: dict) -> str:

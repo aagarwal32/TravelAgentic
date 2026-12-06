@@ -35,9 +35,12 @@ class HotelsState(State, total=False):
     pending_answers: list
     cards_error: str | None
     area_suggestion: str | None
+    hotel_answers: dict | None
 
 
 def ask_hotels(state: HotelsState) -> dict:
+    if state.get("hotel_answers"):   # given up front: nothing asked
+        return {"hotel_answers": None}
     reply = interrupt({"type": "hotel_cards", "cards": [], "error": None})
     if reply.get("cancel"):
         return {"hotels_only": False}
@@ -314,6 +317,33 @@ class SearchHotelsRouteTests(ChatRouteTests):
         self.assertNotIn("since updated", json.dumps(history))
 
 
+    def test_a_hotel_only_edit_searches_at_once_and_says_what_changed(self):
+        chat_id = self.planned()
+        trip = self.client.post(f"/api/chats/{chat_id}/plan/hotels",
+                                json={"answers": {"trip_nights": {"value": 4}}}).json()
+        self.assertIsNone(trip["pause"])
+        self.assertEqual(trip["message"], "Here's your plan.")
+        messages = self.client.get(f"/api/chats/{chat_id}").json()["messages"]
+        self.assertEqual(messages[-2]["content"], "Search hotels in your destination for 4 nights")
+        self.client.post(f"/api/chats/{chat_id}/plan/hotels", json={"answers": {"hotel_preferences": {"text": "Pool"}}})
+        messages = self.client.get(f"/api/chats/{chat_id}").json()["messages"]
+        self.assertEqual(messages[-2]["content"], "Search hotels in your destination with new hotel wishes: Pool")
+        # Only the nights and the hotel wishes can be given this way
+        bad = self.client.post(f"/api/chats/{chat_id}/plan/hotels", json={"answers": {"budget": {"value": 1}}})
+        self.assertEqual(bad.status_code, 422)
+
+    def test_a_chat_searches_hotels_at_most_ten_times(self):
+        chat_id = self.planned()
+        for _ in range(chats.MAX_HOTEL_SEARCHES_PER_CHAT - 1):
+            self.client.post(f"/api/chats/{chat_id}/plan/hotels", json={"answers": {"trip_nights": {"value": 2}}})
+        # A cancelled one doesn't count
+        self.client.post(f"/api/chats/{chat_id}/plan/hotels")
+        self.client.post(f"/api/chats/{chat_id}/plan/hotels/stop")
+        self.client.post(f"/api/chats/{chat_id}/plan/hotels", json={"answers": {"trip_nights": {"value": 2}}})
+        over = self.client.post(f"/api/chats/{chat_id}/plan/hotels")
+        self.assertEqual((over.status_code, over.json()["detail"]), (429, chats.HOTEL_LIMIT_TEXT))
+
+
 class HistoryTests(unittest.TestCase):
     def test_turns_alternate_start_with_the_user_and_mark_plan_requests(self):
         msgs = [Message(role="assistant", content="Hi!"), Message(role="user", content="Chicago to Austin"),
@@ -395,10 +425,23 @@ class PlanFactsTests(unittest.TestCase):
     def test_over_budget_hotels_come_with_a_note_that_leads_the_summary(self):
         note = self.over_budget(600.0)["budget_note"]
         self.assertEqual(note, "No hotel fits the $600.00 left for hotels after the flight; these are the 3 cheapest found, "
-                               "from $820.00. Check their exact room prices, or raise the budget and plan again.")
+                               "from $820.00. Check their exact room prices, or raise the hotel budget with Edit hotel search.")
         self.assertTrue(self.over_budget(600.0, flight=False)["budget_note"].startswith("No hotel fits the $600.00 budget;"))
         self.assertTrue(self.over_budget(0.0)["budget_note"].startswith("The flight uses the whole budget"))
         self.assertNotIn("budget_note", plan_facts(self.VALUES))   # hotels that fit: no note
+
+    def test_a_hotel_budget_of_your_own_is_named_and_going_over_the_trip_budget_is_said(self):
+        own = {**self.VALUES["hotel_options"], "budget_set": True, "hotel_budget": 1400.0,
+               "picks": [{**self.VALUES["hotel_options"]["picks"][0], "total_price": 1300.0}]}
+        facts = plan_facts({**self.VALUES, "hotel_options": own})
+        self.assertEqual(facts["hotel_budget_usd"], 1400.0)
+        self.assertEqual(facts["over_total_note"], "With your $1,400.00 hotel budget, the flight and the cheapest hotel "
+                                                   "come to $1,615.13, $115.13 over the $1,500.00 trip budget.")
+        self.assertTrue(fallback_summary(facts).startswith("With your $1,400.00 hotel budget"))
+        self.assertNotIn("over_total_note", plan_facts(self.VALUES))
+        over = {**self.VALUES["hotel_options"], "budget_set": True, "hotel_budget": 300.0, "over_budget": True}
+        self.assertTrue(plan_facts({**self.VALUES, "hotel_options": over})["budget_note"].startswith(
+            "No hotel fits your $300.00 hotel budget;"))
         self.assertTrue(fallback_summary(self.over_budget(600.0)).startswith("No hotel fits"))
 
     def with_area(self, status, name="Walt Disney World Resort"):
