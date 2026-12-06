@@ -53,6 +53,10 @@ export type Place = { id: string; city: string; state: string; latitude: number;
 export type FlightSlice = {
   origin: string; destination: string; depart_at: string; arrive_at: string
   duration_min: number; stops: number; carriers: string[]
+  // Each only when the flight provider gave it (flight_service._slice_extras)
+  connections?: { airport: string; city?: string; layover_min: number | null }[]
+  airports?: Record<string, [number, number]> // IATA -> [lon, lat]
+  logos?: Record<string, string> // airline name -> its symbol (tail logo) URL
 }
 export type FlightOffer = {
   offer_id: string; total_amount: number; per_person: number; currency: string; expires_at: string
@@ -105,6 +109,7 @@ export type HotelPick = {
   total_price: number; per_night: number; rating: number | null; distance_km: number
   matched_amenities?: string[]; missing_amenities?: string[]; preference_fit?: 'good' | 'partial'; preference_why?: string
   latitude?: number; longitude?: number; address?: string
+  photo?: string // the hotel's key photo: the card's thumbnail (left out of its gallery)
 }
 export type HotelArea = {
   query: string; name: string | null; km_from_city_center: number | null

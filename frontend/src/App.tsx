@@ -134,6 +134,7 @@ function SessionView({ restore, notice, onEnded }: {
   const [pinnedHotel, setPinnedHotel] = useState<string | null>(null) // selected: outlined, map close up
   const [openHotel, setOpenHotel] = useState<string | null>(null) // its card is expanded (one at a time)
   const [shownFlight, setShownFlight] = useState<string | null>(null) // the route on the map; null = recommended
+  const [shownLeg, setShownLeg] = useState<'outbound' | 'inbound'>('outbound') // which of its flights
 
   const pause = trip?.pause ?? null
   const c = trip?.constraints ?? {}
@@ -155,7 +156,7 @@ function SessionView({ restore, notice, onEnded }: {
     if (isSearch) collapseForPlanning()
     setSteps([])
     setLiveItems([])
-    setShownFlight(null)
+    setShownFlight(null); setShownLeg('outbound')
     setPinnedHotel(null)
     setOpenHotel(null)
     setError(null)
@@ -436,10 +437,19 @@ function SessionView({ restore, notice, onEnded }: {
   const flight = settled ? recommendedOffer(trip?.results.flight_offers) : undefined
   // The route on the map: the recommended flight, or the card the user clicked
   const routeFlight = (shownFlight && trip?.results.flight_offers?.shortlist?.find((o) => o.offer_id === shownFlight)) || flight
-  // Once flights are found, the arc runs between the real airports
+  // Once flights are found, the arc runs between the real airports, through the connections,
+  // of the departure or (clicked on its card) the return flight
+  const routeSlice = (shownLeg === 'inbound' && routeFlight?.inbound) || routeFlight?.outbound
+  const returning = !!routeFlight?.inbound && routeSlice === routeFlight.inbound
   const airports = trip?.results.flight_offers?.airports
-  const fromAirport = routeFlight && airports?.[routeFlight.outbound.origin]
-  const toAirport = routeFlight && airports?.[routeFlight.outbound.destination]
+  const where = (code: string) => routeSlice?.airports?.[code] ?? airports?.[code]
+  const fromAirport = routeSlice && where(routeSlice.origin)
+  const toAirport = routeSlice && where(routeSlice.destination)
+  const via = useMemo(() => settled && routeSlice?.connections
+    ? routeSlice.connections.flatMap((v) => { const at = where(v.airport); return at ? [{ code: v.airport, coords: at, layover_min: v.layover_min }] : [] })
+    : undefined,
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the slice's connections by value
+  [settled, routeFlight?.offer_id, returning])
   const fromKey = fromAirport?.join(), toKey = toAirport?.join()
   // eslint-disable-next-line react-hooks/exhaustive-deps -- recompute only when the airports change
   const routeStart = useMemo(() => (settled && fromAirport) || origin, [settled, fromKey, origin])
@@ -475,11 +485,17 @@ function SessionView({ restore, notice, onEnded }: {
       if (from && to && km(from, to) > 3)
         legs.push({ from, to, arrive, label: minutes != null ? `≈ ${Math.round(minutes)} min drive` : 'Drive' })
     }
-    add(origin, fromAirport, drive?.origin?.[routeFlight.outbound.origin], false)
-    add(toAirport, stay, drive?.destination?.[routeFlight.outbound.destination], true)
+    if (returning) {
+      // The way back: from the hotels to the departing airport, then home from where it lands
+      add(stay, fromAirport, drive?.destination?.[routeFlight.inbound!.origin], false)
+      add(toAirport, origin, drive?.origin?.[routeFlight.inbound!.destination], true)
+    } else {
+      add(origin, fromAirport, drive?.origin?.[routeFlight.outbound.origin], false)
+      add(toAirport, stay, drive?.destination?.[routeFlight.outbound.destination], true)
+    }
     return legs
   // eslint-disable-next-line react-hooks/exhaustive-deps -- airports compared by value
-  }, [done, routeFlight?.offer_id, hotels, origin, destination, fromKey, toKey, drive])
+  }, [done, routeFlight?.offer_id, returning, hotels, origin, destination, fromKey, toKey, drive])
   // Selecting a hotel (its card or its map pin) also expands its card, closing any other
   function selectHotel(id: string) {
     setMapView('hotels') // closing the card returns to the hotels, not the route
@@ -497,6 +513,7 @@ function SessionView({ restore, notice, onEnded }: {
     hotels, hotelCenter, onCenterClick: () => { setPinnedHotel(null); setMapView('hotels') },
     hotelFocus: mapView === 'hotels', activeHotel: activeHotel ?? pinnedHotel, onHotelHover: setActiveHotel, onHotelClick, groundLegs,
     focusHotel: hotels.find((h) => h.id === pinnedHotel)?.coords, // an open hotel card: fly in close
+    via, returning,
     controls: !!trip, // the map buttons, once a trip is being planned (not on a new chat)
   }
   // Other pages leave the trip as it is and let the globe idle behind them
@@ -619,7 +636,8 @@ function SessionView({ restore, notice, onEnded }: {
   const resultsProps = trip && {
     trip, activeHotel, selectedHotel: pinnedHotel, onHotelHover: setActiveHotel, openHotel, onHotelSelect: selectHotel,
     onHotelDeselect: () => setPinnedHotel(null), onHotelClose: () => { setPinnedHotel(null); setOpenHotel(null) },
-    shownFlight: routeFlight?.offer_id, onShowFlight: (id: string) => { setShownFlight(id); setMapView('route') },
+    shownFlight: routeFlight?.offer_id, shownLeg: returning ? 'inbound' as const : 'outbound' as const,
+    onShowFlight: (id: string, leg: 'outbound' | 'inbound' = 'outbound') => { setShownFlight(id); setShownLeg(leg); setMapView('route') },
   }
 
   return (

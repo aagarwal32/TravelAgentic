@@ -22,6 +22,7 @@ export type LiveSearch = {
   id: string; from: string; to: string; kind: Role; depart_date: string; return_date: string | null
   status: 'started' | 'done' | 'empty' | 'failed'; offers?: number; cheapest?: number | null
 }
+export type LiveAirline = { name: string; logo?: string }
 export type LiveCenter = { name: string; coords: LngLat; source: 'area' | 'city'; because?: string }
 export type LiveRing = { center: number; radius_km: number; status: 'searching' | 'done'; listed?: number; fit?: number }
 export type LiveHotel = { hotel_id: string; name: string | null; coords: LngLat; role: string; total_price: number }
@@ -41,6 +42,7 @@ export type LiveState = {
   latest?: string // "side:code" of the candidate just weighed: its reason shows on the map
   airports: LiveAirport[] // the airports flight search will use
   searches: LiveSearch[]
+  airlines: LiveAirline[] // the airlines the flight searches found, in the order first seen
   pick?: { offer_id: string; from: string; to: string; total: number; stops: number }
   centers: LiveCenter[] // the hotel search centers in order; the last one is current
   rings: LiveRing[]
@@ -50,7 +52,7 @@ export type LiveState = {
   focus?: Focus
 }
 
-export const emptyLive = (): LiveState => ({ node: null, scans: [], candidates: [], airports: [], searches: [],
+export const emptyLive = (): LiveState => ({ node: null, scans: [], candidates: [], airports: [], searches: [], airlines: [],
   centers: [], rings: [], hotels: [], status: null, comments: [] })
 
 // What the queue plays: an event, or one piece of an event that lists several, so each
@@ -191,7 +193,11 @@ export function step(s: LiveState, item: Item, key: number): LiveState {
         offers: (e.offers as number | undefined) ?? 0, cheapest: (e.cheapest as number | null | undefined) ?? null }
       const status = after.status === 'done' ? `${after.from} → ${after.to}: ${after.offers} flight${after.offers === 1 ? '' : 's'} from ${usd(after.cheapest ?? 0)}`
         : after.status === 'empty' ? `${after.from} → ${after.to}: no flights on those dates` : `${after.from} → ${after.to}: the search failed`
-      return { ...s, searches: s.searches.map((q) => (q.id === after.id ? after : q)), status }
+      // The airlines it found join the panel's sources (each once)
+      const found = (Array.isArray(e.airlines) ? e.airlines as LiveAirline[] : [])
+        .filter((a) => a && typeof a.name === 'string' && !s.airlines.some((b) => b.name === a.name))
+      return { ...s, searches: s.searches.map((q) => (q.id === after.id ? after : q)), status,
+        airlines: found.length ? [...s.airlines, ...found] : s.airlines }
     }
     case 'flight_pick': {
       const pick = { offer_id: String(e.offer_id), from: String(e.from), to: String(e.to), total: Number(e.total), stops: Number(e.stops) }

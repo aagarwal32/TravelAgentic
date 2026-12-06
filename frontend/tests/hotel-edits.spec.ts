@@ -127,3 +127,16 @@ test('after ten hotel searches the chat says so instead of offering more', async
   await expect(page.getByRole('button', { name: 'Edit hotel search' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Edit hotel wishes' })).toHaveCount(0)   // the bed isn't a button then
 })
+
+test('the corner switches a flight between one-way and round trip, after a confirm', async ({ page }) => {
+  const requests: string[] = []
+  await page.route('**/api/chats/1/plan?*', (route) => { requests.push(route.request().postDataJSON().request); return stream(route, planned) })
+  await open(page, { messages: [plan, summary], trip: planned })
+  await page.getByRole('button', { name: 'Edit one-way or round trip' }).click()
+  await page.getByRole('button', { name: 'Round trip', exact: true }).click()
+  await page.getByRole('button', { name: 'Update trip' }).click()
+  await expect(page.getByText('This plans the trip again: new flight and hotel searches.')).toBeVisible()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect.poll(() => requests.length).toBe(1)
+  expect(requests[0]).toContain('round trip, leaving 2027-03-12, for 3 nights')
+})

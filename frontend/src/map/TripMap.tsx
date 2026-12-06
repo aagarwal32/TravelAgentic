@@ -31,6 +31,10 @@ export type Scene = {
   // While the agent plans: what it has looked at so far (src/live), played back step by step
   live?: LiveState
   controls?: boolean // the zoom and direction buttons (the agent page)
+  // The shown flight's connections, in order: the route runs through them, each marked with
+  // its layover ("DFW · 2h 10m layover")
+  via?: { code: string; coords: LngLat; layover_min: number | null }[]
+  returning?: boolean // the route shown is the return flight: drawn red, not blue
 }
 
 // Lines drawn on the map, by light preset: by day darker shades, so they show on the light map
@@ -40,6 +44,11 @@ const LINES = {
   day: { glow: '#3b82f6', glowOpacity: 0.35, mid: '#1d4ed8', core: '#1e3a8a', pending: '#0369a1', miss: '#64748b', done: '#047857',
     pickGlow: '#3b82f6', pick: '#1e3a8a', scan: '#0284c7', scanLine: '#0369a1', ring: '#d97706', ground: '#b45309' },
 } satisfies Record<Preset, Record<string, string | number>>
+// The return flight's route: red (a common color for the way back), by day darker
+const RETURN_LINES = {
+  night: { glow: '#fb7185', mid: '#fda4af', core: '#fff1f2' },
+  day: { glow: '#f43f5e', mid: '#be123c', core: '#881337' },
+} satisfies Record<Preset, Record<string, string>>
 // Pins and labels on the map: by day a white fill with dark text, so they stand off the light map
 // (white price pills with dark text, as on booking sites; the selected one turns dark)
 const PIN = 'bg-slate-950/80 text-amber-200 ring-1 ring-amber-300/40 backdrop-blur light:bg-paper light:text-ink light:ring-[#0f172a]/15 light:shadow-md'
@@ -111,7 +120,15 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
   const focusHotelKey = focusHotel?.join()
   const live = phase === 'searching' ? scene.live : undefined
   const focus = live?.focus
-  const arc = useMemo(() => (origin && destination ? greatCircle(origin, destination) : null), [origin, destination])
+  const via = scene.via
+  const viaKey = via?.map((v) => v.coords.join()).join('|') ?? ''
+  // The route: a great circle between each airport in turn (through the connections)
+  const arc = useMemo(() => {
+    if (!origin || !destination) return null
+    const points = [origin, ...(via ?? []).map((v) => v.coords), destination]
+    return points.slice(1).flatMap((to, k) => greatCircle(points[k], to, via?.length ? 64 : 128).slice(k ? 1 : 0))
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- via compared by value
+  }, [origin, destination, viaKey])
   const padding = useMemo(() => {
     const side = window.innerWidth >= 1024 ? panelWidth + 64 : 40
     return { left: side, right: 64, top: 96, bottom: window.innerWidth >= 1024 ? 96 : window.innerHeight * 0.64 }
@@ -192,11 +209,12 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
     else if (phase === 'results' && hotelFocus && hotels?.length) fitHotels(duration)
     else if (origin && destination)
       // Results also frame the drives at each end, so landing and the hotels show together
-      fit([origin, destination, ...(phase === 'results' ? groundLegs ?? [] : []).flatMap((g) => [g.from, g.to])],
+      fit([origin, destination, ...(phase === 'results' ? (via ?? []).map((v) => v.coords) : []),
+        ...(phase === 'results' ? groundLegs ?? [] : []).flatMap((g) => [g.from, g.to])],
         phase === 'results' ? 45 : 30, 8)
     else if (origin || destination) map.flyTo({ center: (origin ?? destination)!, zoom: 4.2, pitch: 25, padding, duration, essential: true })
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a live focus runs once per key
-  }, [loaded, phase, origin, destination, choices, padding, hotelFocus, hotels, groundLegs, focus?.key, focusHotelKey])
+  }, [loaded, phase, origin, destination, choices, padding, hotelFocus, hotels, groundLegs, focus?.key, focusHotelKey, viaKey])
 
   // Idle: drift slowly over the US. Moved by the change in drift each frame, so it carries on
   // from wherever a drag left it.
@@ -240,7 +258,7 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
       properties: { status: r.status, current: r.center === live.centers.length - 1 },
       geometry: { type: 'Polygon' as const, coordinates: [circle(live.centers[r.center].coords, r.radius_km)] } })),
   }
-  const lines = LINES[preset]
+  const lines = scene.returning ? { ...LINES[preset], ...RETURN_LINES[preset] } : LINES[preset]
   // The hotels' own pins, or (route view, or zoomed well out) the one "N offers" pin
   const closeUp = !!hotelFocus && !zoomedOut
   const shown = !arc ? 0 : prefersReducedMotion() ? arc.length : drawn
@@ -281,6 +299,18 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
               layout={{ 'line-cap': 'round', 'line-join': 'round' }} />
           </Source>
         )}
+        {/* Where the shown flight changes planes, with the layover */}
+        {phase === 'results' && line && via?.map((v) => (
+          <Marker key={`via-${v.code}`} longitude={v.coords[0]} latitude={v.coords[1]} anchor="bottom">
+            <div className="flex flex-col items-center">
+              <span className={`mb-1 flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] whitespace-nowrap ring-1 ring-white/15 ${LABEL}`}>
+                <TransferIcon /><b className="font-mono">{v.code}</b>
+                {v.layover_min != null && <span>· {layover(v.layover_min)} layover</span>}
+              </span>
+              <span className={`size-2.5 rounded-full ring-2 ring-white/80 ${scene.returning ? 'bg-rose-400' : 'bg-sky-300'}`} />
+            </div>
+          </Marker>
+        ))}
         {phase === 'results' && !!groundLegs?.length && (
           <Source id="ground" type="geojson" data={{ type: 'FeatureCollection', features: groundLegs.map((g) => ({
             type: 'Feature' as const, properties: {}, geometry: { type: 'LineString' as const, coordinates: [g.from, g.to] } })) }}>
@@ -471,6 +501,19 @@ export function TripMap({ scene, preset = 'night' }: { scene: Scene; preset?: Pr
     </div>
     {scene.controls && <MapControls map={ref} bearing={bearing} onUse={holdBriefly} />}
   </>)
+}
+
+// A change of planes: two arrows passing each other
+function TransferIcon() {
+  return (
+    <svg aria-hidden viewBox="0 0 16 16" className="size-3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.5 5h10m0 0-2.5-2.5M12.5 5 10 7.5M13.5 11h-10m0 0L6 8.5M3.5 11 6 13.5" />
+    </svg>
+  )
+}
+const layover = (minutes: number) => {
+  const h = Math.floor(minutes / 60), m = minutes % 60
+  return h ? `${h}h${m ? ` ${m}m` : ''}` : `${m}m`
 }
 
 function Pin({ tone }: { tone: 'origin' | 'destination' | 'choice' }) {

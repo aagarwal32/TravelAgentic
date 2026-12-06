@@ -683,3 +683,14 @@ class AirportPositionTests(unittest.TestCase):
             self.assertEqual(airport_positions({"AUS", "ZZZ"}), {"AUS": [-97.67, 30.19]})
             self.assertEqual(airport_positions(set()), {})
         engine.dispose()
+
+
+class AirlinesFoundTests(unittest.TestCase):
+    def test_airlines_a_search_found_most_offers_first_with_logos(self):
+        # Shown in the live panel as the sources the agent looked through
+        leg = lambda *names, logos=None: {"carriers": list(names), **({"logos": logos} if logos else {})}
+        offers = [{"outbound": leg("Delta", logos={"Delta": "https://x/DL.svg"}), "inbound": leg("Delta")},
+                  {"outbound": leg("United", "Delta"), "inbound": None},
+                  {"outbound": leg("Spirit"), "inbound": None}]
+        self.assertEqual(fs._airlines(offers), [{"name": "Delta", "logo": "https://x/DL.svg"}, {"name": "Spirit"}, {"name": "United"}])
+        self.assertEqual(fs._airlines([]), [])

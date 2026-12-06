@@ -210,6 +210,24 @@ def airport_positions(codes: set[str]) -> dict[str, list[float]]:
     return {code: [lon, lat] for code, lon, lat in rows}
 
 
+AIRLINES_PER_SEARCH = 6
+
+
+def _airlines(offers: list[dict]) -> list[dict]:
+    """The airlines a search found, most offers first, with their logos when Duffel gave
+    them: the live panel shows them as the sources the agent looked through."""
+    counts: dict[str, int] = {}
+    logos: dict[str, str] = {}
+    for offer in offers:
+        for leg in (offer["outbound"], offer.get("inbound")):
+            for carrier in (leg or {}).get("carriers", []):
+                counts[carrier] = counts.get(carrier, 0) + 1
+                if (leg.get("logos") or {}).get(carrier):
+                    logos.setdefault(carrier, leg["logos"][carrier])
+    ranked = sorted(counts, key=lambda name: (-counts[name], name))[:AIRLINES_PER_SEARCH]
+    return [{"name": name, **({"logo": logos[name]} if name in logos else {})} for name in ranked]
+
+
 def flight_search(state: TripState) -> dict:
     """Probe dates on the main route, widen to the other routes, then spend the rest.
 
@@ -391,7 +409,8 @@ def flight_search(state: TripState) -> dict:
         if log["error"]:
             emit("flight_search", id=search_id, status="failed", error=log["error"])
         elif log["offers"]:
-            emit("flight_search", id=search_id, status="done", offers=log["offers"], cheapest=log["cheapest_total"])
+            emit("flight_search", id=search_id, status="done", offers=log["offers"], cheapest=log["cheapest_total"],
+                 airlines=_airlines(found_per_search[-1]))
         else:
             emit("flight_search", id=search_id, status="empty")
 

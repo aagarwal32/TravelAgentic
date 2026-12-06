@@ -45,4 +45,12 @@ assert.deepEqual(hotelCard(wishes).prefill, { tags: ['Pool', 'WiFi', 'Near Balbo
 assert.deepEqual(hotelCard(wishes).tags, ['Breakfast', 'Parking', 'Gym'])
 assert.equal(hotelWishes(wishes), 'Pool, WiFi, Near Balboa Park, quiet room')
 assert.equal(hotelWishes(c), '')
+// One-way <-> round trip: a round trip's return becomes nights; a one-way's nights set the return
+const roundTrip = { ...c, trip_type: 'round_trip', return_date: '2027-03-08', trip_nights: null }
+const oneWayNow = applyEdit(roundTrip, 'trip_type', { value: 'one_way' })
+assert.deepEqual([oneWayNow.trip_type, oneWayNow.return_date, oneWayNow.trip_nights], ['one_way', null, 3])
+assert.match(describeTrip(oneWayNow), /one-way, leaving 2027-03-05, for 3 nights,/)
+const backAgain = applyEdit({ ...oneWayNow }, 'trip_type', { value: 'round_trip' })
+assert.match(describeTrip(backAgain), /round trip, leaving 2027-03-05, for 3 nights,/)
+assert.equal(editCard('trip_type', c).options?.length, 2)
 console.log('edit sentences ok')

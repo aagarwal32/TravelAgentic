@@ -168,6 +168,25 @@ class ParseSliceTests(unittest.TestCase):
         value["segments"][1]["operating_carrier"]["name"] = "American Airlines"
         self.assertEqual(_parse_slice(value)["carriers"], ["American Airlines"] * 2)
 
+    def test_connections_positions_and_logos_for_the_map_and_card(self):
+        value = deepcopy(NONSTOP)
+        value["segments"][0]["origin"].update(latitude=41.97, longitude=-87.9)
+        value["segments"][0]["destination"].update(latitude=40.64, longitude=-73.78, city_name="New York")
+        value["segments"][0]["operating_carrier"]["logo_symbol_url"] = "https://assets.duffel.com/img/airlines/AA.svg"
+        value["segments"].append({
+            "origin": {"iata_code": "JFK", "latitude": 40.64, "longitude": -73.78},
+            "destination": {"iata_code": "BOS"},   # no position: left out of airports
+            "departing_at": "2027-03-01T13:20:00", "arriving_at": "2027-03-01T14:30:00",
+            "operating_carrier": {"name": "JetBlue", "iata_code": "B6", "logo_symbol_url": "http://not-https/B6.svg"},
+        })
+        result = _parse_slice(value)
+        # Landed 11:10:59, left 13:20: a 2 h 9 min layover in New York
+        self.assertEqual(result["connections"], [{"airport": "JFK", "city": "New York", "layover_min": 129}])
+        self.assertEqual(result["airports"], {"ORD": [-87.9, 41.97], "JFK": [-73.78, 40.64]})
+        self.assertEqual(result["logos"], {"American Airlines": "https://assets.duffel.com/img/airlines/AA.svg"})
+        # A nonstop without positions or logos gets none of these
+        self.assertFalse({"connections", "airports", "logos"} & _parse_slice(NONSTOP).keys())
+
     def test_intermediate_stop_is_not_reported_as_nonstop(self):
         value = deepcopy(NONSTOP)
         value["segments"][0]["stops"] = [{"airport": {"iata_code": "DTW"}}]

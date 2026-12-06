@@ -9,12 +9,14 @@ type C = Record<string, unknown>
 // one-way flight's too. A round-trip flight with an exact departure has a return date.
 export const staysByNights = (c: C) => c.mode === 'drive' || c.trip_type === 'one_way'
 
-export type EditField = 'origin' | 'destination' | 'depart_date' | 'return' | 'travelers' | 'budget'
+export type EditField = 'origin' | 'destination' | 'trip_type' | 'depart_date' | 'return' | 'travelers' | 'budget'
 
 export function editCard(field: EditField, c: C): Card {
   switch (field) {
     case 'origin': return { field, text: 'Where are you leaving from?', input: 'text' }
     case 'destination': return { field, text: 'Where do you want to go?', input: 'text' }
+    case 'trip_type': return { field, text: 'One-way or round trip?', input: 'choice',
+      options: [{ value: 'one_way', label: 'One-way' }, { value: 'round_trip', label: 'Round trip' }] }
     // A drive leaves on one day (state.compute_missing): no range
     case 'depart_date': return c.mode === 'drive'
       ? { field, text: 'Which day do you want to leave?', input: 'date_or_range', allow_text: true, exact_only: true }
@@ -68,6 +70,16 @@ export function applyEdit(c: C, field: EditField, a: Answer): C {
     if ('text' in a) next.depart_text = a.text
     else if (typeof v === 'object' && v) Object.assign(next, { flexible_start: (v as { start: string }).start, flexible_end: (v as { end: string }).end })
     else next.depart_date = v
+  } else if (field === 'trip_type') {
+    next.trip_type = v
+    // One-way: no return flight, so the stay is kept as nights (the return date's, if it had
+    // one). Round trip: the nights set the return; without them the planner asks for it.
+    if (v === 'one_way' && c.return_date) {
+      const start = (c.depart_date ?? c.flexible_start) as string | undefined
+      if (c.trip_nights == null && c.depart_date && start)
+        next.trip_nights = Math.round((Date.parse(c.return_date as string) - Date.parse(start)) / 86_400_000)
+      next.return_date = null
+    }
   } else if (field === 'return') {
     Object.assign(next, c.depart_date && !staysByNights(c)
       ? { return_date: v, trip_nights: null } : { trip_nights: v, return_date: null })

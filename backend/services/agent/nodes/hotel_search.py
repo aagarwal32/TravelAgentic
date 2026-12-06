@@ -178,7 +178,8 @@ def _pick(hotel: dict, role: str) -> HotelPick:
                        "total_price": hotel["total_price"], "per_night": hotel["per_night"],
                        "rating": hotel.get("rating"), "distance_km": hotel["distance_km"]}
     # Where it is, for the frontend map pin and booking link
-    for key in ("latitude", "longitude", "address"):
+    # ...and its key photo, for the card's thumbnail
+    for key in ("latitude", "longitude", "address", "photo"):
         if hotel.get(key) is not None:
             pick[key] = hotel[key]
     if "matched_amenities" in hotel:

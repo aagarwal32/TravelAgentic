@@ -37,7 +37,14 @@ export function BoardingPass({ c, flight, onEdit, onHotel }: {
     <div className="glass relative overflow-hidden rounded-3xl">
       <div className="flex items-center justify-between px-5 pt-4 text-[10px] font-semibold tracking-[0.25em] text-sky-200/70 uppercase">
         <span>Boarding pass</span>
-        <span>{c.mode ? (fly ? (oneWay ? 'Flight · One-way' : 'Flight') : 'Road trip') : 'Planning'}</span>
+        {/* A flight's corner switches it between one-way and round trip */}
+        {fly && c.mode && onEdit ? (
+          <button type="button" onClick={() => onEdit('trip_type')} aria-label="Edit one-way or round trip"
+            className="-my-1 -mr-2 rounded-full px-2 py-1 tracking-[0.25em] uppercase transition hover:bg-white/[0.07] hover:text-sky-100
+              focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/50">
+            Flight · {oneWay ? 'One-way' : c.trip_type === 'round_trip' ? 'Round trip' : 'Trip type?'} <span aria-hidden className="tracking-normal">✎</span>
+          </button>
+        ) : <span>{c.mode ? (fly ? (oneWay ? 'Flight · One-way' : c.trip_type === 'round_trip' ? 'Flight · Round trip' : 'Flight') : 'Road trip') : 'Planning'}</span>}
       </div>
       <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-3 pt-1 pb-2">
         <Editable label="origin" onClick={edit('origin')}>

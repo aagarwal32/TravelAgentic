@@ -315,6 +315,12 @@ class FlightSlice(TypedDict):
     duration_min: int
     stops: int
     carriers: list[str]              # airline names or codes, in flight order
+    # Each only when Duffel gave it (flight_service._slice_extras): where the traveler changes
+    # planes ({"airport": "DFW", "city": "Dallas", "layover_min": 130}), [lon, lat] by
+    # airport code, and each airline's symbol (tail logo) URL by name
+    connections: NotRequired[list[dict]]
+    airports: NotRequired[dict[str, list[float]]]
+    logos: NotRequired[dict[str, str]]
 
 
 class FlightMetrics(TypedDict):
@@ -405,6 +411,7 @@ class HotelPick(TypedDict):
     latitude: NotRequired[float]     # LiteAPI's position, for the frontend map
     longitude: NotRequired[float]
     address: NotRequired[str]        # street address, e.g. "701 E 11th St"
+    photo: NotRequired[str]          # the hotel's key photo URL (LiteAPI main_photo), the card's thumbnail
     matched_amenities: NotRequired[list[str]]
     missing_amenities: NotRequired[list[str]]
     # Set only when the AI matched hotel_preferences: "good" or "partial", and a short why.

@@ -1,4 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react'
+import { AirlineLogo } from '../AirlineLogo.tsx'
 import { useElement, useFollowBottom } from '../follow.ts'
 import type { Playback } from './usePlayback.ts'
 
@@ -47,6 +48,23 @@ export function LivePanel({ playback, fly, city }: { playback: Playback; fly: bo
           </motion.p>
         )}
       </AnimatePresence>
+      {/* While flights are searched: the airlines found so far, like a list of sources */}
+      {state.node === 'flight_search' && state.airlines.length > 0 && (
+        <div className="grid gap-2">
+          <p className="text-[10px] font-semibold tracking-[0.25em] text-slate-400 uppercase">Airlines found</p>
+          <ul aria-label="Airlines found" className="flex flex-wrap gap-1.5">
+            <AnimatePresence initial={false}>
+              {state.airlines.map((a) => (
+                <motion.li key={a.name} layout initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.3 }} className="flex items-center gap-1.5 rounded-full bg-white/5 py-0.5 pr-2.5 pl-0.5 text-xs text-slate-200">
+                  <AirlineLogo name={a.name} url={a.logo} size="size-6" />
+                  {a.name}
+                </motion.li>
+              ))}
+            </AnimatePresence>
+          </ul>
+        </div>
+      )}
       {(state.comments.length > 0 || waiting) && (
         <div className="grid gap-2 border-t border-white/10 pt-4">
           <p className="text-[10px] font-semibold tracking-[0.25em] text-slate-400 uppercase">What I decided</p>

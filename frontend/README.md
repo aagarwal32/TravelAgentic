@@ -30,7 +30,8 @@ trips are typed out letter by letter (green fading to grey, one line each;
 - The chat shows the conversation, then the plan (questions, the live map, the results)
   where it was started, then the agent's short summary; you can keep chatting about the
   plan and plan again. Boarding-pass edits re-plan inside the same chat, after a confirm
-  ("This plans the trip again"; Cancel goes back to the editor with the change kept). Once
+  ("This plans the trip again"; Cancel goes back to the editor with the change kept). A
+  flight's corner ("Flight · One-way") switches it between one-way and round trip. Once
   the plan has finished, two edits search hotels only and keep the flights: the nights of a
   one-way flight or a drive, and the hotel wishes (the bed icon in the corner, next to the
   travelers and budget icons; `hotelCard`/`hotelOnlyEdit` in `editTrip.ts`).
@@ -96,8 +97,14 @@ The app follows the map: light by day, dark at night (US Central time), or whate
 - Map buttons (`map/MapControls.tsx`, large screens, once a trip is being planned): zoom in and out, and a
   compass pad that faces the camera north, east, south or west; the middle needle turns with
   the map and faces north again. Not in the browser tests: they run without a Mapbox token.
-- Hotel review scores are colored with a word (`RatingBadge` in `Results.tsx`): 8+ Great
-  (green), 6–7.9 Okay (yellow), below 6 Poor (red).
+- Hotel review scores are a colored pill by the card's label (`RatingPill` in `Results.tsx`):
+  8+ Great (green), 6–7.9 Okay (yellow), below 6 Poor (red). The hotel's key photo fills the
+  card's left side; it's also first in the opened card's gallery, to see it full size.
+- Flight cards: each flight (going, and coming back) leads with its airline's logo
+  (`AirlineLogo.tsx`; initials without one) and lists its connections ("1 stop (DFW)").
+  Clicking a flight's route line shows that flight on the map: the departure in blue, the
+  return in red, through its connections, each marked with its layover. While flights are
+  searched, the live panel lists the airlines found, with their logos.
 
 ## Sign in
 

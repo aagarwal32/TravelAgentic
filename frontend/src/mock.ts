@@ -253,7 +253,8 @@ function mockEvents(c: Record<string, unknown>, step: string): MockEvent[] {
     { type: 'stage', status: 'started' },
     ...search('s1', 'ORD', 'MIA', 'home', { status: 'empty' }),
     ...search('s2', 'MDW', 'MIA', 'home', { status: 'empty' }),
-    ...search('s3', 'ORD', 'FLL', 'alternative', { status: 'done', offers: 12, cheapest: 248.3 }),
+    ...search('s3', 'ORD', 'FLL', 'alternative', { status: 'done', offers: 12, cheapest: 248.3,
+      airlines: [{ name: 'United Airlines' }, { name: 'Spirit Airlines' }, { name: 'American Airlines' }] }),
     { type: 'flight_pick', offer_id: 'off_sample', from: 'ORD', to: 'FLL', total: 248.3, stops: 0, tags: ['cheapest'], depart_date: '2027-03-12', return_date: null },
     { type: 'say', text: 'Recommended: $248 from ORD to FLL, nonstop.' },
   ]
@@ -313,6 +314,14 @@ function results(c: Record<string, unknown>): TripResponse['results'] {
       from_alternative_airport: false, tags: ['cheapest'],
       outbound: { origin: 'ORD', destination: 'FLL', depart_at: '2027-03-12T08:05:00', arrive_at: '2027-03-12T11:02:00',
         duration_min: 117, stops: 0, carriers: ['United Airlines'] },
+      inbound: null }, {
+      // A connection, for the map's stop marker and the card's "1 stop (ATL)"
+      offer_id: 'off_connect', total_amount: 231.1, per_person: 231.1, currency: 'USD', expires_at: '2027-03-01T12:30:00Z',
+      from_alternative_airport: false, tags: [],
+      outbound: { origin: 'ORD', destination: 'FLL', depart_at: '2027-03-12T06:10:00', arrive_at: '2027-03-12T12:40:00',
+        duration_min: 330, stops: 1, carriers: ['Delta Air Lines', 'Delta Air Lines'],
+        connections: [{ airport: 'ATL', city: 'Atlanta', layover_min: 95 }],
+        airports: { ORD: [-87.9, 41.98], ATL: [-84.43, 33.64], FLL: [-80.15, 26.07] } },
       inbound: null }] },
     hotel_options,
   }

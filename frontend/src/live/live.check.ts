@@ -57,3 +57,15 @@ console.log(`live playback ok (${items.length} items, ${seconds.toFixed(0)} s)`)
   const items = expand({ seq: 1, type: 'hotels', node: 'hotel_search', picks } as AgentEvent, new Set())
   assert.deepEqual(items.map(dwell), [3200, 2000, 2000, 2000, 2000, 500, 500, 500, 500, 500])
 }
+
+// The airlines each flight search found join the panel's sources, each once, in order
+{
+  const ev = (seq: number, e: Record<string, unknown>): Item => ({ kind: 'event', event: { seq, type: 'flight_search', node: 'flight_search', ...e } as AgentEvent })
+  let s = emptyLive()
+  s = step(s, ev(1, { id: 's1', status: 'started', from: 'ORD', to: 'MIA', depart_date: '2027-03-12' }), 1)
+  s = step(s, ev(2, { id: 's1', status: 'done', offers: 4, cheapest: 210, airlines: [{ name: 'Delta', logo: 'https://x/DL.svg' }, { name: 'United' }] }), 2)
+  s = step(s, ev(3, { id: 's2', status: 'started', from: 'MDW', to: 'MIA', depart_date: '2027-03-12' }), 3)
+  s = step(s, ev(4, { id: 's2', status: 'done', offers: 2, cheapest: 199, airlines: [{ name: 'United' }, { name: 'Spirit' }] }), 4)
+  assert.deepEqual(s.airlines, [{ name: 'Delta', logo: 'https://x/DL.svg' }, { name: 'United' }, { name: 'Spirit' }])
+  console.log('airlines found ok')
+}

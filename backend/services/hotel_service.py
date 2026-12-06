@@ -410,7 +410,8 @@ def get_hotel_details(hotel_id: str) -> dict:
     """Return compact hotel details, amenity names, times and policies; {} if absent.
 
     Also the description (plain text), up to DETAIL_IMAGES photo URLs (the default one
-    first) and up to DETAIL_ROOMS room types, for the hotel card's details."""
+    first: the card's key photo, kept so it can be opened full size) and up to
+    DETAIL_ROOMS room types, for the hotel card's details."""
     hotel_id = _hotel_id(hotel_id)
     data = _request("GET", "/data/hotel", params={"hotelId": hotel_id}).get("data")
     if not data:
