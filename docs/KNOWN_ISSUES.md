@@ -71,6 +71,19 @@ names that satisfy the length limits.
 
 ## Fixed
 
+### F43. The logo didn't go home (UI feedback 3)
+
+The TravelAgentic logo only switched to the Agent page, so an open trip stayed on screen.
+It now also calls `reset()` (`onHome` in `Nav.tsx`), like the sidebar's **+ New**: a
+running plan is stopped and the open trip and chat are cleared.
+
+### F42. The drive to the hotels ended beside the hotel pin, not on it
+
+With hotels centered on a named place (Walt Disney World Resort), the dashed drive from
+the landing airport stopped a few km from the ★ pin. `groundLegs` in `App.tsx` ended it
+at the average of the hotels' positions, while the pin sits where the hotel search was
+centered. It now ends at that center (`hotelCenter`), or the city without one.
+
 ### F41. The chat agent answered a question with more trip questions
 
 Asked something before planning ("is Austin fun in March?"), the agent skipped the question
