@@ -472,14 +472,12 @@ function SessionView({ restore, notice, onEnded }: {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the area compared by value
   }, [done, picks?.length, centerName, usedArea?.latitude, usedArea?.longitude, destination])
   // The drives at each end of the flight: home to the departure airport, and the arrival
-  // airport to the hotels (or the city when no hotel has a position). Shown when the
+  // airport to the hotel search's center pin (or the city). Shown when the
   // airport is more than a few km away, labelled with the backend's drive estimate.
   const drive = trip?.results.flight_trends?.drive_minutes
   const groundLegs = useMemo(() => {
     if (!done || !routeFlight) return []
-    const stay: LngLat | undefined = hotels.length
-      ? [hotels.reduce((sum, h) => sum + h.coords[0], 0) / hotels.length, hotels.reduce((sum, h) => sum + h.coords[1], 0) / hotels.length]
-      : destination
+    const stay = hotelCenter?.coords ?? destination // end on the pin, not the hotels' average
     const legs: NonNullable<Scene['groundLegs']> = []
     const add = (from: LngLat | undefined, to: LngLat | undefined, minutes: number | undefined, arrive: boolean) => {
       if (from && to && km(from, to) > 3)
@@ -495,7 +493,7 @@ function SessionView({ restore, notice, onEnded }: {
     }
     return legs
   // eslint-disable-next-line react-hooks/exhaustive-deps -- airports compared by value
-  }, [done, routeFlight?.offer_id, returning, hotels, origin, destination, fromKey, toKey, drive])
+  }, [done, routeFlight?.offer_id, returning, hotelCenter, origin, destination, fromKey, toKey, drive])
   // Selecting a hotel (its card or its map pin) also expands its card, closing any other
   function selectHotel(id: string) {
     setMapView('hotels') // closing the card returns to the hotels, not the route
@@ -658,7 +656,7 @@ function SessionView({ restore, notice, onEnded }: {
         ${day ? 'h-[55vh] from-paper/80 via-paper/40 to-transparent' : 'h-[70vh] from-[#03040c] via-[#03040c]/85 to-transparent'}
         ${tripShown ? 'opacity-0' : 'opacity-100'}`} />
 
-      <Nav page={page} go={go} user={user} />
+      <Nav page={page} go={go} user={user} onHome={reset} />
 
       {/* The chats: a floating panel on large screens, a drawer on small ones */}
       {onAgent && <>

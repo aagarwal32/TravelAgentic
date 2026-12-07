@@ -25,8 +25,8 @@ Tested locally against the real backend at `08dad3e`.
 
 3. **The logo doesn't go anywhere.** Clicking the TravelAgentic logo or the airplane icon
    should return to the home page. Right now neither is clickable.
-   - **Not yet:** this can be addressed in a new branch once `frontend` is merged into
-     `main`.
+   - **Addressed:** the logo starts over like the sidebar's **+ New** (`onHome` in
+     `Nav.tsx`).
 4. **"New chat" and "New trip" do the same thing but are labelled differently.** Merge
    them into one button, or give them distinct behaviour that matches their names.
    - **Addressed:** "New trip" was removed from the nav; the sidebar's **+ New** is the
